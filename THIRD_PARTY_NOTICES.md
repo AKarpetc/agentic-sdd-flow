@@ -40,3 +40,6 @@
   `references/adr-process.md` from [joestump/claude-plugin-sdd](https://github.com/joestump/claude-plugin-sdd) (MIT).
 - `skills/stride-threat-model` from [ivan-sincek/threat-modeling-agent-skills](https://github.com/ivan-sincek/threat-modeling-agent-skills) (MIT);
   `skills/threat-mitigation-mapping` from [wshobson/agents](https://github.com/wshobson/agents) (MIT).
+- `skills/lossless-doc-compress` is copied from
+  [ML-SystemDesign/MLSystemDesign](https://github.com/ML-SystemDesign/MLSystemDesign/tree/main/skills/lossless-doc-compress)
+  (MIT, © Valerii Babushkin and Arseny Kravchenko) with an Inline Mode section added.
