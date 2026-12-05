@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Resolve the active language pack, workflow roles, commands, and project extensions."""
+
+import argparse
+import difflib
+import fnmatch
+import json
+import os
+import re
+import sys
+
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
+import asf_config  # noqa: E402
+
+PACK_TAG_RE = re.compile(r"<asf-pack\b([^>]*)/?>")
+ATTR_RE = re.compile(r'(\w+)\s*=\s*"([^"]*)"')
+
+DEFAULT_PRIORITIES = {
+    "dotnet": 40,
+    "asf-dotnet": 40,
+    "swift": 30,
+    "asf-swift": 30,
+    "python": 20,
+    "asf-python": 20,
+    "typescript": 10,
+    "asf-typescript": 10,
+}
+
+CORE_FALLBACK_ROLES = {
+    "verifier": "agentic-sdd-flow:findings-verifier",
+    "debugger": "agentic-sdd-flow:debugger",
+    "planReviewer": "agentic-sdd-flow:plan-reviewer",
+    "reconciler": "agentic-sdd-flow:evidence-reconciler",
+}
+
+REQUIRED_ROLES = ("implementer", "reviewer")
+ALLOWED_EXTENSION_KEYS = set(asf_config.EXTENSION_KEYS)
+
+
+def parse_pack_tags(text):
+    """Extract `<asf-pack name=... version=... manifest=.../>` records from text."""
+    results = []
+    for match in PACK_TAG_RE.finditer(text or ""):
+        attrs = dict(ATTR_RE.findall(match.group(1)))
+        if "name" in attrs and "manifest" in attrs:
+            results.append({
+                "name": attrs["name"],
+                "version": attrs.get("version", ""),
+                "manifest": attrs["manifest"],
+            })
+    return results
+
+
+def _load_manifest(path):
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    data = dict(data)
+    data["manifest"] = os.path.abspath(path)
+    data["root"] = os.path.dirname(data["manifest"])
+    return data
+
+
+def discover_packs(packs_dir=None, tag_records=None):
+    """Load pack manifests from tag records and/or a packs directory."""
+    seen = {}
+    for rec in tag_records or []:
+        path = rec.get("manifest", "")
+        if path and os.path.isfile(path):
+            manifest = _load_manifest(path)
+            manifest.setdefault("name", rec["name"])
+            if rec.get("version"):
+                manifest.setdefault("version", rec["version"])
+            seen[manifest["name"]] = manifest
+    if packs_dir and os.path.isdir(packs_dir):
+        for entry in sorted(os.listdir(packs_dir)):
+            candidate = os.path.join(packs_dir, entry, "pack.json")
+            if os.path.isfile(candidate):
+                manifest = _load_manifest(candidate)
+                seen.setdefault(manifest["name"], manifest)
+    return list(seen.values())
+
+
+def _pack_priority(pack):
+    if isinstance(pack.get("priority"), (int, float)):
+        return pack["priority"]
+    return DEFAULT_PRIORITIES.get(pack.get("name", ""), 0)
+
+
+def _matches_pack(project_dir, pack):
+    patterns = pack.get("detect") or []
+    if not patterns or not os.path.isdir(project_dir):
+        return False
+    entries = os.listdir(project_dir)
+    for pattern in patterns:
+        for entry in entries:
+            if fnmatch.fnmatch(entry, pattern):
+                return True
+    return False
+
+
+def _short_name(name):
+    return name[4:] if name.startswith("asf-") else name
+
+
+def select_pack(project_dir, packs, forced_pack=None):
+    """Select one pack or return (None, error_message)."""
+    if forced_pack:
+        wanted = forced_pack.strip()
+        for pack in packs:
+            if pack["name"] == wanted or _short_name(pack["name"]) == wanted:
+                return pack, None
+        available = ", ".join(sorted(p["name"] for p in packs)) or "none"
+        return None, f"Requested pack '{wanted}' not found (available: {available})."
+
+    matched = [pack for pack in packs if _matches_pack(project_dir, pack)]
+    if not matched:
+        return None, f"No language pack matched project directory '{project_dir}'."
+
+    top_priority = max(_pack_priority(p) for p in matched)
+    winners = [p for p in matched if _pack_priority(p) == top_priority]
+    if len(winners) > 1:
+        names = ", ".join(sorted(p["name"] for p in winners))
+        return None, f"Ambiguous language pack detection at equal priority ({top_priority}): {names}. Pass --pack."
+    return winners[0], None
+
+
+def resolve_roles(pack, extensions):
+    """Merge roles: repo extensions -> pack manifest -> core fallback."""
+    roles = dict(CORE_FALLBACK_ROLES)
+    pack_roles = pack.get("roles") if isinstance(pack.get("roles"), dict) else {}
+    for role, agent in pack_roles.items():
+        if isinstance(agent, str) and agent.strip():
+            roles[role] = agent.strip()
+    for role, agent in (extensions.get("roles") or {}).items():
+        if isinstance(agent, str) and agent.strip():
+            roles[role] = agent.strip()
+
+    missing = [role for role in REQUIRED_ROLES if not roles.get(role)]
+    if missing:
+        return None, f"Missing required role agent(s): {', '.join(missing)}."
+    return roles, None
+
+
+def _list_objects(base_dir):
+    """Return {name: kind} for skills, agents, and workflows under base_dir."""
+    objects = {}
+    skills_dir = os.path.join(base_dir, "skills")
+    if os.path.isdir(skills_dir):
+        for entry in os.listdir(skills_dir):
+            if os.path.isfile(os.path.join(skills_dir, entry, "SKILL.md")):
+                objects[entry] = "skill"
+    agents_dir = os.path.join(base_dir, "agents")
+    if os.path.isdir(agents_dir):
+        for entry in os.listdir(agents_dir):
+            if entry.endswith(".md") and os.path.isfile(os.path.join(agents_dir, entry)):
+                objects[entry[:-3]] = "agent"
+    wf_dir = os.path.join(base_dir, "workflows")
+    if os.path.isdir(wf_dir):
+        for entry in os.listdir(wf_dir):
+            if entry.endswith(".js") and os.path.isfile(os.path.join(wf_dir, entry)):
+                objects[entry[:-3]] = "workflow"
+    return objects
+
+
+def check_extensions(project_dir, raw_extensions, plugin_dirs):
+    """Validate extension keys and verify every referenced file/object exists."""
+    errors = []
+    if not isinstance(raw_extensions, dict):
+        return ["Config key 'extensions' must be a JSON object."]
+
+    for key in raw_extensions:
+        if key not in ALLOWED_EXTENSION_KEYS:
+            suggestion = difflib.get_close_matches(key, sorted(ALLOWED_EXTENSION_KEYS), n=1)
+            hint = f" Did you mean '{suggestion[0]}'?" if suggestion else ""
+            errors.append(f"Unknown extensions key '{key}'.{hint}")
+
+    local_objects = _list_objects(os.path.join(project_dir, ".claude"))
+    plugin_objects = {name: _list_objects(path) for name, path in plugin_dirs.items()}
+
+    def verify_ref(key_label, ref):
+        if ":" in ref:
+            plugin, obj_name = ref.split(":", 1)
+            if plugin not in plugin_objects:
+                known = sorted(plugin_objects)
+                suggestion = difflib.get_close_matches(plugin, known, n=1)
+                hint = f" Did you mean '{suggestion[0]}'?" if suggestion else ""
+                errors.append(f"extensions.{key_label}: plugin '{plugin}' is not enabled.{hint}")
+                return
+            if obj_name not in plugin_objects[plugin]:
+                suggestion = difflib.get_close_matches(obj_name, sorted(plugin_objects[plugin]), n=1)
+                hint = f" Did you mean '{plugin}:{suggestion[0]}'?" if suggestion else ""
+                errors.append(f"extensions.{key_label}: '{ref}' not found.{hint}")
+            return
+
+        if ref not in local_objects:
+            suggestion = difflib.get_close_matches(ref, sorted(local_objects), n=1)
+            hint = f" Did you mean '{suggestion[0]}'?" if suggestion else ""
+            errors.append(f"extensions.{key_label}: '{ref}' not found under .claude/.{hint}")
+
+    roles = raw_extensions.get("roles")
+    if isinstance(roles, dict):
+        for role_name, ref in roles.items():
+            if isinstance(ref, str) and ref.strip():
+                verify_ref(f"roles.{role_name}", ref.strip())
+
+    for list_key in ("extraReviewers", "onDone"):
+        val = raw_extensions.get(list_key)
+        if isinstance(val, list):
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    verify_ref(list_key, item.strip())
+
+    for single_key in ("finalReview", "testing", "texts"):
+        val = raw_extensions.get(single_key)
+        if isinstance(val, str) and val.strip():
+            verify_ref(single_key, val.strip())
+
+    contracts = raw_extensions.get("contracts")
+    if isinstance(contracts, list):
+        for rel in contracts:
+            if not isinstance(rel, str) or not rel.strip():
+                continue
+            path = rel if os.path.isabs(rel) else os.path.join(project_dir, rel)
+            if not os.path.isfile(path):
+                errors.append(f"extensions.contracts: file '{rel}' does not exist.")
+
+    return errors
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Resolve pack, roles, commands, and extensions.")
+    parser.add_argument("--project-dir", default=None, help="Target project directory")
+    parser.add_argument("--pack", default=None, help="Force a specific pack name (e.g. dotnet or asf-dotnet)")
+    parser.add_argument("--packs-dir", default=None, help="Directory containing pack subdirectories with pack.json")
+    parser.add_argument("--pack-tag", action="append", default=[], help="Raw <asf-pack .../> tag string")
+    parser.add_argument("--pack-tags-file", default=None, help="File containing <asf-pack .../> tags")
+    parser.add_argument("--check", action="store_true", help="Validate extensions and exit 2 on any error")
+    args = parser.parse_args(argv)
+
+    project_dir = os.path.abspath(args.project_dir or asf_config.find_project_root())
+    cfg = asf_config.load_config(project_dir)
+    extensions, warnings = asf_config.extensions_config(cfg)
+
+    tag_text = "\n".join(args.pack_tag)
+    if args.pack_tags_file and os.path.isfile(args.pack_tags_file):
+        with open(args.pack_tags_file, encoding="utf-8") as handle:
+            tag_text += "\n" + handle.read()
+    tag_records = parse_pack_tags(tag_text)
+    packs = discover_packs(packs_dir=args.packs_dir, tag_records=tag_records)
+
+    plugin_dirs = {"agentic-sdd-flow": PLUGIN_ROOT}
+    for pack in packs:
+        plugin_dirs[pack["name"]] = pack["root"]
+
+    if args.check:
+        raw_ext = cfg.get("extensions", {})
+        errors = check_extensions(project_dir, raw_ext, plugin_dirs)
+        for warning in warnings:
+            print(f"WARNING: {warning}", file=sys.stderr)
+        if errors:
+            for err in errors:
+                print(f"ERROR: {err}", file=sys.stderr)
+            return 2
+
+    pack, err = select_pack(project_dir, packs, forced_pack=args.pack)
+    if err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 2
+
+    roles, role_err = resolve_roles(pack, extensions)
+    if role_err:
+        print(f"ERROR: {role_err}", file=sys.stderr)
+        return 2
+
+    result = {
+        "pack": {
+            "name": pack["name"],
+            "version": pack.get("version", ""),
+            "manifest": pack["manifest"],
+            "root": pack["root"],
+        },
+        "roles": roles,
+        "commands": pack.get("commands") or {},
+        "extensions": extensions,
+        "warnings": warnings,
+    }
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
