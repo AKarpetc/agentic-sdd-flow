@@ -24,11 +24,21 @@
 - Переносимые skills: собственные самодостаточные skills экспортируются по стандарту Agent Skills и публикуются бесплатно, первым — на Agensi ([архитектура](architecture.ru.md#переносимые-skills)).
 - 2026-12-05: skills docx, pdf и xlsx удалены — лицензия Anthropic запрещает их распространять.
 
+## Сделано (2026-12-05)
+
+- План фаз 1 и 1b: [plan-phase-1.ru.md](plan-phase-1.ru.md).
+- Проверка приватных слов перед push: `scripts/check-private-terms.py`, `scripts/install-git-hooks.sh`, тесты.
+- Схема конфига (`schemas/agentic-sdd-flow.schema.json`) и поддержка `extensions` в `scripts/asf_config.py` (с предупреждением об устаревании `handoffs`).
+- Резолвер пакетов, ролей и расширений `bin/resolve.py` (`--check` с подсказкой ближайшего имени при опечатке, exit 2 при ошибке).
+- Общий helper гейта `shared/gate_baseline.py` и `scripts/sync-shared.py` с проверкой расхождения.
+- Скил `skills/connect-extension/SKILL.md`.
+- Экспорт переносимых skills: `distribution.json` и `scripts/export-skills.py` (валидатор Agent Skills, запрет связей с плагином и чужих skills, сборка zip).
+
 ## Дальше
 
-1. План и спайки: вызов агента другого плагина из workflow, тег пакета в контексте сессии, LSP для TypeScript, Swift и Python.
-2. Проверка приватных слов перед push.
-3. `html-docs` в ядре.
-4. Фаза 1: ядро и `asf-dotnet` без изменения поведения, плюс точки расширения. Её бенчмарк запускается только по слову владельца.
-5. Фаза 1b: экспорт переносимых skills и первые бесплатные skills на Agensi.
-6. Затем фаза 2 (улучшения workflow) и пакеты TypeScript, Swift и Python.
+1. Очистить от приватных упоминаний и перенести `html-docs` в ядро (`skills/html-docs/`).
+2. Спайки: вызов агента другого плагина из workflow, тег пакета в контексте сессии, `dependencies` в `plugin.json`.
+3. Физическое разделение на `plugins/agentic-sdd-flow` (ядро) и `plugins/asf-dotnet` (пакет): `marketplace.json`, правила, хуки, workflow, тесты.
+4. Бенчмарк фазы 1 (запускается только по слову владельца).
+5. Публикация первых бесплатных skills на Agensi (фаза 1b).
+6. Фаза 2 (улучшения workflow) и пакеты TypeScript, Swift и Python.
