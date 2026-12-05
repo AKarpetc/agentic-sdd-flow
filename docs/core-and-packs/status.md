@@ -24,11 +24,21 @@
 - Portable skills: own self-contained skills are exported in the Agent Skills format and published for free, Agensi first ([architecture](architecture.md#portable-skills)).
 - 2026-12-05: the docx, pdf and xlsx skills were removed — Anthropic's licence forbids redistributing them.
 
+## Done (2026-12-05)
+
+- Phase 1 & 1b plan written: [plan-phase-1.md](plan-phase-1.md).
+- Private-terms pre-push check: `scripts/check-private-terms.py`, `scripts/install-git-hooks.sh`, unit tests.
+- Config schema (`schemas/agentic-sdd-flow.schema.json`) and `extensions` support in `scripts/asf_config.py` (with `handoffs` deprecation warning).
+- Pack/role/extension resolver `bin/resolve.py` (`--check` with nearest-name suggestions, exit 2 on missing/ambiguous pack or missing role).
+- Shared gate helper `shared/gate_baseline.py` and `scripts/sync-shared.py` drift check.
+- `skills/connect-extension/SKILL.md`.
+- Portable skills export: `distribution.json` and `scripts/export-skills.py` (Agent Skills validation, plugin-coupling & third-party checks, zip export).
+
 ## Next
 
-1. Plan and do the spikes: cross-plugin agent dispatch from a workflow, a pack tag injected at session start, LSP for TypeScript, Swift and Python.
-2. Private-terms pre-push check.
-3. `html-docs` in the core.
-4. Phase 1: core + `asf-dotnet` with behaviour unchanged, plus extension points. Its benchmark gate runs only when the owner says go.
-5. Phase 1b: export of portable skills and the first free skills on Agensi.
-6. Then phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.
+1. Debrand and move `html-docs` into the core (`skills/html-docs/`).
+2. Spikes: cross-plugin agent dispatch from a workflow, pack tag injected at session start, `dependencies` in `plugin.json`.
+3. Physical split into `plugins/agentic-sdd-flow` (core) and `plugins/asf-dotnet` (pack), updating `marketplace.json`, rules, hooks, workflows, and tests.
+4. Phase 1 benchmark gate (runs only when the owner says go).
+5. Publish the first free portable skills on Agensi (phase 1b).
+6. Phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.
