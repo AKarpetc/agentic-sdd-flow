@@ -21,6 +21,8 @@
   - a quality-gates phase;
   - a stop report in the session only.
 - `html-docs` moves into the core. The core also ships the `connect-extension` skill.
+- Portable skills: own self-contained skills are exported in the Agent Skills format and published for free, Agensi first ([architecture](architecture.md#portable-skills)).
+- 2026-12-05: the docx, pdf and xlsx skills were removed — Anthropic's licence forbids redistributing them.
 
 ## Next
 
@@ -28,4 +30,5 @@
 2. Private-terms pre-push check.
 3. `html-docs` in the core.
 4. Phase 1: core + `asf-dotnet` with behaviour unchanged, plus extension points. Its benchmark gate runs only when the owner says go.
-5. Then phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.
+5. Phase 1b: export of portable skills and the first free skills on Agensi.
+6. Then phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.

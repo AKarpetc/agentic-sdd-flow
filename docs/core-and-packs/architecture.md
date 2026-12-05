@@ -46,18 +46,20 @@ flowchart TB
 | Core | Orchestration: sizing, route, the `sdd` workflow, finding verification, resume, stop report | plugin `agentic-sdd-flow` |
 | Language pack | Rules contract, write gate, code navigation, build / test / quality commands, risk globs, implement / review / gap-test agents | plugins `asf-dotnet`, `asf-typescript`, `asf-swift`, `asf-python` |
 | Project extensions | A repository's own skills, agents, workflows and rules | the repository's `.claude/` or any enabled plugin; wired in only through `extensions` |
+| Portable skills | Self-contained skills for other agents and skill marketplaces | `distribution.json` of the core and packs → `dist/skills/`; see [Portable skills](#portable-skills) |
 
 - All five plugins live in this repository. Versions are git tags `<plugin>--v<semver>`; `dependencies` ranges resolve against them. One repository per pack was rejected: the manifest format and the core change together.
 - One plugin with every language was rejected: the skill descriptions of every enabled plugin load into every session, so a .NET-only repository would carry TypeScript, Swift and Python skills.
 - A repository enables the core and only the packs it needs. A pack pulls the core in through `dependencies`.
 - Packs do not import core code at runtime: another plugin's install path is not a stable contract. The shared gate helper ("block only new violations") is copied into each pack by `scripts/sync-shared.py`; a test fails when the copies drift.
 - A repository without .NET sees no skill with a .NET name: the core keeps no `agentic-sdd-flow:dotnet-*` stubs.
+- No office skills (docx, pdf, xlsx): Anthropic's are under a proprietary licence and may not be redistributed. Install them from anthropics/skills.
 
 ### What each plugin ships
 
 | Plugin | Contents |
 |---|---|
-| core | agents: fallback implementer and reviewer, findings-verifier, debugger, plan-reviewer, evidence-reconciler, design-*, docs-sync, migration-reviewer, postgres-specialist; skills: feature, quality-gates, architecture-design, spec-coding, html-docs, connect-extension, threat modelling, postgres, docker, ci-cd, office formats, lossless-doc-compress, mr-size, assertion-quality, test-gap-analysis; `workflows/sdd.js`, `architecture-design.js`; `bin/resolve.py`, `size.py`, `trace.py`; `rules/CORE-CONTRACT.md`; `schemas/agentic-sdd-flow.schema.json` |
+| core | agents: fallback implementer and reviewer, findings-verifier, debugger, plan-reviewer, evidence-reconciler, design-*, docs-sync, migration-reviewer, postgres-specialist; skills: feature, quality-gates, architecture-design, spec-coding, html-docs, connect-extension, threat modelling, postgres, docker, ci-cd, lossless-doc-compress, mr-size, assertion-quality, test-gap-analysis; `workflows/sdd.js`, `architecture-design.js`; `bin/resolve.py`, `size.py`, `trace.py`; `rules/CORE-CONTRACT.md`; `schemas/agentic-sdd-flow.schema.json` |
 | asf-dotnet | today's rules contract minus the sections that moved to the core (no rule text changes), `check-rules.py`, the context-pack gate, Roslyn `bin/`, the .NET agents and skills, aliases `dotnet-feature` and `dotnet-sdd` |
 | asf-typescript, asf-swift, asf-python | `pack.json`, `rules/`, a gate script, `lspServers`, implementer / reviewer / tests-writer agents, language skills |
 
@@ -180,11 +182,31 @@ Repository B after it enables the core and `asf-swift`:
 - The `agentic-sdd-flow:connect-extension` skill, asked to "connect X", picks the point, writes the reference and runs the check.
 - The old `handoffs` key is read for one version with a warning.
 
+## Portable skills
+
+Part of the core's and packs' skills is exported as standalone folders in the [Agent Skills](https://agentskills.io) format and published for free on skill marketplaces, [Agensi](https://agensi.io) first. These skills install into Claude Code, Cursor, Copilot and other agents. Workflows, agents, hooks, MCP and `dependencies` work only in Claude Code and are not exported: the full flow stays in the plugins.
+
+| Rule | Check |
+|---|---|
+| The folder is self-contained: `SKILL.md`, `scripts/`, `references/` | the export copies only the skill folder |
+| Frontmatter: `name` ≤ 64 characters, `description` ≤ 1024, `license`, `metadata.version` | the Agent Skills validator |
+| No `${CLAUDE_PLUGIN_ROOT}`, `agentic-sdd-flow:`, `asf-*:`, `mcp__` or Workflow calls | a test fails on a match |
+| Subagents only where the agent supports them; otherwise the work runs in the session | review of the skill text |
+| Own skills only; third-party ones (MIT, Apache-2.0) are not exported | licence and `THIRD_PARTY_NOTICES.md` |
+| No private terms | the same denylist as the pre-push check |
+
+- The export list is `distribution.json` at the root of the core and of each pack: name, version, price `free`.
+- `scripts/export-skills.py` builds `dist/skills/<name>.zip` and runs the checks; a CI test checks every listed skill.
+- Agents useful outside the flow (findings-verifier, plan-reviewer, evidence-reconciler) get a skill version; a test fails when the role text in the agent and the skill drifts.
+- `sdd-lite` is a new core skill: spec → plan → TDD → review in one session without a workflow; it ends by pointing to the full plugin.
+- First candidates: `spec-coding`, `mr-size`, `sdd-lite`, findings-verifier, plan-reviewer, evidence-reconciler; from `asf-dotnet`, `ssdt-reviewer`, `tests-writer` and `dotnet-code-review` without Roslyn. Authorship of each is checked before export.
+
 ## Release
 
 | Phase | Ships | Gate |
 |---|---|---|
 | 1 | core 0.3.0 + asf-dotnet 0.3.0, behaviour of 0.2.12 | benchmark T1, T5, T6: same routes and scores (±1 acceptance check, cost ±15 %) |
+| 1b | `distribution.json`, `export-skills.py`, the first free skills on Agensi | export checks green; each skill run in Claude Code and one other agent |
 | 2 | core 0.4.0: TDD agent, resume, waves, `size.py`, EARS + trace, gates phase, stop report | T6 `standard` 10/10 at ≤ 2× the superpowers cost; T1 routed the same 3/3; a forced stop and resume replays no approved task |
 | 3 | asf-typescript 0.1.0 | contract approved by the owner, gate advisory, two generic fixtures with hidden acceptance, one real task; then the gate blocks |
 | 4 | asf-swift 0.1.0 | same |
