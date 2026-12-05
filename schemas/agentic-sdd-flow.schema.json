@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AKarpetc/agentic-sdd-flow/schemas/agentic-sdd-flow.schema.json",
+  "title": "agentic-sdd-flow configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "taskKeyPattern": {
+      "type": "string",
+      "description": "Regex matching issue tracker keys (e.g. PROJ-123)."
+    },
+    "plansDir": {
+      "type": "string",
+      "description": "Directory for feature plans and SDD artefacts."
+    },
+    "adrDir": {
+      "type": "string",
+      "description": "Directory for Architecture Decision Records."
+    },
+    "docsPaths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Markdown documentation roots kept in sync by docs-sync."
+    },
+    "projects": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Named project or solution paths."
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": ["on", "off", "warn", "error"]
+      },
+      "description": "Per-rule write-gate overrides."
+    },
+    "routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": { "enum": ["quick", "light", "mix", "standard", "deep"] },
+        "maxAutoTier": { "enum": ["quick", "light", "mix", "standard", "deep"] },
+        "note": { "type": "string" }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Overrides for workflow roles (implementer, reviewer, testsWriter, etc.)."
+        },
+        "extraReviewers": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Additional reviewers run alongside the pack reviewer."
+        },
+        "finalReview": {
+          "type": ["string", "null"],
+          "description": "Optional replacement for the final branch review."
+        },
+        "onDone": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Skills or workflows offered in the stop report after done."
+        },
+        "testing": {
+          "type": ["string", "null"],
+          "description": "Skill or workflow for environment/device verification."
+        },
+        "texts": {
+          "type": ["string", "null"],
+          "description": "Skill for human-facing text style."
+        },
+        "contracts": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Rule contract files layered on top of the core and pack contracts."
+        }
+      }
+    },
+    "handoffs": {
+      "type": "object",
+      "deprecated": true,
+      "additionalProperties": { "type": "string" },
+      "description": "Deprecated: migrate to extensions."
+    },
+    "overlayContract": {
+      "type": "string",
+      "description": "Path to the repository overlay rules contract."
+    }
+  }
+}

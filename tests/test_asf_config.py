@@ -120,5 +120,60 @@ class DataDir(TempRoot):
         self.assertTrue(os.path.isdir(wanted))
 
 
+class ExtensionsConfig(TempRoot):
+    def test_defaults_include_empty_extensions(self):
+        cfg = asf_config.load_config(self.root)
+        ext, warnings = asf_config.extensions_config(cfg)
+        self.assertEqual(warnings, [])
+        self.assertEqual(ext["roles"], {})
+        self.assertEqual(ext["extraReviewers"], [])
+        self.assertEqual(ext["onDone"], [])
+        self.assertEqual(ext["contracts"], [])
+        self.assertIsNone(ext["finalReview"])
+        self.assertIsNone(ext["testing"])
+        self.assertIsNone(ext["texts"])
+
+    def test_reads_extensions_block(self):
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({
+            "extensions": {
+                "roles": {"reviewer": "my-reviewer"},
+                "extraReviewers": ["sec-check"],
+                "finalReview": "release-review",
+                "onDone": ["open-mr", "deploy-preview"],
+                "testing": "e2e",
+                "texts": "team-voice",
+                "contracts": [".claude/rules/OVERLAY-CONTRACT.md"],
+            }
+        }))
+        cfg = asf_config.load_config(self.root)
+        ext, warnings = asf_config.extensions_config(cfg)
+        self.assertEqual(warnings, [])
+        self.assertEqual(ext["roles"], {"reviewer": "my-reviewer"})
+        self.assertEqual(ext["extraReviewers"], ["sec-check"])
+        self.assertEqual(ext["finalReview"], "release-review")
+        self.assertEqual(ext["onDone"], ["open-mr", "deploy-preview"])
+        self.assertEqual(ext["testing"], "e2e")
+        self.assertEqual(ext["texts"], "team-voice")
+        self.assertEqual(ext["contracts"], [".claude/rules/OVERLAY-CONTRACT.md"])
+
+    def test_legacy_handoffs_emits_deprecation_warning(self):
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({
+            "handoffs": {"review-environment": "deploy-preview", "open-pr": "open-mr"}
+        }))
+        cfg = asf_config.load_config(self.root)
+        ext, warnings = asf_config.extensions_config(cfg)
+        self.assertTrue(any("handoffs" in w and "deprecated" in w.lower() for w in warnings), warnings)
+        self.assertEqual(ext["legacyHandoffs"], {"review-environment": "deploy-preview", "open-pr": "open-mr"})
+
+    def test_schema_file_is_valid_json_with_extensions(self):
+        schema_path = os.path.join(_paths.PLUGIN_ROOT, "schemas", "agentic-sdd-flow.schema.json")
+        with open(schema_path, encoding="utf-8") as handle:
+            schema = json.load(handle)
+        self.assertIn("extensions", schema["properties"])
+        ext_props = schema["properties"]["extensions"]["properties"]
+        for key in ("roles", "extraReviewers", "finalReview", "onDone", "testing", "texts", "contracts"):
+            self.assertIn(key, ext_props)
+
+
 if __name__ == "__main__":
     unittest.main()
