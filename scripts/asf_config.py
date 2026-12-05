@@ -16,6 +16,7 @@ DEFAULTS = {
     "projects": {},
     "checks": {},
     "routing": {},  # {"default": quick|mix|light|standard|deep, "maxAutoTier": ...} — see routing_policy()
+    "extensions": {},
     "handoffs": {},
     "overlayContract": DEFAULT_OVERLAY_REL,
 }
@@ -99,6 +100,53 @@ def overlay_contract_path(root, cfg):
     if not os.path.isabs(path):
         path = os.path.join(root, path)
     return path if os.path.isfile(path) else None
+
+
+EXTENSION_KEYS = ("roles", "extraReviewers", "finalReview", "onDone", "testing", "texts", "contracts")
+
+
+def _as_str_list(value):
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    if isinstance(value, list):
+        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+    return []
+
+
+def _as_opt_str(value):
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def extensions_config(cfg):
+    """Return (normalized_extensions, warnings) from a loaded config dict.
+
+    Reads the `extensions` object and keeps reading legacy `handoffs` for one
+    version with a deprecation warning.
+    """
+    raw = cfg.get("extensions") if isinstance(cfg.get("extensions"), dict) else {}
+    raw_roles = raw.get("roles") if isinstance(raw.get("roles"), dict) else {}
+    roles = {
+        k.strip(): v.strip()
+        for k, v in raw_roles.items()
+        if isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+    }
+    normalized = {
+        "roles": roles,
+        "extraReviewers": _as_str_list(raw.get("extraReviewers")),
+        "finalReview": _as_opt_str(raw.get("finalReview")),
+        "onDone": _as_str_list(raw.get("onDone")),
+        "testing": _as_opt_str(raw.get("testing")),
+        "texts": _as_opt_str(raw.get("texts")),
+        "contracts": _as_str_list(raw.get("contracts")),
+    }
+    warnings = []
+    handoffs = cfg.get("handoffs")
+    if isinstance(handoffs, dict) and handoffs:
+        warnings.append(
+            "Config key 'handoffs' is deprecated and will be removed in the next version; migrate to 'extensions'."
+        )
+        normalized["legacyHandoffs"] = dict(handoffs)
+    return normalized, warnings
 
 
 def data_dir():
