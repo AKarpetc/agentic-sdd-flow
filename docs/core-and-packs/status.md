@@ -1,6 +1,6 @@
 # Core and language packs — status
 
-**2026-12-02: design approved; work resumes the week of 2026-12-07.** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
+**2026-12-05: phase 1 & 1b plan written ([plan-phase-1.md](plan-phase-1.md)), incremental implementation started.** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
 
 ## Decided
 

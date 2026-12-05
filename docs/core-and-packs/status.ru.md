@@ -1,6 +1,6 @@
 # Ядро и языковые пакеты — статус
 
-**2026-12-02: дизайн одобрен, работа продолжается с недели 2026-12-07.** English: [status.md](status.md). Итоговая архитектура: [architecture.ru.md](architecture.ru.md).
+**2026-12-05: план фаз 1 и 1b записан ([plan-phase-1.ru.md](plan-phase-1.ru.md)), началась пошаговая реализация.** English: [status.md](status.md). Итоговая архитектура: [architecture.ru.md](architecture.ru.md).
 
 ## Решено
 
