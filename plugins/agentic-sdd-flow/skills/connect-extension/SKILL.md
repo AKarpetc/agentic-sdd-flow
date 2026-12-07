@@ -23,6 +23,7 @@ Choose the point that matches what the extension does:
 | `testing` | single name | Verification on a test environment or device (`env-testing`, `e2e`) |
 | `texts` | single name | Style guide for human-facing text (`team-voice`) |
 | `contracts` | list of file paths | Extra rule files layered on top of the core and pack contracts |
+| `handoffs.<key>` | single name per key (`review-environment`, `alerts`, `dashboards`, `service-tests`, …) | Takes the task a specialist agent names in its **Hand-offs** section |
 
 ## Reference Naming
 

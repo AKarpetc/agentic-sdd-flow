@@ -163,7 +163,7 @@ def _list_objects(base_dir):
     return objects
 
 
-def check_extensions(project_dir, raw_extensions, plugin_dirs):
+def check_extensions(project_dir, raw_extensions, plugin_dirs, legacy_handoffs=None):
     """Validate extension keys and verify every referenced file/object exists."""
     errors = []
     if not isinstance(raw_extensions, dict):
@@ -203,6 +203,13 @@ def check_extensions(project_dir, raw_extensions, plugin_dirs):
         for role_name, ref in roles.items():
             if isinstance(ref, str) and ref.strip():
                 verify_ref(f"roles.{role_name}", ref.strip())
+
+    handoffs = dict(legacy_handoffs or {})
+    if isinstance(raw_extensions.get("handoffs"), dict):
+        handoffs.update(raw_extensions["handoffs"])
+    for key_name, ref in handoffs.items():
+        if isinstance(ref, str) and ref.strip():
+            verify_ref(f"handoffs.{key_name}", ref.strip())
 
     for list_key in ("extraReviewers", "onDone"):
         val = raw_extensions.get(list_key)
@@ -259,7 +266,7 @@ def main(argv=None):
 
     if args.check:
         raw_ext = cfg.get("extensions", {})
-        errors = check_extensions(config_dir, raw_ext, plugin_dirs)
+        errors = check_extensions(config_dir, raw_ext, plugin_dirs, asf_config.legacy_handoffs(cfg))
         for warning in warnings:
             print(f"WARNING: {warning}", file=sys.stderr)
         if errors:

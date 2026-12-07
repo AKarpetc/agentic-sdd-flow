@@ -78,6 +78,11 @@
           "type": "array",
           "items": { "type": "string" },
           "description": "Rule contract files layered on top of the core and pack contracts."
+        },
+        "handoffs": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Hand-off key (review-environment, alerts, dashboards, service-tests, …) mapped to the skill or agent that takes the task an agent hands off."
         }
       }
     },
@@ -85,7 +90,7 @@
       "type": "object",
       "deprecated": true,
       "additionalProperties": { "type": "string" },
-      "description": "Deprecated: migrate to extensions."
+      "description": "Deprecated: move to extensions.handoffs."
     },
     "overlayContract": {
       "type": "string",

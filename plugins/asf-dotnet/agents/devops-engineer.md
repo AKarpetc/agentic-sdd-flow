@@ -91,7 +91,7 @@ Local development:
 
 ### Hand-offs (you have no `Agent` tool)
 
-You cannot dispatch other agents. Finish your own part, then end your report with a **Hand-offs** section naming the agent or the hand-off key and the concrete task. Keys come from the consuming repository's `handoffs` map (`.claude/agentic-sdd-flow.json`); when the key is unmapped, describe the task in plain words. Routing guide:
+You cannot dispatch other agents. Finish your own part, then end your report with a **Hand-offs** section naming the agent or the hand-off key and the concrete task. Keys come from the consuming repository's `extensions.handoffs` map (`.claude/agentic-sdd-flow.json`); when the key is unmapped, describe the task in plain words. Routing guide:
 - `review-environment` → raise or redeploy the review environment for this branch
 - `ci-pipeline` → changes to shared pipeline templates owned by a platform team
 - `alerts` / `dashboards` / `observability` → alert rules, dashboards, instrumentation

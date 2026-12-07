@@ -132,6 +132,7 @@ class ExtensionsConfig(TempRoot):
         self.assertIsNone(ext["finalReview"])
         self.assertIsNone(ext["testing"])
         self.assertIsNone(ext["texts"])
+        self.assertEqual(ext["handoffs"], {})
 
     def test_reads_extensions_block(self):
         self.write(".claude/agentic-sdd-flow.json", json.dumps({
@@ -143,6 +144,7 @@ class ExtensionsConfig(TempRoot):
                 "testing": "e2e",
                 "texts": "team-voice",
                 "contracts": [".claude/rules/OVERLAY-CONTRACT.md"],
+                "handoffs": {"review-environment": "deploy-preview"},
             }
         }))
         cfg = asf_config.load_config(self.root)
@@ -155,6 +157,7 @@ class ExtensionsConfig(TempRoot):
         self.assertEqual(ext["testing"], "e2e")
         self.assertEqual(ext["texts"], "team-voice")
         self.assertEqual(ext["contracts"], [".claude/rules/OVERLAY-CONTRACT.md"])
+        self.assertEqual(ext["handoffs"], {"review-environment": "deploy-preview"})
 
     def test_legacy_handoffs_emits_deprecation_warning(self):
         self.write(".claude/agentic-sdd-flow.json", json.dumps({
@@ -163,7 +166,16 @@ class ExtensionsConfig(TempRoot):
         cfg = asf_config.load_config(self.root)
         ext, warnings = asf_config.extensions_config(cfg)
         self.assertTrue(any("handoffs" in w and "deprecated" in w.lower() for w in warnings), warnings)
-        self.assertEqual(ext["legacyHandoffs"], {"review-environment": "deploy-preview", "open-pr": "open-mr"})
+        self.assertEqual(ext["handoffs"], {"review-environment": "deploy-preview", "open-pr": "open-mr"})
+
+    def test_extensions_handoffs_win_over_the_legacy_key(self):
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({
+            "handoffs": {"alerts": "old-alerts", "dashboards": "dash"},
+            "extensions": {"handoffs": {"alerts": "alert-creator"}},
+        }))
+        ext, warnings = asf_config.extensions_config(asf_config.load_config(self.root))
+        self.assertEqual(ext["handoffs"], {"alerts": "alert-creator", "dashboards": "dash"})
+        self.assertEqual(len(warnings), 1)
 
     def test_schema_file_is_valid_json_with_extensions(self):
         schema_path = os.path.join(_paths.CORE_ROOT, "schemas", "agentic-sdd-flow.schema.json")
@@ -171,7 +183,7 @@ class ExtensionsConfig(TempRoot):
             schema = json.load(handle)
         self.assertIn("extensions", schema["properties"])
         ext_props = schema["properties"]["extensions"]["properties"]
-        for key in ("roles", "extraReviewers", "finalReview", "onDone", "testing", "texts", "contracts"):
+        for key in ("roles", "extraReviewers", "finalReview", "onDone", "testing", "texts", "contracts", "handoffs"):
             self.assertIn(key, ext_props)
 
 

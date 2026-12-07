@@ -11,12 +11,14 @@
     "prefer-init": "advisory",
     "xmldoc-brevity": "advisory"
   },
-  "handoffs": {
-    "review-environment": "deploy-review-env",
-    "alerts": "alert-rules",
-    "dashboards": "grafana-dashboards",
-    "db-schema": "dba-schema-request",
-    "service-tests": "legacy-api-tests"
+  "extensions": {
+    "handoffs": {
+      "review-environment": "deploy-review-env",
+      "alerts": "alert-rules",
+      "dashboards": "grafana-dashboards",
+      "db-schema": "dba-schema-request",
+      "service-tests": "legacy-api-tests"
+    }
   },
   "overlayContract": ".claude/rules/OVERLAY-CONTRACT.md"
 }

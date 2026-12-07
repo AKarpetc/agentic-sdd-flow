@@ -204,8 +204,8 @@ Everything specific to your systems lives in your repository, not in the plugin:
 - `.claude/rules/OVERLAY-CONTRACT.md` — injected after the plugin contract.
 - `.claude/agentic-sdd-flow.json` — `taskKeyPattern`, `plansDir`, `adrDir`, `docsPaths`,
   `projects` (name → solution), `checks` (`block|advisory|off` per id), `extensions` (`roles`,
-  `extraReviewers`, `finalReview`, `onDone`, `testing`, `texts`, `contracts`), `handoffs` (key → your
-  skill or agent; deprecated, read with a warning), `overlayContract`, `routing`.
+  `extraReviewers`, `finalReview`, `onDone`, `testing`, `texts`, `contracts`, `handoffs` — hand-off key → your skill or agent), `overlayContract`, `routing`. A
+  top-level `handoffs` map from earlier versions is still read, with a warning.
 
 `routing` is how a repository that has measured its own flows keeps the sizing gate on a leash:
 
@@ -229,7 +229,7 @@ before.
 it (together with `CLAUDE_PROJECT_DIR`, so a workspace cannot inherit the host repository's config at all):
 they exist to measure the sizing gate, and a policy that decides for it would measure nothing.
 
-Hand-off keys the plugin's agents use (map the ones you have; unmapped keys are reported in plain words):
+Hand-off keys the plugin's agents use (map the ones you have in `extensions.handoffs`; unmapped keys are reported in plain words):
 
 | Key | Meaning |
 |---|---|

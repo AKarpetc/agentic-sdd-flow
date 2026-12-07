@@ -167,6 +167,31 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(json.loads(res.stdout)["extensions"]["texts"], "my-voice")
 
+    def test_check_verifies_handoff_targets_and_moves_the_legacy_key_with_a_warning(self):
+        self._make_pack("asf-dotnet", ["*.sln"])
+        self._write("proj4/App.sln", "")
+        self._write("proj4/.claude/skills/deploy-preview/SKILL.md", "---\nname: deploy-preview\n---\n")
+        proj = os.path.join(self.tmp, "proj4")
+        args = ["--project-dir", proj, "--packs-dir", os.path.join(self.tmp, "packs"), "--check"]
+
+        self._write("proj4/.claude/agentic-sdd-flow.json", json.dumps({
+            "extensions": {"handoffs": {"review-environment": "deploy-prevew"}}}))
+        bad = self._run(args)
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("extensions.handoffs.review-environment", bad.stderr)
+        self.assertIn("deploy-preview", bad.stderr)
+
+        self._write("proj4/.claude/agentic-sdd-flow.json", json.dumps({
+            "handoffs": {"review-environment": "deploy-preview"}}))
+        legacy = self._run(args)
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertIn("deprecated", legacy.stderr)
+        self.assertEqual(json.loads(legacy.stdout)["extensions"]["handoffs"], {"review-environment": "deploy-preview"})
+
+        self._write("proj4/.claude/agentic-sdd-flow.json", json.dumps({
+            "handoffs": {"review-environment": "deploy-prevew"}}))
+        self.assertEqual(self._run(args).returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

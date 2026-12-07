@@ -17,7 +17,6 @@ DEFAULTS = {
     "checks": {},
     "routing": {},  # {"default": quick|mix|light|standard|deep, "maxAutoTier": ...} — see routing_policy()
     "extensions": {},
-    "handoffs": {},
     "overlayContract": DEFAULT_OVERLAY_REL,
 }
 
@@ -102,7 +101,7 @@ def overlay_contract_path(root, cfg):
     return path if os.path.isfile(path) else None
 
 
-EXTENSION_KEYS = ("roles", "extraReviewers", "finalReview", "onDone", "testing", "texts", "contracts")
+EXTENSION_KEYS = ("roles", "extraReviewers", "finalReview", "onDone", "testing", "texts", "contracts", "handoffs")
 
 
 def _as_str_list(value):
@@ -117,19 +116,29 @@ def _as_opt_str(value):
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def _str_map(value):
+    if not isinstance(value, dict):
+        return {}
+    return {
+        k.strip(): v.strip()
+        for k, v in value.items()
+        if isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+    }
+
+
+def legacy_handoffs(cfg):
+    """The top-level `handoffs` map of configs written before `extensions.handoffs`."""
+    return _str_map(cfg.get("handoffs"))
+
+
 def extensions_config(cfg):
     """Return (normalized_extensions, warnings) from a loaded config dict.
 
-    Reads the `extensions` object and keeps reading legacy `handoffs` for one
-    version with a deprecation warning.
+    A top-level `handoffs` map is still read for one version, merged under `extensions.handoffs`
+    (which wins per key), with a deprecation warning.
     """
     raw = cfg.get("extensions") if isinstance(cfg.get("extensions"), dict) else {}
-    raw_roles = raw.get("roles") if isinstance(raw.get("roles"), dict) else {}
-    roles = {
-        k.strip(): v.strip()
-        for k, v in raw_roles.items()
-        if isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
-    }
+    roles = _str_map(raw.get("roles"))
     normalized = {
         "roles": roles,
         "extraReviewers": _as_str_list(raw.get("extraReviewers")),
@@ -138,14 +147,15 @@ def extensions_config(cfg):
         "testing": _as_opt_str(raw.get("testing")),
         "texts": _as_opt_str(raw.get("texts")),
         "contracts": _as_str_list(raw.get("contracts")),
+        "handoffs": _str_map(raw.get("handoffs")),
     }
     warnings = []
-    handoffs = cfg.get("handoffs")
-    if isinstance(handoffs, dict) and handoffs:
+    legacy = legacy_handoffs(cfg)
+    if legacy:
         warnings.append(
-            "Config key 'handoffs' is deprecated and will be removed in the next version; migrate to 'extensions'."
+            "Config key 'handoffs' is deprecated and will be removed in the next version; move it to 'extensions.handoffs'."
         )
-        normalized["legacyHandoffs"] = dict(handoffs)
+        normalized["handoffs"] = {**legacy, **normalized["handoffs"]}
     return normalized, warnings
 
 
