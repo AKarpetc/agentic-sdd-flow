@@ -1,6 +1,6 @@
 # Core and language packs — status
 
-**2026-12-07: phase 1 done in code (tasks 1–8): the repository is a marketplace of the core 0.3.0 and asf-dotnet 0.3.0; the benchmark gate is not run yet.** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
+**2026-12-07: phase 1 done and measured: the core 0.3.2 and asf-dotnet 0.3.1 pass the benchmark gate against 0.2.12 run on the same day, and the routing eval passes 15/15.** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
 
 ## Decided
 
@@ -44,9 +44,24 @@
 - Task 8, physical split: `plugins/agentic-sdd-flow` (core) and `plugins/asf-dotnet` (pack, `dependencies` on the core, `pack.json`); the 0.2.12 contract split into `CORE-CONTRACT.md` and the pack's `RULES-CONTRACT.md` with a test that keeps every line once; `sdd.js` takes `args.roles`, `asf-dotnet:dotnet-sdd` is generated from it by `scripts/sync-shared.py`; the core `feature` skill resolves the pack and hands over to `dotnet-feature`; Roslyn MCP in the pack, database MCP in the core.
 - LSP spike: `lspServers` in a plugin gives the model the `LSP` tool for TypeScript, Python and Swift. Cross-file references do not work out of the box (TypeScript does not find `tsserver`, pyright returns only the definition, sourcekit-lsp returns nothing); each pack has to configure its server.
 
+## Phase 1 gate (2026-12-07)
+
+0.2.12 was run from a checkout (`run.py --plugin-dir … --entry /agentic-sdd-flow:dotnet-feature`) on the same machine and day, because the environment moved since September: an empty session now carries about 68k tokens of context, the same on both versions.
+
+| Task | 0.2.12 | 0.3.x | Cost |
+|---|---|---|---|
+| T1 | quick, 4/4, $3.83 | quick, 4/4, $5.05 / $4.09 / $3.25 | +8 % (mean of three) |
+| T5 | quick, 5/5, $2.71 | quick, 5/5, $3.15 | +16 % (one sample each) |
+| T6 | mix, 10/10, $19.45 | mix, 10/10, $18.33 | −6 % |
+
+Routes and acceptance are equal in every cell, the planted bug is fixed everywhere and no run adds a convention violation; the three cells together cost −1.5 %. The first T6 run on 0.3.1 found a split bug: `sdd.js` read `meta.name`, which the Workflow runtime does not expose, so every run crashed at its final log line. Fixed in 0.3.2 with a test.
+
+Routing eval: 9/15 on 0.3.1, and 0.2.12 failed the same six cases on the same day — the model now checks the brief's premise in the top-level session and runs out of turns before it dispatches. The core contract now routes on the request before reading the code, sends a ticket to the pack's entry skill before brainstorming, and starts a workflow through its skill; `dotnet-feature` caps the sizing look at two tool calls. Three cases were fixed where the fixture contradicted the brief or the budget could not fit the correct route. Result on the installed 0.3.2: 15/15.
+
+Also in 0.3.2: hand-off keys live in `extensions.handoffs` (a top-level `handoffs` is moved there with a warning); the core workflows carry no language wording — the pack's `workflowText` supplies it, and the .NET alias prompts stay unchanged.
+
 ## Next
 
-1. Phase 1 benchmark gate T1, T5, T6 (runs only when the owner says go), then tags `agentic-sdd-flow--v0.3.0` and `asf-dotnet--v0.3.0` and the merge into main by the owner.
-2. A home for keyed hand-offs (`review-environment`, `alerts`, …): `extensions` has none, so `handoffs` is still read.
-3. Publish the first free portable skills on Agensi (phase 1b).
-4. Phase 2 (workflow improvements: the workflows still carry .NET wording in their prompts), then the TypeScript, Swift and Python packs with per-language LSP setup.
+1. The owner merges `feat/core-and-packs` into main and tags `agentic-sdd-flow--v0.3.2` and `asf-dotnet--v0.3.1`.
+2. Publish the first free portable skills on Agensi (phase 1b).
+3. Phase 2 (workflow improvements), then the TypeScript, Swift and Python packs with per-language LSP setup.
