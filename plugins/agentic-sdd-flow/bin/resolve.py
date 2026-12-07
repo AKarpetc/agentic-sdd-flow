@@ -293,6 +293,7 @@ def main(argv=None):
         },
         "roles": roles,
         "commands": pack.get("commands") or {},
+        "workflowText": pack.get("workflowText") or {},
         "extensions": extensions,
         "warnings": warnings,
     }

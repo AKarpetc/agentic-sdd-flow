@@ -180,7 +180,8 @@ a finished branch instead of three per plan task.
    `trustBoundaryChange: true|false` and `dataChange: true|false` honestly — they gate the threat model and
    the data review. `compact` runs one judge focus instead of five and keeps the three lenses.
 4. First run (read-only):
-   `Workflow({ name: 'agentic-sdd-flow:architecture-design', args: { brief, projects, nfrs, workDir, adrDir, specsDir, slug, scope, trustBoundaryChange, dataChange, roles: { security: 'asf-dotnet:security-auditor' } } })`.
+   `Workflow({ name: 'agentic-sdd-flow:architecture-design', args: { brief, projects, nfrs, workDir, adrDir, specsDir, slug, scope, trustBoundaryChange, dataChange, roles: { security: 'asf-dotnet:security-auditor' }, text } })`,
+   where `text` is the `workflowText` object of `<asf-dotnet plugin root>/pack.json`.
    If the name is unknown, run it via `scriptPath: '<agentic-sdd-flow plugin root>/workflows/architecture-design.js'`.
 5. Present to the user, verbatim from the result: the winner and runner-up (`decision.winnerId`,
    `decision.runnerUpId`, their summaries and estimates), the decision table, `decision.openDecisions`,

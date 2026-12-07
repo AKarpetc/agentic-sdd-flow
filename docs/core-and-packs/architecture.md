@@ -74,6 +74,8 @@ flowchart TB
 
 `asf-swift` sets `maxParallel: 1`: parallel Xcode builds compete for the simulator and DerivedData.
 
+The core workflows carry no language names. A pack's `workflowText` in `pack.json` supplies the language wording of their prompts — the review instruction, the context-pack sources, the test re-run hint, the navigation tools — and is baked into the pack's alias workflow (`asf-dotnet:dotnet-sdd`) or passed as `args.text`; without it the core uses neutral wording.
+
 ## One feature run
 
 ```mermaid
@@ -180,7 +182,7 @@ Repository B after it enables the core and `asf-swift`:
 - Skills with no extension point (release, signing, issue tracker) are not called by the core and work as before.
 - `resolve.py --check` validates `extensions` against the schema and that every named object exists, naming the key and the closest match on a typo. The flow does not start on a config error.
 - The `agentic-sdd-flow:connect-extension` skill, asked to "connect X", picks the point, writes the reference and runs the check.
-- The old `handoffs` key is read for one version with a warning.
+- Hand-off keys (`review-environment`, `alerts`, …) map to skills or agents in `extensions.handoffs`; the old top-level `handoffs` key is read for one version with a warning.
 
 ## Portable skills
 

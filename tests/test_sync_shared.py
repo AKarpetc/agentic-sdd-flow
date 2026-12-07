@@ -103,11 +103,11 @@ class SyncSharedTests(unittest.TestCase):
             with open(os.path.join(tmp, "plugins", "core", ".claude-plugin", "plugin.json"), "w") as handle:
                 handle.write('{"name": "core"}\n')
             with open(os.path.join(core_wf, "sdd.js"), "w") as handle:
-                handle.write("export const meta = {\n  name: 'sdd',\n}\n// <pack-roles>\nconst PACK_ROLES = {}\n// </pack-roles>\nbody()\n")
+                handle.write("export const meta = {\n  name: 'sdd',\n}\n// <pack-roles>\nconst PACK_ROLES = {}\nconst PACK_TEXT = {}\n// </pack-roles>\nbody()\n")
             pack = os.path.join(tmp, "plugins", "asf-x")
             os.makedirs(pack)
             with open(os.path.join(pack, "pack.json"), "w") as handle:
-                handle.write('{"name": "asf-x", "workflow": "asf-x:x-sdd", "roles": {"implementer": "asf-x:impl"}}\n')
+                handle.write('{"name": "asf-x", "workflow": "asf-x:x-sdd", "roles": {"implementer": "asf-x:impl"}, "workflowText": {"review": "Review per the x skill."}}\n')
             args = ["--shared-dir", shared, "--packs-dir", os.path.join(tmp, "plugins"), "--core-dir", os.path.join(tmp, "plugins", "core")]
 
             self.assertEqual(self._run(args + ["--check"]).returncode, 1)
@@ -117,6 +117,7 @@ class SyncSharedTests(unittest.TestCase):
                 alias = handle.read()
             self.assertTrue(alias.startswith("export const meta = {\n  name: 'x-sdd',\n}"))
             self.assertIn('const PACK_ROLES = {\n  "implementer": "asf-x:impl"\n}', alias)
+            self.assertIn('const PACK_TEXT = {\n  "review": "Review per the x skill."\n}', alias)
             self.assertTrue(alias.endswith("// </pack-roles>\nbody()\n"))
             self.assertEqual(self._run(args + ["--check"]).returncode, 0)
 

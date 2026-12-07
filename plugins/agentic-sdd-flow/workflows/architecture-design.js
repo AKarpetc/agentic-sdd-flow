@@ -1,7 +1,7 @@
 export const meta = {
   name: 'architecture-design',
   description: 'Design pipeline: drivers → current-state C4 → three lens proposals → judge panel → threat model → data review; after approval, ADRs and a spec for writing-plans',
-  whenToUse: 'From the dotnet-feature skill on the architectural path, or directly for a design question. First run without approvedProposalId (read-only); second run with approvedProposalId AND priorRun (the whole result object of the first run) — that one skips phases 1-7 and only writes the ADRs and the spec. Pass scope: "compact" for a change that stays inside one service.',
+  whenToUse: 'From a language pack\'s entry skill on the architectural path, or directly for a design question. First run without approvedProposalId (read-only); second run with approvedProposalId AND priorRun (the whole result object of the first run) — that one skips phases 1-7 and only writes the ADRs and the spec. Pass scope: "compact" for a change that stays inside one service.',
   phases: [
     { title: 'Drivers' },
     { title: 'Context', detail: 'current-state C4 per project, merged' },
@@ -37,6 +37,12 @@ if (!workflowArgs || typeof workflowArgs !== 'object' || Array.isArray(workflowA
 const { brief, projects, nfrs = '', workDir, adrDir, specsDir, judges, approvedProposalId, slug, scope = 'full' } = workflowArgs
 // The security role belongs to the language pack (roles.security from bin/resolve.py); without it the default workflow agent audits.
 AGENT.security = workflowArgs.roles && typeof workflowArgs.roles === 'object' ? workflowArgs.roles.security : undefined
+// Language wording in the prompts: neutral defaults, overridden by args.text from the pack's workflowText.
+const TEXT = {
+  contextTools: 'Use the code navigation tools your context names (language server, symbol index) before grep: the project graph of {solution}, the entry points, the dependency wiring, the packages',
+  entryPoints: 'the code navigation tools your context names (routes and dependency wiring)',
+  ...(workflowArgs.text && typeof workflowArgs.text === 'object' ? workflowArgs.text : {}),
+}
 // The approval pass is a *record* pass, not a replay. The first run returns everything the Record phase
 // needs; pass it back as `priorRun` and phases 1-7 do not run again. Without it the second call re-derives
 // the drivers, the context, the panel and the review, and the resume cache only saves that when every
@@ -121,7 +127,7 @@ log(`${drivers.drivers.length} drivers, ${drivers.openQuestions.length} open que
 
 if (!recordOnly) phase('Context')
 const contextResults = recordOnly ? [] : await parallel(projects.map(p => () => agent(
-  `${common}Document the current-state architecture of project ${p.name} only. Read <agentic-sdd-flow plugin root>/skills/architecture-design/references/current-architecture.md, c4-model.md and sketch-conventions.md. Use Roslyn: roslyn-query.py ${p.solution} get_project_graph (an empty graph is a mis-bind — retry with the explicit path), get_endpoint_map, get_di_registrations, get_nuget_packages; grep for message contracts, cache keys, gRPC services, connection strings (names only, never values). Write ${workDir}/01-context-${p.name}.md as a C4 container/component description with an evidence table and the container view (plus a component view if the brief touches this project) as mermaid fences per sketch-conventions.md, and return the JSON.`,
+  `${common}Document the current-state architecture of project ${p.name} only. Read <agentic-sdd-flow plugin root>/skills/architecture-design/references/current-architecture.md, c4-model.md and sketch-conventions.md. ${TEXT.contextTools.split('{solution}').join(p.solution)}; grep for message contracts, cache keys, gRPC services, connection strings (names only, never values). Write ${workDir}/01-context-${p.name}.md as a C4 container/component description with an evidence table and the container view (plus a component view if the brief touches this project) as mermaid fences per sketch-conventions.md, and return the JSON.`,
   { schema: ARTIFACT, label: `context:${p.name}`, phase: 'Context' })))
 const contexts = contextResults.filter(Boolean)
 // One project means there is nothing to merge — the per-project document *is* the current-state C4.
@@ -167,7 +173,7 @@ const winner = proposals.find(p => p.id === decision.winnerId) || proposals[0]
 const runThreats = !recordOnly && (!compact || trustBoundaryChange)
 if (runThreats) phase('Threats')
 const threats = recordOnly ? (priorRun.threats || null) : !runThreats ? null : await agent(
-  `${common}Mode: audit (no source edits; write only the report file under the work directory). Threat-model the winning design ${winner.id} (${winner.artifact}, decision ${decision.artifact}) against the current state ${currentC4}. Load <agentic-sdd-flow plugin root>/skills/stride-threat-model/SKILL.md and threat-mitigation-mapping/SKILL.md; verify entry points with roslyn-query.py <solution> get_endpoint_map and get_di_registrations for the projects touched. Write ${workDir}/04-threat-model.md and return the JSON (ids T1…, severity critical/important/minor). Return JSON { artifact, threats: [{ id: "T1", category: <STRIDE category>, component, severity: critical|important|minor, mitigation }] }.`,
+  `${common}Mode: audit (no source edits; write only the report file under the work directory). Threat-model the winning design ${winner.id} (${winner.artifact}, decision ${decision.artifact}) against the current state ${currentC4}. Load <agentic-sdd-flow plugin root>/skills/stride-threat-model/SKILL.md and threat-mitigation-mapping/SKILL.md; verify entry points with ${TEXT.entryPoints} for the projects touched. Write ${workDir}/04-threat-model.md and return the JSON (ids T1…, severity critical/important/minor). Return JSON { artifact, threats: [{ id: "T1", category: <STRIDE category>, component, severity: critical|important|minor, mitigation }] }.`,
   { agentType: AGENT.security, schema: THREATS, label: 'threats' })
 
 const runData = !recordOnly && (!compact || dataChange)

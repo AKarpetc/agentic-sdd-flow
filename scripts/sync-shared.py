@@ -62,10 +62,11 @@ def sync_all(shared_dir, packs_dir, check=False):
     return drifts
 
 
-def render_alias(core_text, alias_name, roles):
-    """The core workflow renamed to the alias, with the pack's roles in the pack-roles block."""
+def render_alias(core_text, alias_name, roles, text=None):
+    """The core workflow renamed to the alias, with the pack's roles and workflow text in the pack-roles block."""
     block = ("// <pack-roles>\n// Generated from the core workflow by scripts/sync-shared.py; edit the core file.\n"
-             "const PACK_ROLES = %s\n// </pack-roles>" % json.dumps(roles, indent=2))
+             "const PACK_ROLES = %s\nconst PACK_TEXT = %s\n// </pack-roles>"
+             % (json.dumps(roles, indent=2), json.dumps(text or {}, indent=2, ensure_ascii=False)))
     text = META_NAME.sub(lambda m: "%s'%s'," % (m.group(1), alias_name), core_text, count=1)
     return ROLES_BLOCK.sub(lambda _: block, text, count=1)
 
@@ -85,7 +86,7 @@ def sync_aliases(packs_dir, core_dir, check=False):
         alias_name = alias.split(":", 1)[1]
         source = os.path.join(core_dir, "workflows", pack.get("workflowFrom", "sdd") + ".js")
         with open(source, encoding="utf-8") as handle:
-            wanted = render_alias(handle.read(), alias_name, pack.get("roles") or {})
+            wanted = render_alias(handle.read(), alias_name, pack.get("roles") or {}, pack.get("workflowText"))
         dst = os.path.join(pack_dir, "workflows", alias_name + ".js")
         current = None
         if os.path.isfile(dst):

@@ -1,7 +1,7 @@
 export const meta = {
   name: 'sdd',
   description: 'Execute an implementation plan: implement, test, review, verify findings, bounded fix loop, final review',
-  whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill (dotnet-feature), which passes roles from bin/resolve.py; a pack alias such as asf-dotnet:dotnet-sdd carries the pack\'s roles itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature.',
+  whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill, which passes roles from bin/resolve.py; a pack alias (<pack>:<language>-sdd) carries the pack\'s roles and wording itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature.',
   phases: [
     { title: 'Analyze', detail: 'split the plan into task briefs' },
     { title: 'Plan review', detail: 'plan-reviewer gates the plan against the spec and the conventions' },
@@ -26,6 +26,7 @@ const CORE_ROLES = {
 }
 // <pack-roles>
 const PACK_ROLES = {}
+const PACK_TEXT = {}
 // </pack-roles>
 // The default workflow agent does not receive the injected contract, so every prompt asks for it explicitly.
 const RULES_PREAMBLE = 'Read the rules contract (the <rules-contract> block already in your context, or rules/RULES-CONTRACT.md under the language pack\'s plugin root) before anything else.\n'
@@ -81,7 +82,7 @@ const RECONCILIATION = {
   },
 }
 // `kind` decides blocking independently of `severity`: a reproducible failure filed under a soft section
-// used to arrive as a `minor` and be deferred for ever. See the severity floor in the dotnet-code-review skill.
+// used to arrive as a `minor` and be deferred for ever. See the severity floor in the pack's review skill.
 const FINDING = {
   type: 'object', required: ['id', 'file', 'severity', 'issue'],
   properties: {
@@ -174,6 +175,15 @@ if (missingArgs.length) {
 // Roles: core defaults, then the pack's (an alias workflow bakes them in), then args.roles from bin/resolve.py.
 const argRoles = workflowArgs.roles && typeof workflowArgs.roles === 'object' ? workflowArgs.roles : {}
 const AGENT = { ...CORE_ROLES, ...PACK_ROLES, ...argRoles }
+// Language wording in the prompts: neutral defaults, then the pack's (baked into its alias), then args.text.
+const DEFAULT_TEXT = {
+  review: 'Then review the printed diff file per your review instructions, using the code navigation tools your context names before grep.',
+  scopedReview: 'Do not re-read the full review skill or its checklist',
+  contextSources: '   - **Project layout**: the build files, the modules and their references, the language and framework versions.\n   - **Packages that decide conventions**: the dependency manifest — test framework, mocking and assertion libraries, the test runner and its filter syntax.\n   - **Entry points**: routes or commands → handlers, and how dependencies are wired, for the modules the plan touches.',
+  testRun: 'The project was just built by the previous agent: run the tests without a clean rebuild and rebuild only what you changed.',
+}
+const argText = workflowArgs.text && typeof workflowArgs.text === 'object' ? workflowArgs.text : {}
+const TEXT = { ...DEFAULT_TEXT, ...PACK_TEXT, ...argText }
 const missingRoles = ['implementer', 'tests', 'reviewer'].filter(role => !AGENT[role])
 if (missingRoles.length) {
   log(`roles missing: ${missingRoles.join(', ')}`)
@@ -199,10 +209,10 @@ const PACK = () => (contextPack ? `Context pack (produced this run; authoritativ
 const describe = (f) => `- [${f.id}] ${f.file}${f.line ? ':' + f.line : ''} — (${f.kind || 'defect'}/${f.severity}) ${f.issue}`
 // A scoped re-review re-reads nothing: the rules digest is already injected into its context, and a fix diff
 // of a dozen lines does not need the 326-line review skill plus the 225-line checklist read again.
-const SCOPED = 'This is a scoped re-review of a small fix diff: work from the injected rules contract, the context pack and the diff. Do not read the full dotnet-code-review SKILL.md or the rule-compliance checklist — walk the changed lines against the contract you already have.\n'
+const SCOPED = `This is a scoped re-review of a small fix diff: work from the injected rules contract, the context pack and the diff. ${TEXT.scopedReview} — walk the changed lines against the contract you already have.\n`
 const reviewPrompt = (base, head, extra, scoped) => `${RULES_PREAMBLE}${PACK()}${scoped ? SCOPED : ''}Working directory: ${projectDir}. Project: ${project}.
 ${plan ? `Run in Bash: ${SP_LOOKUP}; cd ${projectDir}; "$SP/review-package" ${plan} ${base} ${head}` : `Run in Bash: cd ${projectDir}; git diff --stat ${base}..${head} && git diff ${base}..${head} > .superpowers/review-${base}..${head}.diff (create .superpowers first)`}
-Then review the printed diff file per the dotnet-code-review skill (Roslyn first via roslyn-query.py).
+${TEXT.review}
 A violation of the conventions contract is at least Important. ${extra}
 Every finding carries a \`kind\`: \`defect\` for a reproducible failure in changed code (race, lost update, overflow, wrong rounding, swallowed exception, resource leak, null dereference, wrong branch), \`convention\` for a rules-contract breach, \`style\` for taste. Apply the severity floor in the skill: a defect is never below \`important\` unless it truly cannot be reached.
 approved=true only when no critical or important findings remain. Give every finding a short stable id (F1, F2, …); when re-reviewing, use the ids you were given in addressed[] verbatim. If this is not a re-review, return addressed as an empty array.`
@@ -216,9 +226,7 @@ const analysis = reviewOnly ? { tasks: [], conflicts: [], baseSha: workflowArgs.
    Then build the **context pack** — this run's shared orientation, so that the twenty-odd agents after you do
    not each re-derive it. Write ${projectDir}/.superpowers/sdd/context-pack.md (create the directory) and return
    its path as contextPack. Produce every section from one pass of the tools, and write nothing you did not observe:
-   - **Solution**: the .sln/.slnx path, the projects and their references, the target framework(s) — \`roslyn-query.py ${project} get_project_graph\`.
-   - **Packages that decide conventions**: \`get_nuget_packages\` — Mediator vs MediatR, the FluentAssertions major, the mocking library, the xUnit major, the test SDK (VSTest or Microsoft.Testing.Platform, which changes the \`dotnet test\` filter syntax).
-   - **Entry points**: \`get_endpoint_map\` (routes → handlers) and \`get_di_registrations\` for the projects the plan touches.
+${TEXT.contextSources.split('{project}').join(project)}
    - **Test home**: the test project the plan's tests belong in, its framework and package versions, and the path of one existing test file that is idiomatic for it (or "none — scaffold needed").
    - **Build & test commands** that work in this repository, verified once by running them: the build command, the full test command, and the narrow-filter form for a single class.
    - **The plan's Global Constraints** section, copied verbatim.
@@ -350,7 +358,7 @@ for (const t of tasks) {
   const testsPrompt = (extra) => `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. ${scope}
      What the implementer just did, in its own words — read it instead of reconstructing the change from the diff: ${report.reportPath}.
      Test only the behaviour this task changed. Do not write tests for untouched members, for record/DTO equality, for DI registration, or for framework binding — the auditors count those as padding. One strong test per branch beats three duplicated happy paths; cover the endpoint or entry point of the change at least once.
-     The solution was just built by the previous agent: prefer \`dotnet test --no-restore\` and rebuild only what you changed.
+     ${TEXT.testRun}
      Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${projectDir} rev-parse HEAD\`). ${extra}`
   phase('Tests')
   let tests = await agent(testsPrompt(''), { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })

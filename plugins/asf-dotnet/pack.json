@@ -16,5 +16,13 @@
     "build": "dotnet build",
     "test": "dotnet test",
     "qualityGates": "/asf-dotnet:dotnet-quality-gates"
+  },
+  "workflowText": {
+    "review": "Then review the printed diff file per the dotnet-code-review skill (Roslyn first via roslyn-query.py).",
+    "scopedReview": "Do not read the full dotnet-code-review SKILL.md or the rule-compliance checklist",
+    "contextSources": "   - **Solution**: the .sln/.slnx path, the projects and their references, the target framework(s) — `roslyn-query.py {project} get_project_graph`.\n   - **Packages that decide conventions**: `get_nuget_packages` — Mediator vs MediatR, the FluentAssertions major, the mocking library, the xUnit major, the test SDK (VSTest or Microsoft.Testing.Platform, which changes the `dotnet test` filter syntax).\n   - **Entry points**: `get_endpoint_map` (routes → handlers) and `get_di_registrations` for the projects the plan touches.",
+    "testRun": "The solution was just built by the previous agent: prefer `dotnet test --no-restore` and rebuild only what you changed.",
+    "contextTools": "Use Roslyn: roslyn-query.py {solution} get_project_graph (an empty graph is a mis-bind — retry with the explicit path), get_endpoint_map, get_di_registrations, get_nuget_packages",
+    "entryPoints": "roslyn-query.py <solution> get_endpoint_map and get_di_registrations"
   }
 }

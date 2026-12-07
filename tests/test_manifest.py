@@ -111,6 +111,18 @@ class Manifests(unittest.TestCase):
                         if "dotnet" in n or "csharp" in n or n.startswith(("ef-", "tsql", "roslyn"))}
         self.assertEqual(dotnet_named, set())
 
+    def test_core_workflows_carry_no_language_specific_wording(self):
+        for name in names(CORE, "workflows", ".js"):
+            text = read(os.path.join(CORE, "workflows", name + ".js"))
+            found = re.findall(r"dotnet|roslyn|nuget|\.slnx?\b|csproj|xunit|MediatR", text, re.IGNORECASE)
+            self.assertEqual(found, [], name)
+
+    def test_the_pack_alias_carries_the_pack_workflow_text(self):
+        pack = json.loads(read(os.path.join(DOTNET, "pack.json")))
+        self.assertTrue({"review", "scopedReview", "contextSources", "testRun"} <= set(pack["workflowText"]))
+        alias = read(os.path.join(DOTNET, "workflows", "dotnet-sdd.js"))
+        self.assertIn("const PACK_TEXT = " + json.dumps(pack["workflowText"], indent=2, ensure_ascii=False), alias)
+
     def test_no_name_is_shipped_by_both_plugins(self):
         for sub, suffix in (("agents", ".md"), ("skills", ""), ("workflows", ".js")):
             with self.subTest(kind=sub):
@@ -226,7 +238,9 @@ class HandOffs(unittest.TestCase):
     def test_example_overlay_maps_known_keys_only(self):
         example = os.path.join(ROOT, "examples", "overlay", ".claude", "agentic-sdd-flow.json")
         cfg = json.loads(read(example))
-        self.assertTrue(set(cfg.get("handoffs", {})) <= self.readme_keys(), set(cfg.get("handoffs", {})))
+        handoffs = cfg["extensions"]["handoffs"]
+        self.assertNotIn("handoffs", cfg)
+        self.assertTrue(handoffs and set(handoffs) <= self.readme_keys(), set(handoffs))
         overlay = os.path.join(ROOT, "examples", "overlay", cfg.get("overlayContract", ".claude/rules/OVERLAY-CONTRACT.md"))
         self.assertTrue(os.path.isfile(overlay), overlay)
 
@@ -435,7 +449,8 @@ class Tiers(unittest.TestCase):
     """0.2.8: the flow is sized before it runs, and the cheap route is a real route, not a promise."""
 
     def sdd(self):
-        return read(os.path.join(CORE, "workflows", "sdd.js"))
+        """The .NET alias: the core workflow with the pack's roles and wording baked in."""
+        return read(os.path.join(DOTNET, "workflows", "dotnet-sdd.js"))
 
     def feature(self):
         return read(os.path.join(DOTNET, "skills", "dotnet-feature", "SKILL.md"))

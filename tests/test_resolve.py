@@ -71,6 +71,7 @@ class ResolveTests(unittest.TestCase):
         data = json.loads(res.stdout)
         self.assertEqual(data["pack"]["name"], "asf-dotnet")
         self.assertEqual(data["roles"]["implementer"], "asf-dotnet:impl")
+        self.assertEqual(data["workflowText"], {})
 
     def test_missing_pack_exits_2(self):
         self._make_pack("asf-dotnet", ["*.sln"])
