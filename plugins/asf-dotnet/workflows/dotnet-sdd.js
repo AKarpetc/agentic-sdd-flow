@@ -575,5 +575,5 @@ if (!aborted) {
 
 const deferredUnique = unique(deferred)
 const status = aborted ? 'blocked' : (rulings.some(r => r.status === 'unstable') ? 'unstable' : 'done')
-log(`${meta.name} finished (${light ? 'light' : 'standard'}): ${status}, ${done.length}/${tasks.length} tasks approved, ${deferredUnique.length} minors deferred`)
+log(`sdd finished (${light ? 'light' : 'standard'}): ${status}, ${done.length}/${tasks.length} tasks approved, ${deferredUnique.length} minors deferred`)
 return { status: status === 'blocked' && rulings.some(r => r.status === 'contradiction') ? 'contradiction' : status, mode: light ? 'light' : 'standard', done, rulings, reconciled, deferred: deferredUnique, openQuestions, planVerdict, finalVerdict, range: `${baseSha}..${finalHead}` }

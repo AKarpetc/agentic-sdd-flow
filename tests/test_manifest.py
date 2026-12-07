@@ -117,6 +117,13 @@ class Manifests(unittest.TestCase):
             found = re.findall(r"dotnet|roslyn|nuget|\.slnx?\b|csproj|xunit|MediatR", text, re.IGNORECASE)
             self.assertEqual(found, [], name)
 
+    def test_workflow_bodies_do_not_read_meta(self):
+        """The Workflow runtime lifts `export const meta` out of the script; reading it in the body throws."""
+        for plugin in (CORE, DOTNET):
+            for name in names(plugin, "workflows", ".js"):
+                text = read(os.path.join(plugin, "workflows", name + ".js"))
+                self.assertEqual(re.findall(r"\bmeta\.", text), [], name)
+
     def test_the_pack_alias_carries_the_pack_workflow_text(self):
         pack = json.loads(read(os.path.join(DOTNET, "pack.json")))
         self.assertTrue({"review", "scopedReview", "contextSources", "testRun"} <= set(pack["workflowText"]))
