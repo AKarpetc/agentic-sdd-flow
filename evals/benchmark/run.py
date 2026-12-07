@@ -186,7 +186,7 @@ def route_taken(dispatches):
     workflows = [d for d in dispatches if d["tool"] == "Workflow"]
     if any("architecture-design" in d["label"] for d in workflows):
         return "deep"
-    sdd = [d for d in workflows if "dotnet-sdd" in d["label"]]
+    sdd = [d for d in workflows if re.search(r"(^|[:\s])(dotnet-)?sdd\b", d["label"])]
     if not sdd:
         return "quick"
     if any(d.get("mode") == "review" for d in sdd):

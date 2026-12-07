@@ -131,7 +131,7 @@ class Benchmark(unittest.TestCase):
     def test_arms_differ_only_by_plugin_and_process(self):
         arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
         self.assertEqual(set(arms), {"baseline", "plugin"})
-        self.assertEqual(arms["baseline"]["settings"], {"enabledPlugins": {"agentic-sdd-flow@agentic-sdd-flow": False}})
+        self.assertEqual(arms["baseline"]["settings"], {"enabledPlugins": {"agentic-sdd-flow@agentic-sdd-flow": False, "asf-dotnet@agentic-sdd-flow": False}})
         self.assertIsNone(arms["plugin"]["settings"])
         self.assertIn("superpowers:", arms["baseline"]["instruction"])
         self.assertIn("/asf-dotnet:dotnet-feature", arms["plugin"]["instruction"])

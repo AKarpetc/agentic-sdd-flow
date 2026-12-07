@@ -67,6 +67,21 @@
       ]
     },
     {
+      "name": "feature-core-entry",
+      "prompt": "/agentic-sdd-flow:feature ORD-42 add a GET /api/customers/{id}/orders/total endpoint that returns the customer's non-cancelled order total.",
+      "max_turns": 8,
+      "allowed_tools_extra": [
+        "Bash(python3 *)"
+      ],
+      "note": "the language-agnostic entry resolves the .NET pack and hands over to its entry skill",
+      "expect_any": [
+        {
+          "tool": "Skill",
+          "input": "dotnet-feature"
+        }
+      ]
+    },
+    {
       "name": "build-broken",
       "prompt": "After bumping Microsoft.EntityFrameworkCore the build of Orders.Api fails with CS0246 and CS1061 errors in ReportService.cs. Get it compiling again.",
       "allowed_tools_extra": [
