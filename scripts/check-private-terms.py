@@ -94,7 +94,9 @@ def pushed_revisions(stdin_text):
         if len(parts) != 4 or parts[1] == ZERO:
             continue
         local_sha, remote_sha = parts[1], parts[3]
-        if remote_sha == ZERO:
+        known = subprocess.run(["git", "cat-file", "-e", remote_sha + "^{commit}"], capture_output=True).returncode == 0
+        if remote_sha == ZERO or not known:
+            # A new ref, or a force push over a tip this clone never had: scan what no remote ref already holds.
             args += [local_sha, "--not", "--remotes"]
         else:
             args += [f"{remote_sha}..{local_sha}"]

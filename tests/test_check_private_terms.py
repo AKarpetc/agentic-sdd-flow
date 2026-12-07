@@ -149,6 +149,17 @@ class CheckPrivateTermsTests(unittest.TestCase):
                                    capture_output=True, text=True)
             self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
 
+    def test_force_push_over_a_remote_tip_this_clone_does_not_have_still_scans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git, denylist = self._repo(tmp)
+            self._commit(repo, git, "one\n")
+            head = self._commit(repo, git, "two SecretCo\n")
+            stdin = "refs/heads/x %s refs/heads/x %s\n" % (head, "1" * 40)
+            res = subprocess.run([sys.executable, SCRIPT, "--denylist", denylist, "--pre-push"], cwd=repo,
+                                 env=_paths.hook_env(), input=stdin, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn(head[:7], res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
