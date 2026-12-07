@@ -1,6 +1,6 @@
 # Core and language packs — status
 
-**2026-12-05: phase 1 & 1b plan written ([plan-phase-1.md](plan-phase-1.md)), incremental implementation started.** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
+**2026-12-07: phase 1 tasks 1–7 done; next is the physical split (task 8).** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
 
 ## Decided
 
@@ -34,11 +34,14 @@
 - `skills/connect-extension/SKILL.md`.
 - Portable skills export: `distribution.json` and `scripts/export-skills.py` (Agent Skills validation, plugin-coupling & third-party checks, zip export).
 
+## Done (2026-12-07)
+
+- `html-docs` in the core (`skills/html-docs/`): no private terms, the docs root comes from `HTML_DOCS_ROOT` or `docs` under the cwd, scripts run from `${CLAUDE_PLUGIN_ROOT}`.
+
 ## Next
 
-1. Debrand and move `html-docs` into the core (`skills/html-docs/`).
-2. Spikes: cross-plugin agent dispatch from a workflow, pack tag injected at session start, `dependencies` in `plugin.json`.
-3. Physical split into `plugins/agentic-sdd-flow` (core) and `plugins/asf-dotnet` (pack), updating `marketplace.json`, rules, hooks, workflows, and tests.
-4. Phase 1 benchmark gate (runs only when the owner says go).
-5. Publish the first free portable skills on Agensi (phase 1b).
-6. Phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.
+1. Spikes: cross-plugin agent dispatch from a workflow, pack tag injected at session start, `dependencies` in `plugin.json`.
+2. Physical split into `plugins/agentic-sdd-flow` (core) and `plugins/asf-dotnet` (pack), updating `marketplace.json`, rules, hooks, workflows, and tests.
+3. Phase 1 benchmark gate (runs only when the owner says go).
+4. Publish the first free portable skills on Agensi (phase 1b).
+5. Phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.

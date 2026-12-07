@@ -18,7 +18,8 @@ workflow, and one entry-point skill.
 | Git identity | `git config user.name` | the workflows commit on your behalf |
 
 Optional: `node` (only for `node --check` in the test-suite), `uvx`/`npx` for the database MCP servers,
-the `spec-coding` MCP server at user scope for the `spec-coding` skill.
+the `spec-coding` MCP server at user scope for the `spec-coding` skill, Node.js 22 with Google Chrome or
+Playwright Chromium for the `html-docs` skill.
 
 ### 2. Install the plugin
 

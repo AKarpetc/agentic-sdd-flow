@@ -1,6 +1,6 @@
 # Ядро и языковые пакеты — статус
 
-**2026-12-05: план фаз 1 и 1b записан ([plan-phase-1.ru.md](plan-phase-1.ru.md)), началась пошаговая реализация.** English: [status.md](status.md). Итоговая архитектура: [architecture.ru.md](architecture.ru.md).
+**2026-12-07: задачи 1–7 фазы 1 сделаны; дальше физическое разделение (задача 8).** English: [status.md](status.md). Итоговая архитектура: [architecture.ru.md](architecture.ru.md).
 
 ## Решено
 
@@ -34,11 +34,14 @@
 - Скил `skills/connect-extension/SKILL.md`.
 - Экспорт переносимых skills: `distribution.json` и `scripts/export-skills.py` (валидатор Agent Skills, запрет связей с плагином и чужих skills, сборка zip).
 
+## Сделано (2026-12-07)
+
+- `html-docs` в ядре (`skills/html-docs/`): без приватных упоминаний, корень доков — `HTML_DOCS_ROOT` или `docs` в текущей папке, скрипты запускаются из `${CLAUDE_PLUGIN_ROOT}`.
+
 ## Дальше
 
-1. Очистить от приватных упоминаний и перенести `html-docs` в ядро (`skills/html-docs/`).
-2. Спайки: вызов агента другого плагина из workflow, тег пакета в контексте сессии, `dependencies` в `plugin.json`.
-3. Физическое разделение на `plugins/agentic-sdd-flow` (ядро) и `plugins/asf-dotnet` (пакет): `marketplace.json`, правила, хуки, workflow, тесты.
-4. Бенчмарк фазы 1 (запускается только по слову владельца).
-5. Публикация первых бесплатных skills на Agensi (фаза 1b).
-6. Фаза 2 (улучшения workflow) и пакеты TypeScript, Swift и Python.
+1. Спайки: вызов агента другого плагина из workflow, тег пакета в контексте сессии, `dependencies` в `plugin.json`.
+2. Физическое разделение на `plugins/agentic-sdd-flow` (ядро) и `plugins/asf-dotnet` (пакет): `marketplace.json`, правила, хуки, workflow, тесты.
+3. Бенчмарк фазы 1 (запускается только по слову владельца).
+4. Публикация первых бесплатных skills на Agensi (фаза 1b).
+5. Фаза 2 (улучшения workflow) и пакеты TypeScript, Swift и Python.
