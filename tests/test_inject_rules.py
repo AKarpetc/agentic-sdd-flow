@@ -48,7 +48,8 @@ class InjectorCase(unittest.TestCase):
 
 class SessionMode(InjectorCase):
     def test_contract_and_overlay_are_injected_once(self):
-        overlay = self.write(".claude/rules/OVERLAY-CONTRACT.md", "# Overlay\n\nThe billing service owns invoices.\n")
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({"overlayContract": "docs/OVERLAY-CONTRACT.md"}))
+        overlay = self.write("docs/OVERLAY-CONTRACT.md", "# Overlay\n\nThe billing service owns invoices.\n")
         code, out = self.run_mode("session")
         self.assertEqual(code, 0)
         self.assertEqual(out.count('<core-contract enforcement="mandatory">'), 1)
@@ -72,6 +73,18 @@ class SessionMode(InjectorCase):
         self.assertIn("/asf-dotnet:dotnet-feature", out)
         self.assertNotIn("overlay fact", out)
         self.assertTrue(out.rstrip().endswith("</rules-contract>"))
+
+    def test_session_points_at_an_overlay_claude_code_already_loads_from_claude_rules(self):
+        overlay = self.write(".claude/rules/OVERLAY-CONTRACT.md", "# Overlay\n\nThe billing service owns invoices.\n")
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({"routing": {"default": "quick", "maxAutoTier": "mix"}}))
+        _, session = self.run_mode("session")
+        self.assertIn('<overlay-contract source="%s" loaded-by="claude-code"/>' % overlay, session)
+        self.assertNotIn("The billing service owns invoices.", session)
+        self.assertIn("<routing-policy", session)
+        _, prompt = self.run_mode("prompt", {"prompt": "execute the plan"})
+        self.assertIn("The billing service owns invoices.", prompt)
+        code, out = self.run_mode("subagent")
+        self.assertIn("The billing service owns invoices.", json.loads(out)["hookSpecificOutput"]["additionalContext"])
 
     def test_no_overlay_block_without_an_overlay_file(self):
         _, out = self.run_mode("session")
@@ -204,8 +217,11 @@ class HookProcess(unittest.TestCase):
 
     def test_session_mode_prints_the_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
-            os.makedirs(os.path.join(tmp, ".claude", "rules"))
-            with open(os.path.join(tmp, ".claude", "rules", "OVERLAY-CONTRACT.md"), "w") as handle:
+            os.makedirs(os.path.join(tmp, ".claude"))
+            os.makedirs(os.path.join(tmp, "docs"))
+            with open(os.path.join(tmp, ".claude", "agentic-sdd-flow.json"), "w") as handle:
+                handle.write('{"overlayContract": "docs/OVERLAY-CONTRACT.md"}')
+            with open(os.path.join(tmp, "docs", "OVERLAY-CONTRACT.md"), "w") as handle:
                 handle.write("overlay fact")
             proc = subprocess.run([sys.executable, os.path.join(_paths.CORE_SCRIPTS, "inject-rules.py"), "session"],
                                   input="{}", capture_output=True, text=True,

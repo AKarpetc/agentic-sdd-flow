@@ -1,21 +1,27 @@
 {
   "name": "agentic-sdd-flow",
   "description": "Marketplace for the agentic-sdd-flow core and its language packs",
-  "owner": { "name": "Artyom Karpets" },
+  "owner": {
+    "name": "Artyom Karpets"
+  },
   "plugins": [
     {
       "name": "agentic-sdd-flow",
-      "description": "Spec-driven agentic development flow — language-agnostic core",
-      "version": "0.3.0",
+      "description": "Spec-driven agentic development flow \u2014 language-agnostic core",
+      "version": "0.3.1",
       "source": "./plugins/agentic-sdd-flow",
-      "author": { "name": "Artyom Karpets" }
+      "author": {
+        "name": "Artyom Karpets"
+      }
     },
     {
       "name": "asf-dotnet",
       "description": ".NET language pack for agentic-sdd-flow",
       "version": "0.3.0",
       "source": "./plugins/asf-dotnet",
-      "author": { "name": "Artyom Karpets" }
+      "author": {
+        "name": "Artyom Karpets"
+      }
     }
   ]
 }

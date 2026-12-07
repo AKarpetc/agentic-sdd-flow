@@ -119,12 +119,16 @@ def routing_block():
     return "\n".join(lines)
 
 
-def overlay_block():
+def overlay_block(mode="subagent"):
     root = asf_config.find_project_root()
     cfg = asf_config.load_config(root)
     path = asf_config.overlay_contract_path(root, cfg)
     if not path:
         return ""
+    rules_dir = os.path.join(root, ".claude", "rules") + os.sep
+    if mode == "session" and os.path.abspath(path).startswith(rules_dir):
+        # Claude Code loads .claude/rules/ into the session itself; a second copy only pushes the hook past its output limit.
+        return "\n<overlay-contract source=\"%s\" loaded-by=\"claude-code\"/>" % path
     return "\n<overlay-contract source=\"%s\">\n%s\n</overlay-contract>" % (path, read(path))
 
 
@@ -137,7 +141,7 @@ def main():
     if not os.path.exists(CONTRACT):
         return 0
     rules_dir = os.path.join(PLUGIN_ROOT, "rules")
-    fields = {"rules_dir": rules_dir, "contract": read(CONTRACT), "overlay": overlay_block(),
+    fields = {"rules_dir": rules_dir, "contract": read(CONTRACT), "overlay": overlay_block(mode),
               "routing": routing_block(), "plugin_root": PLUGIN_ROOT}
 
     if mode == "session":
