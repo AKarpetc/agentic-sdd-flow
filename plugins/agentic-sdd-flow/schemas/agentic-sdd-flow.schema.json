@@ -92,6 +92,11 @@
       "additionalProperties": { "type": "string" },
       "description": "Deprecated: move to extensions.handoffs."
     },
+    "docsLang": {
+      "type": "string",
+      "enum": ["en", "ru"],
+      "description": "Language of a docs page without an .en.md or .ru.md suffix (html-docs); default ru."
+    },
     "overlayContract": {
       "type": "string",
       "description": "Path to the repository overlay rules contract."

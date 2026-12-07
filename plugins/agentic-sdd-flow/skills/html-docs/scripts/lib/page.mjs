@@ -157,6 +157,12 @@ function renderDrawer(headings, nav) {
   return `<nav class="drawer" id="drawer" aria-label="Navigation">\n${sections.join('\n')}\n</nav>\n<div class="scrim"></div>`;
 }
 
+const LANG_NAMES = { en: 'English', ru: 'Русский' };
+const langSwitch = (pair) =>
+  pair
+    ? ` · <a class="lang-switch" href="${escapeHtml(pair.href)}" hreflang="${escapeHtml(pair.lang)}" lang="${escapeHtml(pair.lang)}">${escapeHtml(LANG_NAMES[pair.lang] ?? pair.lang)}</a>`
+    : '';
+
 export function renderPage({
   title,
   sourceName,
@@ -211,7 +217,7 @@ ${renderAppBar(title)}
 ${renderDrawer(headings, nav)}
 <main class="content">
 <header class="page-header">
-${headerTitle}<p class="page-meta"><code>${escapeHtml(sourceName)}</code> · built <time datetime="${builtAt.toISOString()}">${formatDate(builtAt)}</time></p>
+${headerTitle}<p class="page-meta"><code>${escapeHtml(sourceName)}</code> · built <time datetime="${builtAt.toISOString()}">${formatDate(builtAt)}</time>${langSwitch(nav?.pair)}</p>
 </header>
 ${body}</main>
 </div>

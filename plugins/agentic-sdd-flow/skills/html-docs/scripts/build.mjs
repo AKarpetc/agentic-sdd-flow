@@ -15,14 +15,15 @@ import { checkDrill, diagramIdsOf } from './lib/drill-check.mjs';
 import { renderTab } from './lib/tabs.mjs';
 import { collectDeps, depsHash } from './lib/deps.mjs';
 import { checkKinds, renderLegend } from './lib/kinds.mjs';
+import { langOf, counterpartOf, readDocsLang } from './lib/lang.mjs';
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(process.env.HTML_DOCS_ROOT ?? path.join(process.cwd(), 'docs'));
 const CACHE_DIR = path.join(scriptsDir, '.cache', 'mermaid');
 const WORKSPACE_ROOT = path.resolve(DEFAULT_ROOT, '..');
+const DOCS_LANG = readDocsLang(WORKSPACE_ROOT);
 
 const htmlOf = (mdPath) => `${mdPath.slice(0, -3)}.html`;
-const langOf = (mdPath) => (/\.en\.md$/i.test(mdPath) ? 'en' : 'ru');
 const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim();
 
 const isUnder = (file, dir) => {
@@ -84,6 +85,8 @@ function navOf(mdPath, { indexRoots, siblings }) {
       current: p.md === mdPath,
     })),
   };
+  const twin = counterpartOf(mdPath, DOCS_LANG).find((p) => fs.existsSync(p));
+  if (twin) nav.pair = { href: href(mdPath, htmlOf(twin)), lang: langOf(twin, DOCS_LANG) };
   nav.hash = crypto.createHash('sha256').update(JSON.stringify(nav)).digest('hex').slice(0, 12);
   return nav;
 }
@@ -114,7 +117,7 @@ async function buildFile(mdPath, { force, version, roots, renderer, report, inde
     return;
   }
 
-  const lang = langOf(mdPath);
+  const lang = langOf(mdPath, DOCS_LANG);
   const page = renderMarkdown(body, { fromFile: mdPath, roots, lineOffset: bodyLineOffset });
 
   const diagramsSvg = [];
@@ -257,7 +260,7 @@ async function writeIndex(root, { version, report }) {
       rel: path.relative(root, mdPath).split(path.sep).join('/'),
       title: readTitle(htmlPath) || path.basename(mdPath, path.extname(mdPath)),
       mtime: fs.statSync(mdPath).mtime,
-      lang: langOf(mdPath),
+      lang: langOf(mdPath, DOCS_LANG),
     });
   }
   fs.writeFileSync(indexPath, renderIndex(entries, { version }));

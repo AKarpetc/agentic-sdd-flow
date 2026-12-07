@@ -215,3 +215,31 @@ test('builds a docs tree, reports errors and keeps freshness', { timeout: 120000
     assert.match(run.stdout, /^WARN \S*index\.html .*not ours/m);
   });
 });
+
+test('a language pair takes docsLang for the bare name and links both ways', { timeout: 120000 }, async () => {
+  const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'html-docs-pair-'));
+  const pairDocs = path.join(repo, 'docs');
+  await fs.mkdir(path.join(repo, '.claude'), { recursive: true });
+  await fs.mkdir(pairDocs);
+  await fs.writeFile(path.join(repo, '.claude', 'agentic-sdd-flow.json'), JSON.stringify({ docsLang: 'en' }));
+  await fs.writeFile(path.join(pairDocs, 'arch.md'), '# Architecture\n\nText.\n');
+  await fs.writeFile(path.join(pairDocs, 'arch.ru.md'), '# Архитектура\n\nТекст.\n');
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(scriptsDir, 'build.mjs'), pairDocs], {
+      cwd: repo, env: { ...process.env, HTML_DOCS_ROOT: pairDocs },
+    });
+    let out = '';
+    child.stdout.on('data', (c) => (out += c));
+    child.stderr.on('data', (c) => (out += c));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, out }));
+  });
+  assert.equal(result.code, 0, result.out);
+  const en = await fs.readFile(path.join(pairDocs, 'arch.html'), 'utf8');
+  const ru = await fs.readFile(path.join(pairDocs, 'arch.ru.html'), 'utf8');
+  assert.match(en, /<html lang="en">/);
+  assert.match(ru, /<html lang="ru">/);
+  assert.match(en, /<a class="lang-switch" href="arch\.ru\.html" hreflang="ru"/);
+  assert.match(ru, /<a class="lang-switch" href="arch\.html" hreflang="en"/);
+  await fs.rm(repo, { recursive: true, force: true });
+});
