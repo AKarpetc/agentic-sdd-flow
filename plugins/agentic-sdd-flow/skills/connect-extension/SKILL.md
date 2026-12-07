@@ -25,6 +25,8 @@ Choose the point that matches what the extension does:
 | `contracts` | list of file paths | Extra rule files layered on top of the core and pack contracts |
 | `handoffs.<key>` | single name per key (`review-environment`, `alerts`, `dashboards`, `service-tests`, …) | Takes the task a specialist agent names in its **Hand-offs** section |
 
+The points, reference forms and an example are documented in the plugin repository's `docs/extensions.md`.
+
 ## Reference Naming
 
 - Unprefixed `name` resolves inside the repository's `.claude/` directory (`skills/<name>/SKILL.md`, `agents/<name>.md`, or `workflows/<name>.js`).
