@@ -70,7 +70,7 @@ flowchart LR
 for: arch
 nodes:                    # flowchart id, C4 alias, sequence participant, ER entity name, state id
   P:
-    hint: Search over the shop catalog
+    hint: Search over the catalog
     open: ps-components   # a diagram id on this page, or other.md#id
     tabs:
       - title: Pseudocode
@@ -88,7 +88,7 @@ edges:                    # "from->to"; the second parallel edge is "from->to#2"
 - Tab kinds: `markdown`, `code` (`path#L10-L20`; no range shows the file), `json` (a file), `table` (`.csv`, a `.json` array of objects, or inline `rows:`), `diagram` (an id on this page).
 - Paths are relative to the parent of the docs root.
 - Quote a value that holds a comma inside `{ … }`: `{ hint: "gRPC, ids only" }`; unquoted, the part after the comma becomes a key and the build fails.
-- An ER entity is keyed by its name: `STORE` in `STORE["catalog.store"]`.
+- An ER entity is keyed by its name: `CUSTOMER` in `CUSTOMER["sales.customer"]`.
 - A sequence takes `messages:` keyed by the `autonumber` number and `steps:` — a list of `{ show: [1, 2], text: … }` or `steps: auto` (one step per message, text from its hint). Steps on other diagrams list node ids and edge keys.
 - Clicking a node with only `open` drills in; tabs open the side panel. Crumbs, ←, browser back and the URL hash (`#drill=arch/ps-components&step=2`) keep the level.
 - A wrong id, node, edge, message, step item or file fails the build at the block's line.
@@ -101,10 +101,10 @@ One `subgraph` per role, team or service. If `swimlane-beta` fails to render, fa
 ```mermaid id=reconcile title="Reconciliation"
 swimlane-beta LR
     subgraph Job[Reconciliation job]
-        A[Pick stale holders]:::job
+        A[Pick stale records]:::job
     end
-    subgraph Worker[Holder worker]
-        B[Rebuild cards]:::component
+    subgraph Worker[Record worker]
+        B[Rebuild views]:::component
     end
     A --> B
 ```
@@ -167,11 +167,11 @@ Show keys and cardinalities.
 ````
 ```mermaid
 erDiagram
-    STORE ||--o{ PROMO : has
-    PROMO {
+    CUSTOMER ||--o{ ORDER : places
+    ORDER {
         bigint Id PK
-        bigint StoreId FK
-        string Name
+        bigint CustomerId FK
+        string Status
     }
 ```
 ````

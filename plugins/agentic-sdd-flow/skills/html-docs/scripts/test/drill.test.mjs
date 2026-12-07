@@ -12,7 +12,7 @@ nodes:
         markdown: |
           1. Взять холдер.
       - title: Код
-        code: projects/x/src/HolderWorker.cs#L40-L90
+        code: projects/x/src/RecordWorker.cs#L40-L90
       - title: Алгоритм
         diagram: hw-algo
       - title: Пример события
@@ -35,7 +35,7 @@ test('parses nodes, edges, messages and steps of the spec example', () => {
   assert.equal(spec.nodes.HW.open, 'hw-components');
   assert.equal(spec.nodes.HW.hint, 'Берёт холдер с готовой работой, собирает карточки');
   assert.deepEqual(spec.nodes.HW.tabs.map((t) => t.kind), ['markdown', 'code', 'diagram', 'json']);
-  assert.equal(spec.nodes.HW.tabs[1].value, 'projects/x/src/HolderWorker.cs#L40-L90');
+  assert.equal(spec.nodes.HW.tabs[1].value, 'projects/x/src/RecordWorker.cs#L40-L90');
   assert.equal(spec.edges['HW->SA'].hint, 'gRPC batch, до 500 карточек');
   assert.deepEqual(spec.edges['HW->SA'].tabs, []);
   assert.equal(spec.messages[3].hint, 'Подписчик подтверждает сообщение');

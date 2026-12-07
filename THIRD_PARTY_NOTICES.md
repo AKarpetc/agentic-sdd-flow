@@ -43,3 +43,6 @@
 - `skills/lossless-doc-compress` is copied from
   [ML-SystemDesign/MLSystemDesign](https://github.com/ML-SystemDesign/MLSystemDesign/tree/main/skills/lossless-doc-compress)
   (MIT, © Valerii Babushkin and Arseny Kravchenko) with an Inline Mode section added.
+- `skills/mcp-builder`, `skills/skill-creator` and `skills/webapp-testing` are copied from
+  [anthropics/skills](https://github.com/anthropics/skills) (Apache-2.0, © Anthropic, PBC); each keeps
+  the licence text in its `LICENSE.txt`.
