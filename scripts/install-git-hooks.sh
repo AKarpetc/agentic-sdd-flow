@@ -9,7 +9,7 @@ cat > "${hook_path}" <<'HOOK'
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
-python3 "${repo_root}/scripts/check-private-terms.py"
+python3 "${repo_root}/scripts/check-private-terms.py" --pre-push
 HOOK
 
 chmod +x "${hook_path}"

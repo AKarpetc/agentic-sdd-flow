@@ -92,6 +92,63 @@ class CheckPrivateTermsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 1)
             self.assertIn("PrivateBrand", res.stdout)
 
+    def _repo(self, tmp):
+        repo = os.path.join(tmp, "repo")
+        os.makedirs(repo)
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        denylist = os.path.join(tmp, "deny.txt")
+        with open(denylist, "w", encoding="utf-8") as handle:
+            handle.write("secretco\n")
+        return repo, git, denylist
+
+    def _commit(self, repo, git, text, message="change", email=None):
+        with open(os.path.join(repo, "a.txt"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+        subprocess.run(git + ["add", "a.txt"], check=True)
+        cmd = list(git)
+        if email:
+            cmd[cmd.index("user.email=t@example.com")] = "user.email=" + email
+        subprocess.run(cmd + ["commit", "-q", "-m", message], check=True)
+        return subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+
+    def test_range_scans_lines_a_later_commit_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git, denylist = self._repo(tmp)
+            first = self._commit(repo, git, "clean\n")
+            leaked = self._commit(repo, git, "clean\nSecretCo internal host\n")
+            self._commit(repo, git, "clean\n")
+            res = self._run(["--denylist", denylist, "--range", first + "..HEAD"], cwd=repo)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn(leaked[:7], res.stdout)
+            self.assertIn("a.txt", res.stdout)
+            self.assertEqual(self._run(["--denylist", denylist], cwd=repo).returncode, 0)
+
+    def test_range_scans_commit_messages_and_authors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git, denylist = self._repo(tmp)
+            first = self._commit(repo, git, "one\n")
+            self._commit(repo, git, "two\n", email="me@secretco.com")
+            res = self._run(["--denylist", denylist, "--range", first + "..HEAD"], cwd=repo)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("author", res.stdout)
+
+    def test_pre_push_scans_the_commits_being_pushed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git, denylist = self._repo(tmp)
+            self._commit(repo, git, "one\n")
+            head = self._commit(repo, git, "two\n", message="Mention SecretCo")
+            zero = "0" * 40
+            stdin = "refs/heads/x %s refs/heads/x %s\n" % (head, zero)
+            res = subprocess.run([sys.executable, SCRIPT, "--denylist", denylist, "--pre-push"], cwd=repo,
+                                 env=_paths.hook_env(), input=stdin, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("message", res.stdout)
+            clean = subprocess.run([sys.executable, SCRIPT, "--denylist", denylist, "--pre-push"], cwd=repo,
+                                   env=_paths.hook_env(), input="refs/heads/x %s refs/heads/x %s\n" % (zero, zero),
+                                   capture_output=True, text=True)
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
