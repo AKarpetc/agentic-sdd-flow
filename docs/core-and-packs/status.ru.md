@@ -37,11 +37,15 @@
 ## Сделано (2026-12-07)
 
 - `html-docs` в ядре (`skills/html-docs/`): без приватных упоминаний, корень доков — `HTML_DOCS_ROOT` или `docs` в текущей папке, скрипты запускаются из `${CLAUDE_PLUGIN_ROOT}`.
+- Спайки на Claude Code 2.1.332, два одноразовых плагина:
+  - workflow плагина A вызывает `B:<agent>` со схемой и получает результат;
+  - хуки SessionStart и SubagentStart пакета внедряют `<asf-pack … manifest="${CLAUDE_PLUGIN_ROOT}/pack.json"/>` с подставленным путём; тег видят основная сессия, субагент `Agent` и агент workflow;
+  - `"dependencies": ["<ядро>"]` в `plugin.json` пакета: установка пакета из маркетплейса ставит и ядро.
 
 ## Дальше
 
-1. Спайки: вызов агента другого плагина из workflow, тег пакета в контексте сессии, `dependencies` в `plugin.json`.
-2. Физическое разделение на `plugins/agentic-sdd-flow` (ядро) и `plugins/asf-dotnet` (пакет): `marketplace.json`, правила, хуки, workflow, тесты.
-3. Бенчмарк фазы 1 (запускается только по слову владельца).
-4. Публикация первых бесплатных skills на Agensi (фаза 1b).
-5. Фаза 2 (улучшения workflow) и пакеты TypeScript, Swift и Python.
+1. Физическое разделение на `plugins/agentic-sdd-flow` (ядро) и `plugins/asf-dotnet` (пакет): `marketplace.json`, правила, хуки, workflow, тесты.
+2. Бенчмарк фазы 1 (запускается только по слову владельца).
+3. Публикация первых бесплатных skills на Agensi (фаза 1b).
+4. Фаза 2 (улучшения workflow) и пакеты TypeScript, Swift и Python.
+5. Спайк LSP для пакетов TypeScript, Swift и Python: нужны `typescript-language-server` и `pyright` на этой машине; блокирует только фазу 3.

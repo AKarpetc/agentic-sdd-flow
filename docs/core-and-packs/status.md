@@ -37,11 +37,15 @@
 ## Done (2026-12-07)
 
 - `html-docs` in the core (`skills/html-docs/`): no private terms, the docs root comes from `HTML_DOCS_ROOT` or `docs` under the cwd, scripts run from `${CLAUDE_PLUGIN_ROOT}`.
+- Spikes on Claude Code 2.1.332, two throwaway plugins:
+  - a workflow of plugin A dispatches `B:<agent>` with a schema and gets its result;
+  - a pack's SessionStart and SubagentStart hooks inject `<asf-pack … manifest="${CLAUDE_PLUGIN_ROOT}/pack.json"/>` with the path expanded; the main session, an `Agent` subagent and a workflow agent all see it;
+  - `"dependencies": ["<core>"]` in the pack's `plugin.json`: installing the pack from a marketplace installs the core too.
 
 ## Next
 
-1. Spikes: cross-plugin agent dispatch from a workflow, pack tag injected at session start, `dependencies` in `plugin.json`.
-2. Physical split into `plugins/agentic-sdd-flow` (core) and `plugins/asf-dotnet` (pack), updating `marketplace.json`, rules, hooks, workflows, and tests.
-3. Phase 1 benchmark gate (runs only when the owner says go).
-4. Publish the first free portable skills on Agensi (phase 1b).
-5. Phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.
+1. Physical split into `plugins/agentic-sdd-flow` (core) and `plugins/asf-dotnet` (pack), updating `marketplace.json`, rules, hooks, workflows, and tests.
+2. Phase 1 benchmark gate (runs only when the owner says go).
+3. Publish the first free portable skills on Agensi (phase 1b).
+4. Phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.
+5. LSP spike for the TypeScript, Swift and Python packs: needs `typescript-language-server` and `pyright` on this machine; blocks phase 3 only.
