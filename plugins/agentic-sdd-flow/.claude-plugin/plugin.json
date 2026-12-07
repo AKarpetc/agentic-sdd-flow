@@ -1,6 +1,6 @@
 {
   "name": "agentic-sdd-flow",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Spec-driven agentic development flow, language-agnostic core: sizing, the implement/test/review/fix workflow, finding verification, design pipeline, project extensions. Add a language pack such as asf-dotnet.",
   "author": { "name": "Artyom Karpets" },
   "homepage": "https://github.com/AKarpetc/agentic-sdd-flow",

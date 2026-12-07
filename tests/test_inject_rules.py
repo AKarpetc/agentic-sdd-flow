@@ -66,7 +66,7 @@ class SessionMode(InjectorCase):
         code, out = self.run_pack("session")
         self.assertEqual(code, 0)
         manifest = os.path.join(_paths.DOTNET_ROOT, "pack.json")
-        self.assertTrue(out.startswith('<asf-pack name="asf-dotnet" version="0.3.0" manifest="%s"/>' % manifest))
+        self.assertTrue(out.startswith('<asf-pack name="asf-dotnet" version="0.3.1" manifest="%s"/>' % manifest))
         self.assertEqual(out.count('<rules-contract enforcement="mandatory">'), 1)
         self.assertIn("# Rules Contract", out)
         self.assertIn("asf-dotnet plugin root: %s" % _paths.DOTNET_ROOT, out)

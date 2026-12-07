@@ -1,6 +1,6 @@
 {
   "name": "asf-dotnet",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "language": "dotnet",
   "detect": ["*.sln", "*.slnx", "*.csproj", "global.json", "Directory.Build.props"],
   "priority": 40,
