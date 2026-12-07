@@ -126,6 +126,8 @@ def session_command(arm, max_turns, model=None):
         command += ["--model", model]
     if arm.get("settings"):
         command += ["--settings", json.dumps(arm["settings"])]
+    for directory in arm.get("pluginDirs", []):
+        command += ["--plugin-dir", directory]
     return command
 
 
@@ -324,8 +326,20 @@ def main():
     parser.add_argument("--force-tier", choices=("quick", "mix", "light", "standard", "deep"),
                         help="tell the plugin arm which route to take instead of letting the gate decide "
                              "(for exercising a route deliberately, e.g. the plan-driven ones)")
+    parser.add_argument("--plugin-dir", action="append", default=[],
+                        help="plugin arm only: load these plugin checkouts instead of the installed plugins, to measure "
+                             "another version on today's machine")
+    parser.add_argument("--entry", help="with --plugin-dir: the entry skill the version under test names, e.g. "
+                                        "/agentic-sdd-flow:dotnet-feature for 0.2.x")
     args = parser.parse_args()
     arms = json.load(open(os.path.join(TASKS, "arms.json")))
+    if args.plugin_dir:
+        plugin = dict(arms["plugin"])
+        plugin["settings"] = arms["baseline"]["settings"]
+        plugin["pluginDirs"] = [os.path.abspath(d) for d in args.plugin_dir]
+        if args.entry:
+            plugin["instruction"] = plugin["instruction"].replace("/asf-dotnet:dotnet-feature", args.entry)
+        arms["plugin"] = plugin
     tasks = list(args.task or [])
     for klass in args.klass or []:
         tasks += [task for task, meta in MANIFEST.items() if meta["class"] == klass and task not in tasks]
