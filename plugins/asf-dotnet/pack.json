@@ -1,0 +1,20 @@
+{
+  "name": "asf-dotnet",
+  "version": "0.3.0",
+  "language": "dotnet",
+  "detect": ["*.sln", "*.slnx", "*.csproj", "global.json", "Directory.Build.props"],
+  "priority": 40,
+  "entrySkill": "asf-dotnet:dotnet-feature",
+  "workflow": "asf-dotnet:dotnet-sdd",
+  "roles": {
+    "implementer": "asf-dotnet:dotnet-implementer",
+    "reviewer": "asf-dotnet:code-reviewer",
+    "tests": "asf-dotnet:tests-writer",
+    "security": "asf-dotnet:security-auditor"
+  },
+  "commands": {
+    "build": "dotnet build",
+    "test": "dotnet test",
+    "qualityGates": "/asf-dotnet:dotnet-quality-gates"
+  }
+}

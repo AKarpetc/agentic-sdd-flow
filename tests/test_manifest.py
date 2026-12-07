@@ -1,4 +1,4 @@
-"""Structural lint of the plugin: manifests, hooks, agents, skills, rules, workflows stay consistent."""
+"""Structural lint of the marketplace: the core and the .NET pack — manifests, hooks, agents, skills, rules, workflows."""
 
 import glob
 import json
@@ -10,7 +10,10 @@ import unittest
 
 import _paths
 
-ROOT = _paths.PLUGIN_ROOT
+ROOT = _paths.REPO_ROOT
+CORE = _paths.CORE_ROOT
+DOTNET = _paths.DOTNET_ROOT
+PLUGINS = _paths.PLUGIN_ROOTS
 NAVIGATOR_TOOLS = {
     "detect_antipatterns", "detect_circular_dependencies", "find_callers", "find_dead_code",
     "find_implementations", "find_overrides", "find_references", "find_symbol", "get_dependency_graph",
@@ -48,49 +51,122 @@ def frontmatter(path):
 def markdown_files(*subdirs):
     files = []
     for sub in subdirs:
-        files += glob.glob(os.path.join(ROOT, sub, "*.md"))
+        for plugin in PLUGINS:
+            files += glob.glob(os.path.join(plugin, sub, "*.md"))
     return sorted(files)
 
 
+def plugin_path(*parts):
+    """The one plugin that ships parts (e.g. "agents", "debugger.md")."""
+    hits = [os.path.join(p, *parts) for p in PLUGINS if os.path.exists(os.path.join(p, *parts))]
+    assert len(hits) == 1, (parts, hits)
+    return hits[0]
+
+
+def names(plugin, sub, suffix=""):
+    folder = os.path.join(plugin, sub)
+    if not os.path.isdir(folder):
+        return set()
+    return {e[:-len(suffix)] if suffix else e for e in os.listdir(folder)
+            if (e.endswith(suffix) if suffix else os.path.isdir(os.path.join(folder, e)))}
+
+
 class Manifests(unittest.TestCase):
-    def test_plugin_and_marketplace_agree(self):
-        plugin = json.loads(read(os.path.join(ROOT, ".claude-plugin", "plugin.json")))
+    def manifest(self, plugin):
+        return json.loads(read(os.path.join(plugin, ".claude-plugin", "plugin.json")))
+
+    def test_marketplace_lists_both_plugins_at_their_versions(self):
         market = json.loads(read(os.path.join(ROOT, ".claude-plugin", "marketplace.json")))
-        self.assertEqual(plugin["name"], "agentic-sdd-flow")
-        entries = [p for p in market["plugins"] if p["name"] == plugin["name"]]
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["version"], plugin["version"])
-        self.assertEqual(entries[0]["source"], "./")
         self.assertEqual(market["name"], "agentic-sdd-flow")
+        self.assertFalse(os.path.exists(os.path.join(ROOT, ".claude-plugin", "plugin.json")), "the root is a marketplace, not a plugin")
+        entries = {p["name"]: p for p in market["plugins"]}
+        self.assertEqual(set(entries), {"agentic-sdd-flow", "asf-dotnet"})
+        for plugin in PLUGINS:
+            manifest = self.manifest(plugin)
+            with self.subTest(plugin=manifest["name"]):
+                self.assertEqual(entries[manifest["name"]]["source"], "./plugins/%s" % os.path.basename(plugin))
+                self.assertEqual(entries[manifest["name"]]["version"], manifest["version"])
+                self.assertEqual(os.path.basename(plugin), manifest["name"])
+
+    def test_the_pack_depends_on_the_core_and_ships_its_manifest(self):
+        self.assertEqual(self.manifest(DOTNET).get("dependencies"), ["agentic-sdd-flow"])
+        self.assertNotIn("dependencies", self.manifest(CORE))
+        pack = json.loads(read(os.path.join(DOTNET, "pack.json")))
+        self.assertEqual(pack["name"], "asf-dotnet")
+        self.assertEqual(pack["version"], self.manifest(DOTNET)["version"])
+        dotnet_agents = names(DOTNET, "agents", ".md")
+        for role, agent in pack["roles"].items():
+            with self.subTest(role=role):
+                plugin, name = agent.split(":", 1)
+                self.assertEqual(plugin, "asf-dotnet")
+                self.assertIn(name, dotnet_agents)
+        for role in ("implementer", "reviewer", "tests"):
+            self.assertIn(role, pack["roles"])
+        plugin, skill = pack["entrySkill"].split(":", 1)
+        self.assertEqual(plugin, "asf-dotnet")
+        self.assertTrue(os.path.isfile(os.path.join(DOTNET, "skills", skill, "SKILL.md")))
+
+    def test_the_core_ships_no_dotnet_named_agent_or_skill(self):
+        dotnet_named = {n for n in names(CORE, "agents", ".md") | names(CORE, "skills") | names(CORE, "workflows", ".js")
+                        if "dotnet" in n or "csharp" in n or n.startswith(("ef-", "tsql", "roslyn"))}
+        self.assertEqual(dotnet_named, set())
+
+    def test_no_name_is_shipped_by_both_plugins(self):
+        for sub, suffix in (("agents", ".md"), ("skills", ""), ("workflows", ".js")):
+            with self.subTest(kind=sub):
+                self.assertEqual(names(CORE, sub, suffix) & names(DOTNET, sub, suffix), set())
+
+    def hooks(self, plugin):
+        return json.loads(read(os.path.join(plugin, "hooks", "hooks.json")))["hooks"]
 
     def test_hooks_reference_existing_scripts(self):
-        hooks = json.loads(read(os.path.join(ROOT, "hooks", "hooks.json")))["hooks"]
-        self.assertTrue(set(hooks) <= HOOK_EVENTS, set(hooks))
-        self.assertEqual(set(hooks), {"SessionStart", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PostToolUse", "PreToolUse"})
-        for event, groups in hooks.items():
-            for group in groups:
-                for hook in group["hooks"]:
-                    self.assertEqual(hook["type"], "command")
-                    match = re.search(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\"\s]+)", hook["command"])
-                    self.assertIsNotNone(match, hook["command"])
-                    self.assertTrue(os.path.isfile(os.path.join(ROOT, match.group(1))), match.group(1))
-        self.assertEqual(hooks["PostToolUse"][0]["matcher"], "Write|Edit|MultiEdit|NotebookEdit")
-        self.assertEqual(hooks["PreToolUse"][0]["matcher"], ".*")
-        self.assertTrue(all("agent-pulse.py" in h["command"] for h in hooks["SubagentStop"][0]["hooks"]))
+        expected = {
+            CORE: {"SessionStart", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PreToolUse"},
+            DOTNET: {"SessionStart", "SubagentStart", "UserPromptSubmit", "PostToolUse", "PreToolUse"},
+        }
+        for plugin, events in expected.items():
+            hooks = self.hooks(plugin)
+            with self.subTest(plugin=os.path.basename(plugin)):
+                self.assertTrue(set(hooks) <= HOOK_EVENTS, set(hooks))
+                self.assertEqual(set(hooks), events)
+                for groups in hooks.values():
+                    for group in groups:
+                        for hook in group["hooks"]:
+                            self.assertEqual(hook["type"], "command")
+                            match = re.search(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\"\s]+)", hook["command"])
+                            self.assertIsNotNone(match, hook["command"])
+                            self.assertTrue(os.path.isfile(os.path.join(plugin, match.group(1))), match.group(1))
+        core, dotnet = self.hooks(CORE), self.hooks(DOTNET)
+        self.assertEqual(dotnet["PostToolUse"][0]["matcher"], "Write|Edit|MultiEdit|NotebookEdit")
+        self.assertEqual(core["PreToolUse"][0]["matcher"], ".*")
+        self.assertIn("mcp__plugin_asf-dotnet_cwm-roslyn-navigator__", dotnet["PreToolUse"][0]["matcher"])
+        self.assertTrue(all("agent-pulse.py" in h["command"] for h in core["SubagentStop"][0]["hooks"]))
+        self.assertIn("inject-rules.py", core["SessionStart"][0]["hooks"][0]["command"])
+        self.assertIn("inject-pack.py", dotnet["SessionStart"][0]["hooks"][0]["command"])
 
     def test_mcp_servers_resolve(self):
-        servers = json.loads(read(os.path.join(ROOT, ".mcp.json")))["mcpServers"]
-        self.assertEqual(set(servers), {"cwm-roslyn-navigator", "postgres-mcp", "mssql-mcp"})
-        navigator = servers["cwm-roslyn-navigator"]["command"]
+        core = json.loads(read(os.path.join(CORE, ".mcp.json")))["mcpServers"]
+        dotnet = json.loads(read(os.path.join(DOTNET, ".mcp.json")))["mcpServers"]
+        self.assertEqual(set(core), {"postgres-mcp", "mssql-mcp"})
+        self.assertEqual(set(dotnet), {"cwm-roslyn-navigator"})
+        navigator = dotnet["cwm-roslyn-navigator"]["command"]
         self.assertTrue(navigator.startswith("${CLAUDE_PLUGIN_ROOT}/"))
-        self.assertTrue(os.access(os.path.join(ROOT, navigator.split("}/", 1)[1]), os.X_OK))
+        self.assertTrue(os.access(os.path.join(DOTNET, navigator.split("}/", 1)[1]), os.X_OK))
         for name in ("postgres-mcp", "mssql-mcp"):
-            env_values = " ".join(servers[name]["env"].values())
+            env_values = " ".join(core[name]["env"].values())
             self.assertIn("${ASF_", env_values, "%s must be configured through ASF_* variables" % name)
 
     def test_executables_are_executable(self):
-        for path in glob.glob(os.path.join(ROOT, "bin", "*")):
-            self.assertTrue(os.access(path, os.X_OK), path)
+        for plugin in PLUGINS:
+            for path in glob.glob(os.path.join(plugin, "bin", "*")):
+                if os.path.isfile(path):
+                    self.assertTrue(os.access(path, os.X_OK), path)
+
+    def test_every_plugin_carries_the_licence_and_notices(self):
+        for plugin in PLUGINS:
+            for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+                with self.subTest(plugin=os.path.basename(plugin), file=name):
+                    self.assertEqual(read(os.path.join(plugin, name)), read(os.path.join(ROOT, name)))
 
 
 class Agents(unittest.TestCase):
@@ -157,7 +233,7 @@ class HandOffs(unittest.TestCase):
 
 class Skills(unittest.TestCase):
     def test_every_skill_has_a_named_skill_md(self):
-        dirs = sorted(d for d in glob.glob(os.path.join(ROOT, "skills", "*")) if os.path.isdir(d))
+        dirs = sorted(d for p in PLUGINS for d in glob.glob(os.path.join(p, "skills", "*")) if os.path.isdir(d))
         self.assertGreaterEqual(len(dirs), 50)
         for directory in dirs:
             with self.subTest(skill=os.path.basename(directory)):
@@ -169,8 +245,15 @@ class Skills(unittest.TestCase):
                 self.assertTrue(fields.get("description"))
 
     def test_entry_point_skills_are_present(self):
-        for name in ("dotnet-feature", "dotnet-code-review", "tests-writer", "architecture-design", "spec-coding"):
-            self.assertTrue(os.path.isfile(os.path.join(ROOT, "skills", name, "SKILL.md")), name)
+        for plugin, name in ((DOTNET, "dotnet-feature"), (DOTNET, "dotnet-code-review"), (DOTNET, "tests-writer"),
+                             (CORE, "architecture-design"), (CORE, "spec-coding"), (CORE, "feature"), (CORE, "html-docs")):
+            self.assertTrue(os.path.isfile(os.path.join(plugin, "skills", name, "SKILL.md")), name)
+
+    def test_core_entry_skill_hands_over_to_the_pack(self):
+        text = read(os.path.join(CORE, "skills", "feature", "SKILL.md"))
+        self.assertIn("bin/resolve.py", text)
+        self.assertIn("entrySkill", text)
+        self.assertTrue(os.access(os.path.join(CORE, "bin", "resolve.py"), os.X_OK))
 
 
 class Delegation(unittest.TestCase):
@@ -179,7 +262,7 @@ class Delegation(unittest.TestCase):
     WORKFLOW_INTERNAL = {"design-simplicity", "design-scalability", "design-boundaries", "design-judge"}
 
     def section(self):
-        text = read(os.path.join(_paths.RULES, "RULES-CONTRACT.md"))
+        text = read(os.path.join(_paths.DOTNET_RULES, "RULES-CONTRACT.md"))
         self.assertIn("## Delegation", text)
         return text.split("## Delegation", 1)[1]
 
@@ -195,18 +278,33 @@ class Delegation(unittest.TestCase):
         self.assertTrue(named <= agents, named - agents)
 
     def test_overlapping_skills_point_at_their_agent(self):
-        for skill, agent in (("build-fix", "build-error-resolver"), ("optimizing-ef-core-queries", "ef-core-specialist"),
-                             ("postgres-migration", "migration-reviewer")):
-            fields, _ = frontmatter(os.path.join(ROOT, "skills", skill, "SKILL.md"))
+        for skill, agent in (("build-fix", "asf-dotnet:build-error-resolver"),
+                             ("optimizing-ef-core-queries", "asf-dotnet:ef-core-specialist"),
+                             ("postgres-migration", "agentic-sdd-flow:migration-reviewer")):
+            fields, _ = frontmatter(plugin_path("skills", skill, "SKILL.md"))
             with self.subTest(skill=skill):
-                self.assertIn("agentic-sdd-flow:%s" % agent, fields["description"])
+                self.assertIn(agent, fields["description"])
 
 
 class Rules(unittest.TestCase):
     def test_contract_names_only_existing_rule_files(self):
-        contract = read(os.path.join(_paths.RULES, "RULES-CONTRACT.md"))
+        contract = read(os.path.join(_paths.DOTNET_RULES, "RULES-CONTRACT.md"))
         for target in LINK.findall(contract):
-            self.assertTrue(os.path.isfile(os.path.join(_paths.RULES, target)), target)
+            self.assertTrue(os.path.isfile(os.path.join(_paths.DOTNET_RULES, target)), target)
+
+    def test_the_split_contracts_keep_every_0_2_12_line_once(self):
+        old = read(os.path.join(os.path.dirname(__file__), "fixtures", "rules-contract-0.2.12.md"))
+        new = read(os.path.join(_paths.CORE_RULES, "CORE-CONTRACT.md")) + "\n" + read(os.path.join(_paths.DOTNET_RULES, "RULES-CONTRACT.md"))
+        rewritten = {
+            "(`subagent_type: agentic-sdd-flow:<name>`). Loading the matching skill and doing the work in the",
+            "- Delegation follows the **Delegation** section below: whole jobs go to the specialist agents, not to a skill loaded inline.",
+        }
+        new_lines = [line for line in new.splitlines() if line.strip()]
+        for line in old.splitlines():
+            if not line.strip() or line in rewritten:
+                continue
+            with self.subTest(line=line):
+                self.assertEqual(new_lines.count(line), 1)
 
     def test_relative_links_resolve(self):
         broken = []
@@ -220,7 +318,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(broken, [])
 
     def test_readme_check_ids_match_the_gate(self):
-        source = read(os.path.join(_paths.SCRIPTS, "check-rules.py"))
+        source = read(os.path.join(_paths.DOTNET_SCRIPTS, "check-rules.py"))
         in_code = set(re.findall(r'\(\s*"([a-z0-9-]+)",\s*re\.compile', source))
         in_code |= set(re.findall(r'(?:blocking|advisory)\.append\(\("([a-z0-9-]+)"', source))
         readme = read(os.path.join(ROOT, "README.md"))
@@ -232,7 +330,7 @@ class Rules(unittest.TestCase):
 class Sketches(unittest.TestCase):
     """Design artifacts are drawn as Mermaid: the convention file exists and every design stage is wired to it."""
 
-    REFERENCE = os.path.join(ROOT, "skills", "architecture-design", "references", "sketch-conventions.md")
+    REFERENCE = os.path.join(CORE, "skills", "architecture-design", "references", "sketch-conventions.md")
 
     def test_reference_exists_and_forbids_experimental_c4(self):
         text = read(self.REFERENCE)
@@ -242,15 +340,15 @@ class Sketches(unittest.TestCase):
             self.assertIn(kind, text)
 
     def test_design_stages_reference_the_convention(self):
-        wired = [os.path.join(ROOT, "agents", "design-%s.md" % lens) for lens in ("simplicity", "scalability", "boundaries", "judge")]
-        wired += [os.path.join(ROOT, "workflows", "architecture-design.js"),
-                  os.path.join(ROOT, "skills", "architecture-design", "SKILL.md")]
+        wired = [os.path.join(CORE, "agents", "design-%s.md" % lens) for lens in ("simplicity", "scalability", "boundaries", "judge")]
+        wired += [os.path.join(CORE, "workflows", "architecture-design.js"),
+                  os.path.join(CORE, "skills", "architecture-design", "SKILL.md")]
         for path in wired:
             with self.subTest(file=os.path.relpath(path, ROOT)):
                 self.assertIn("sketch-conventions.md", read(path))
 
     def test_workflow_asks_for_mermaid_at_context_proposal_and_spec(self):
-        text = read(os.path.join(ROOT, "workflows", "architecture-design.js"))
+        text = read(os.path.join(CORE, "workflows", "architecture-design.js"))
         self.assertGreaterEqual(text.count("sketch-conventions.md"), 4)
         self.assertIn("mermaid fences", text)
 
@@ -259,7 +357,7 @@ class WorkDistribution(unittest.TestCase):
     """Which agent each workflow phase dispatches to — the plugin's division of labour, pinned."""
 
     EXPECTED = {
-        "dotnet-sdd.js": {
+        "sdd.js": {
             "Analyze": set(), "Plan review": {"planReviewer"}, "Implement": {"implementer"}, "Reconcile": {"reconciler"},
             "Tests": {"tests"}, "Debug": {"debugger"}, "Review": {"reviewer"}, "Verify": {"verifier"}, "Fix": {"implementer"},
             "Final review": {"reviewer"},
@@ -270,7 +368,7 @@ class WorkDistribution(unittest.TestCase):
             "Record": set(), "Spec review": {"reviewer"},
         },
     }
-    PARALLEL = {"dotnet-sdd.js": {"Verify", "Reconcile"}, "architecture-design.js": {"Context", "Proposals", "Judge"}}
+    PARALLEL = {"sdd.js": {"Verify", "Reconcile"}, "architecture-design.js": {"Context", "Proposals", "Judge"}}
 
     @staticmethod
     def segments(text):
@@ -285,7 +383,7 @@ class WorkDistribution(unittest.TestCase):
 
     def test_each_phase_goes_to_its_agent(self):
         for name, expected in self.EXPECTED.items():
-            found = self.segments(read(os.path.join(ROOT, "workflows", name)))
+            found = self.segments(read(os.path.join(CORE, "workflows", name)))
             with self.subTest(workflow=name):
                 self.assertEqual(set(found), set(expected), "phases declared vs expected")
                 for label, agents in expected.items():
@@ -293,40 +391,40 @@ class WorkDistribution(unittest.TestCase):
 
     def test_fan_out_phases_run_in_parallel(self):
         for name, phases in self.PARALLEL.items():
-            found = self.segments(read(os.path.join(ROOT, "workflows", name)))
+            found = self.segments(read(os.path.join(CORE, "workflows", name)))
             for label in phases:
                 with self.subTest(workflow=name, phase=label):
                     self.assertTrue(found[label]["parallel"])
 
     def test_reviewer_never_implements_and_implementer_never_reviews(self):
-        text = read(os.path.join(ROOT, "workflows", "dotnet-sdd.js"))
+        text = read(os.path.join(CORE, "workflows", "sdd.js"))
         found = self.segments(text)
         self.assertNotIn("reviewer", found["Implement"]["agents"] | found["Fix"]["agents"])
         self.assertNotIn("implementer", found["Review"]["agents"] | found["Final review"]["agents"])
         self.assertIn("agentType: AGENT.verifier", text)
 
     def test_every_stage_has_its_own_reviewer(self):
-        sdd = self.segments(read(os.path.join(ROOT, "workflows", "dotnet-sdd.js")))
-        design = self.segments(read(os.path.join(ROOT, "workflows", "architecture-design.js")))
+        sdd = self.segments(read(os.path.join(CORE, "workflows", "sdd.js")))
+        design = self.segments(read(os.path.join(CORE, "workflows", "architecture-design.js")))
         self.assertEqual(sdd["Plan review"]["agents"], {"planReviewer"})
         self.assertEqual(design["Design review"]["agents"], {"reviewer"})
         self.assertEqual(design["Spec review"]["agents"], {"reviewer"})
         for path, agent in (("plan-reviewer.md", "plan-reviewer"), ("design-reviewer.md", "design-reviewer")):
-            fields, _ = frontmatter(os.path.join(ROOT, "agents", path))
+            fields, _ = frontmatter(os.path.join(CORE, "agents", path))
             tools = {t.strip() for t in fields["tools"].split(",")}
             self.assertFalse(tools & {"Write", "Edit", "MultiEdit"}, "%s must be read-only" % agent)
 
     def test_debugger_diagnoses_but_never_fixes(self):
-        text = read(os.path.join(ROOT, "workflows", "dotnet-sdd.js"))
+        text = read(os.path.join(CORE, "workflows", "sdd.js"))
         found = self.segments(text)
         self.assertEqual(found["Debug"]["agents"], {"debugger"})
         self.assertNotIn("debugger", found["Fix"]["agents"] | found["Implement"]["agents"])
-        fields, _ = frontmatter(os.path.join(ROOT, "agents", "debugger.md"))
+        fields, _ = frontmatter(os.path.join(CORE, "agents", "debugger.md"))
         self.assertNotIn("Edit", {t.strip() for t in fields["tools"].split(",")})
 
     def test_meta_phases_match_the_dispatched_phases(self):
         for name in self.EXPECTED:
-            text = read(os.path.join(ROOT, "workflows", name))
+            text = read(os.path.join(CORE, "workflows", name))
             meta = text.split("\n}\n", 1)[0]
             declared = re.findall(r"title: '([^']+)'", meta)
             with self.subTest(workflow=name):
@@ -337,22 +435,22 @@ class Tiers(unittest.TestCase):
     """0.2.8: the flow is sized before it runs, and the cheap route is a real route, not a promise."""
 
     def sdd(self):
-        return read(os.path.join(ROOT, "workflows", "dotnet-sdd.js"))
+        return read(os.path.join(CORE, "workflows", "sdd.js"))
 
     def feature(self):
-        return read(os.path.join(ROOT, "skills", "dotnet-feature", "SKILL.md"))
+        return read(os.path.join(DOTNET, "skills", "dotnet-feature", "SKILL.md"))
 
     def test_entry_skill_routes_by_tier(self):
         text = self.feature()
         for tier in ("quick", "light", "standard", "deep"):
             self.assertIn("`%s`" % tier, text, "the entry skill must name the %s tier" % tier)
-        self.assertTrue(os.path.isfile(os.path.join(ROOT, "skills", "dotnet-feature", "references", "sizing.md")))
+        self.assertTrue(os.path.isfile(os.path.join(DOTNET, "skills", "dotnet-feature", "references", "sizing.md")))
         self.assertIn("mode: 'light'", text, "the light tier must reach the workflow as an argument")
         self.assertIn("skipPlanReview: true", text, "the standard tier must not pay for the same plan review twice")
         self.assertIn("scope: 'compact'", text, "the design pipeline must be sized too")
 
     def test_sizing_reference_decides_from_the_brief(self):
-        text = read(os.path.join(ROOT, "skills", "dotnet-feature", "references", "sizing.md"))
+        text = read(os.path.join(DOTNET, "skills", "dotnet-feature", "references", "sizing.md"))
         for signal in ("Blast radius", "Surface", "Data", "Reach", "Specification"):
             self.assertIn(signal, text)
         self.assertIn("One tier up, never two", text)
@@ -381,10 +479,10 @@ class Tiers(unittest.TestCase):
         self.assertIn("kind: { enum: ['defect', 'convention', 'style'] }", text)
         self.assertIn("f.severity !== 'minor' || f.kind === 'defect'", text, "minor defects must still reach the verifier")
         self.assertIn("severityAdjustment", text)
-        review = read(os.path.join(ROOT, "skills", "dotnet-code-review", "SKILL.md"))
+        review = read(os.path.join(DOTNET, "skills", "dotnet-code-review", "SKILL.md"))
         self.assertIn("Severity floor for defects", review)
         self.assertIn("never below `important`", review)
-        verifier = read(os.path.join(ROOT, "agents", "findings-verifier.md"))
+        verifier = read(os.path.join(CORE, "agents", "findings-verifier.md"))
         self.assertIn("severityAdjustment", verifier)
 
     def test_minor_defects_are_fixed_in_the_final_wave(self):
@@ -394,9 +492,9 @@ class Tiers(unittest.TestCase):
                       "a minor defect must ride with the final fix wave instead of being deferred for ever")
 
     def test_implementer_and_tests_writer_stay_on_the_branch_and_report_head(self):
-        implementer = read(os.path.join(ROOT, "agents", "dotnet-implementer.md"))
+        implementer = read(os.path.join(DOTNET, "agents", "dotnet-implementer.md"))
         self.assertIn("Commit on the branch that is already checked out", implementer)
-        tests_writer = read(os.path.join(ROOT, "agents", "tests-writer.md"))
+        tests_writer = read(os.path.join(DOTNET, "agents", "tests-writer.md"))
         self.assertIn("git rev-parse HEAD", tests_writer)
         self.assertIn("Cut the padding", tests_writer)
 
@@ -430,7 +528,7 @@ class Tiers(unittest.TestCase):
 
     def test_the_gate_proposes_routes_with_measured_costs(self):
         feature = self.feature()
-        sizing = read(os.path.join(ROOT, "skills", "dotnet-feature", "references", "sizing.md"))
+        sizing = read(os.path.join(DOTNET, "skills", "dotnet-feature", "references", "sizing.md"))
         for route in ("superpowers", "mix", "agentic"):
             self.assertIn(route, feature.lower())
         self.assertIn("Recommend", feature)
@@ -443,20 +541,20 @@ class Tiers(unittest.TestCase):
         self.assertIn("verdict: { enum: ['brief', 'code', 'undecided'] }", text)
         self.assertIn("status: 'contradiction'", text, "a code/undecided verdict returns the evidence to the caller")
         self.assertIn("truth[t.id]", text, "the caller's ruling reruns the task")
-        agent = read(os.path.join(ROOT, "agents", "evidence-reconciler.md"))
+        agent = read(os.path.join(CORE, "agents", "evidence-reconciler.md"))
         for tier in ("executed", "decided", "descriptive", "intent"):
             self.assertIn(tier, agent)
         self.assertIn("never", agent.lower())
-        implementer = read(os.path.join(ROOT, "agents", "dotnet-implementer.md"))
+        implementer = read(os.path.join(DOTNET, "agents", "dotnet-implementer.md"))
         self.assertIn("contradictions", implementer)
-        docs_sync = read(os.path.join(ROOT, "agents", "docs-sync.md"))
+        docs_sync = read(os.path.join(CORE, "agents", "docs-sync.md"))
         self.assertIn("evidence-reconciler", docs_sync, "docs-sync must not rewrite a record toward a brief")
         feature = self.feature()
         self.assertIn("evidence-reconciler", feature)
         self.assertIn("status: 'contradiction'", feature)
 
     def test_design_pipeline_can_run_compact(self):
-        text = read(os.path.join(ROOT, "workflows", "architecture-design.js"))
+        text = read(os.path.join(CORE, "workflows", "architecture-design.js"))
         self.assertIn("const compact = String(scope).toLowerCase() === 'compact'", text)
         self.assertIn("const runThreats = !recordOnly && (!compact || trustBoundaryChange)", text)
         self.assertIn("const runData = !recordOnly && (!compact || dataChange)", text)
@@ -464,10 +562,11 @@ class Tiers(unittest.TestCase):
 
 
 class Workflows(unittest.TestCase):
-    workflows = sorted(glob.glob(os.path.join(ROOT, "workflows", "*.js")))
+    workflows = sorted(glob.glob(os.path.join(CORE, "workflows", "*.js")) + glob.glob(os.path.join(DOTNET, "workflows", "*.js")))
 
-    def test_both_workflows_ship(self):
-        self.assertEqual([os.path.basename(p) for p in self.workflows], ["architecture-design.js", "dotnet-sdd.js"])
+    def test_the_core_workflows_and_the_pack_alias_ship(self):
+        self.assertEqual(sorted(names(CORE, "workflows", ".js")), ["architecture-design", "sdd"])
+        self.assertEqual(sorted(names(DOTNET, "workflows", ".js")), ["dotnet-sdd"])
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_scripts_parse(self):
@@ -482,22 +581,33 @@ class Workflows(unittest.TestCase):
                 text = read(path)
                 self.assertTrue(text.startswith("export const meta = {"))
                 meta = text.split("\n}\n", 1)[0]
-                self.assertIn("name:", meta)
+                self.assertIn("name: '%s'," % os.path.basename(path)[:-3], meta)
                 self.assertIn("description:", meta)
                 self.assertIn("phases:", meta)
                 self.assertNotIn("${", meta, "meta must be a pure literal")
 
     def test_dispatched_agents_exist_and_are_namespaced(self):
-        agents = {os.path.basename(p)[:-3] for p in markdown_files("agents")}
-        for path in self.workflows:
-            with self.subTest(workflow=os.path.basename(path)):
+        core_agents = names(CORE, "agents", ".md")
+        for name in ("sdd.js", "architecture-design.js"):
+            path = os.path.join(CORE, "workflows", name)
+            with self.subTest(workflow=name):
                 text = read(path)
                 self.assertIn("const PREFIX = 'agentic-sdd-flow:'", text)
-                names = set(re.findall(r"PREFIX \+ '([a-z-]+)'", text))
-                self.assertTrue(names)
-                self.assertTrue(names <= agents, names - agents)
+                found = set(re.findall(r"PREFIX \+ '([a-z-]+)'", text))
+                self.assertTrue(found)
+                self.assertTrue(found <= core_agents, found - core_agents)
                 self.assertNotIn("agentType: '", text.replace("agentType: PREFIX", ""),
-                                 "agents must be dispatched through PREFIX")
+                                 "agents must be dispatched through PREFIX or a role")
+        self.assertIn("const PACK_ROLES = {}", read(os.path.join(CORE, "workflows", "sdd.js")))
+
+    def test_the_pack_alias_bakes_in_existing_pack_agents(self):
+        alias = read(os.path.join(DOTNET, "workflows", "dotnet-sdd.js"))
+        roles = json.loads(re.search(r"const PACK_ROLES = (\{.*?\n\})", alias, re.DOTALL).group(1))
+        dotnet_agents = names(DOTNET, "agents", ".md")
+        for role in ("implementer", "reviewer", "tests"):
+            plugin, name = roles[role].split(":", 1)
+            self.assertEqual(plugin, "asf-dotnet")
+            self.assertIn(name, dotnet_agents)
 
 
 if __name__ == "__main__":

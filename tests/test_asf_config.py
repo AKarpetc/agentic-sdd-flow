@@ -166,7 +166,7 @@ class ExtensionsConfig(TempRoot):
         self.assertEqual(ext["legacyHandoffs"], {"review-environment": "deploy-preview", "open-pr": "open-mr"})
 
     def test_schema_file_is_valid_json_with_extensions(self):
-        schema_path = os.path.join(_paths.PLUGIN_ROOT, "schemas", "agentic-sdd-flow.schema.json")
+        schema_path = os.path.join(_paths.CORE_ROOT, "schemas", "agentic-sdd-flow.schema.json")
         with open(schema_path, encoding="utf-8") as handle:
             schema = json.load(handle)
         self.assertIn("extensions", schema["properties"])

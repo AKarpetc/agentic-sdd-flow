@@ -10,7 +10,7 @@ import unittest
 
 import _paths
 
-GATE = os.path.join(_paths.SCRIPTS, "context-pack.py")
+GATE = os.path.join(_paths.DOTNET_SCRIPTS, "context-pack.py")
 PACK = """# Context pack — ORD-1
 
 ## Solution
@@ -115,14 +115,14 @@ class ContextPackGate(unittest.TestCase):
         self.module.record("/nowhere/at/all/pack.md", "graph", "x", "redirected")  # must not raise
 
     def test_the_gate_is_wired_as_its_own_pretooluse_group(self):
-        hooks = json.load(open(os.path.join(_paths.PLUGIN_ROOT, "hooks", "hooks.json"), encoding="utf-8"))["hooks"]
+        hooks = json.load(open(os.path.join(_paths.DOTNET_ROOT, "hooks", "hooks.json"), encoding="utf-8"))["hooks"]
         groups = [g for g in hooks["PreToolUse"] if any("context-pack.py" in h["command"] for h in g["hooks"])]
         self.assertEqual(len(groups), 1)
         self.assertIn("cwm-roslyn-navigator", groups[0]["matcher"])
         self.assertIn("Bash", groups[0]["matcher"])
 
     def test_every_subagent_is_told_to_read_the_pack_first(self):
-        proc = subprocess.run([sys.executable, os.path.join(_paths.SCRIPTS, "inject-rules.py"), "subagent"],
+        proc = subprocess.run([sys.executable, os.path.join(_paths.DOTNET_SCRIPTS, "inject-pack.py"), "subagent"],
                               input="{}", capture_output=True, text=True, timeout=30)
         context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Take the context from disk, never re-derive it", context)

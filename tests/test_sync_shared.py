@@ -8,8 +8,8 @@ import unittest
 
 import _paths
 
-SHARED_HELPER = os.path.join(_paths.PLUGIN_ROOT, "shared", "gate_baseline.py")
-SYNC_SCRIPT = os.path.join(_paths.SCRIPTS, "sync-shared.py")
+SHARED_HELPER = os.path.join(_paths.REPO_ROOT, "shared", "gate_baseline.py")
+SYNC_SCRIPT = os.path.join(_paths.REPO_SCRIPTS, "sync-shared.py")
 
 
 class GateBaselineTests(unittest.TestCase):
@@ -77,6 +77,52 @@ class SyncSharedTests(unittest.TestCase):
             res_drift = self._run(["--shared-dir", src_dir, "--packs-dir", os.path.join(tmp, "packs"), "--check"])
             self.assertEqual(res_drift.returncode, 1)
             self.assertIn("drift", res_drift.stdout.lower())
+
+    def test_sync_also_reaches_the_core_plugin_without_pack_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src_dir = os.path.join(tmp, "shared")
+            os.makedirs(src_dir)
+            with open(os.path.join(src_dir, "asf_config.py"), "w", encoding="utf-8") as handle:
+                handle.write("# v1\n")
+            core_manifest = os.path.join(tmp, "plugins", "core", ".claude-plugin")
+            os.makedirs(core_manifest)
+            with open(os.path.join(core_manifest, "plugin.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"name": "core"}\n')
+
+            res = self._run(["--shared-dir", src_dir, "--packs-dir", os.path.join(tmp, "plugins")])
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "plugins", "core", "scripts", "asf_config.py")))
+
+    def test_pack_workflow_alias_is_the_core_workflow_with_the_pack_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = os.path.join(tmp, "shared")
+            os.makedirs(shared)
+            core_wf = os.path.join(tmp, "plugins", "core", "workflows")
+            os.makedirs(core_wf)
+            os.makedirs(os.path.join(tmp, "plugins", "core", ".claude-plugin"))
+            with open(os.path.join(tmp, "plugins", "core", ".claude-plugin", "plugin.json"), "w") as handle:
+                handle.write('{"name": "core"}\n')
+            with open(os.path.join(core_wf, "sdd.js"), "w") as handle:
+                handle.write("export const meta = {\n  name: 'sdd',\n}\n// <pack-roles>\nconst PACK_ROLES = {}\n// </pack-roles>\nbody()\n")
+            pack = os.path.join(tmp, "plugins", "asf-x")
+            os.makedirs(pack)
+            with open(os.path.join(pack, "pack.json"), "w") as handle:
+                handle.write('{"name": "asf-x", "workflow": "asf-x:x-sdd", "roles": {"implementer": "asf-x:impl"}}\n')
+            args = ["--shared-dir", shared, "--packs-dir", os.path.join(tmp, "plugins"), "--core-dir", os.path.join(tmp, "plugins", "core")]
+
+            self.assertEqual(self._run(args + ["--check"]).returncode, 1)
+            res = self._run(args)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            with open(os.path.join(pack, "workflows", "x-sdd.js")) as handle:
+                alias = handle.read()
+            self.assertTrue(alias.startswith("export const meta = {\n  name: 'x-sdd',\n}"))
+            self.assertIn('const PACK_ROLES = {\n  "implementer": "asf-x:impl"\n}', alias)
+            self.assertTrue(alias.endswith("// </pack-roles>\nbody()\n"))
+            self.assertEqual(self._run(args + ["--check"]).returncode, 0)
+
+    def test_repository_copies_are_in_sync(self):
+        res = self._run(["--check"])
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == "__main__":

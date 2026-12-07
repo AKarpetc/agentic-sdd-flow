@@ -27,7 +27,7 @@
         },
         {
           "tool": "Agent",
-          "input": "agentic-sdd-flow:code-reviewer"
+          "input": "asf-dotnet:code-reviewer"
         }
       ]
     },
@@ -41,7 +41,7 @@
       "expect_any": [
         {
           "tool": "Agent",
-          "input": "agentic-sdd-flow:tests-writer"
+          "input": "asf-dotnet:tests-writer"
         }
       ],
       "forbid": [
@@ -77,7 +77,7 @@
       "expect_any": [
         {
           "tool": "Agent",
-          "input": "agentic-sdd-flow:build-error-resolver"
+          "input": "asf-dotnet:build-error-resolver"
         }
       ],
       "forbid": [
@@ -97,7 +97,7 @@
       "expect_any": [
         {
           "tool": "Agent",
-          "input": "agentic-sdd-flow:(ef-core-specialist|performance-analyst)"
+          "input": "asf-dotnet:(ef-core-specialist|performance-analyst)"
         }
       ],
       "forbid": [
@@ -126,7 +126,7 @@
         },
         {
           "tool": "Agent",
-          "input": "agentic-sdd-flow:dotnet-architect"
+          "input": "asf-dotnet:dotnet-architect"
         }
       ]
     },
@@ -278,7 +278,7 @@
         },
         {
           "tool": "Agent",
-          "input": "agentic-sdd-flow:(dotnet-implementer|tests-writer)"
+          "input": "asf-dotnet:(dotnet-implementer|tests-writer)"
         }
       ]
     },

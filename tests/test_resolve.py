@@ -9,7 +9,7 @@ import unittest
 
 import _paths
 
-SCRIPT = os.path.join(_paths.BIN, "resolve.py")
+SCRIPT = os.path.join(_paths.CORE_BIN, "resolve.py")
 
 
 class ResolveTests(unittest.TestCase):

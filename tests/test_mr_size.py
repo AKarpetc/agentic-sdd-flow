@@ -6,7 +6,7 @@ import unittest
 
 import _paths
 
-SCRIPT = os.path.join(_paths.PLUGIN_ROOT, "skills", "mr-size", "scripts", "mr_size.py")
+SCRIPT = os.path.join(_paths.CORE_ROOT, "skills", "mr-size", "scripts", "mr_size.py")
 
 
 def git(root, *args):

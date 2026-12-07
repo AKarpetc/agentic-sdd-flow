@@ -17,7 +17,7 @@ $8, however good its tests are.
 | Arm | What runs | How it is selected |
 |---|---|---|
 | `baseline` | superpowers only, **scaled by its own skills**: brainstorming first, and when brainstorming itself calls the change a spike or bounded, test-driven-development directly instead of a plan; otherwise writing-plans → subagent-driven-development → finishing-a-development-branch | `--settings '{"enabledPlugins": {"agentic-sdd-flow@agentic-sdd-flow": false}}'` — no plugin hooks, no rules contract, no write gate, no plugin agents |
-| `plugin` | `/agentic-sdd-flow:dotnet-feature` end to end, **tier chosen by its own sizing gate** (quick / light / standard / deep — never forced by the prompt) | the installed plugin, as is |
+| `plugin` | `/asf-dotnet:dotnet-feature` end to end, **tier chosen by its own sizing gate** (quick / light / standard / deep — never forced by the prompt) | the installed plugin, as is |
 
 🔴 **The baseline instruction changed in 0.2.8**: it used to force the full superpowers flow onto every
 task, which made the simple task a stacked deck. Baseline numbers from `results/bench-2026-09-06` are

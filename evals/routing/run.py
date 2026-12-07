@@ -184,7 +184,7 @@ def report(results, root):
     for r in results:
         labels = []
         for d in r["dispatches"]:
-            target = re.search(r"(agentic-sdd-flow:[a-z-]+|superpowers:[a-z-]+)", d)
+            target = re.search(r"(agentic-sdd-flow:[a-z-]+|asf-[a-z]+:[a-z-]+|superpowers:[a-z-]+)", d)
             labels.append(d.split(" ", 1)[0] + " " + (target.group(1) if target else "?"))
         print(f"{'PASS' if r['passed'] else 'FAIL'}  {r['name']:22s} {str(r.get('subtype') or ''):17s} dispatch: {'; '.join(labels) or '-'}")
     print(f"\n{len(results) - len(failed)}/{len(results)} passed, ${total:.2f} total, results in {root}")

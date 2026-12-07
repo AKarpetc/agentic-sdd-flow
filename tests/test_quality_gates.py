@@ -7,7 +7,7 @@ import unittest
 
 import _paths
 
-GATES = os.path.join(_paths.PLUGIN_ROOT, "skills", "dotnet-quality-gates", "scripts")
+GATES = os.path.join(_paths.DOTNET_ROOT, "skills", "dotnet-quality-gates", "scripts")
 crap = _paths.load_module("crap", os.path.join(GATES, "crap.py"))
 
 COBERTURA = """<?xml version="1.0"?>

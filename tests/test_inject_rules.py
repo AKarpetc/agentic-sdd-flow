@@ -10,7 +10,8 @@ from unittest import mock
 
 import _paths
 
-inject_rules = _paths.load_module("inject_rules", os.path.join(_paths.SCRIPTS, "inject-rules.py"))
+inject_rules = _paths.load_module("inject_rules", os.path.join(_paths.CORE_SCRIPTS, "inject-rules.py"))
+inject_pack = _paths.load_module("inject_pack", os.path.join(_paths.DOTNET_SCRIPTS, "inject-pack.py"))
 
 
 class InjectorCase(unittest.TestCase):
@@ -21,7 +22,7 @@ class InjectorCase(unittest.TestCase):
         patch = mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": self.root}, clear=False)
         patch.start()
         self.addCleanup(patch.stop)
-        note = mock.patch.object(inject_rules, "navigator_note", return_value="")
+        note = mock.patch.object(inject_pack, "navigator_note", return_value="")
         note.start()
         self.addCleanup(note.stop)
 
@@ -32,13 +33,17 @@ class InjectorCase(unittest.TestCase):
             handle.write(content)
         return path
 
-    def run_mode(self, mode, payload=None, raw=None):
+    def run_mode(self, mode, payload=None, raw=None, module=None):
+        module = module or inject_rules
         stdin = io.StringIO(raw if raw is not None else json.dumps(payload or {}))
         stdout = io.StringIO()
-        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "argv", ["inject-rules.py", mode]):
+        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "argv", ["inject.py", mode]):
             with contextlib.redirect_stdout(stdout):
-                code = inject_rules.main()
+                code = module.main()
         return code, stdout.getvalue()
+
+    def run_pack(self, mode, payload=None, raw=None):
+        return self.run_mode(mode, payload, raw, module=inject_pack)
 
 
 class SessionMode(InjectorCase):
@@ -46,18 +51,31 @@ class SessionMode(InjectorCase):
         overlay = self.write(".claude/rules/OVERLAY-CONTRACT.md", "# Overlay\n\nThe billing service owns invoices.\n")
         code, out = self.run_mode("session")
         self.assertEqual(code, 0)
-        self.assertEqual(out.count('<rules-contract enforcement="mandatory">'), 1)
+        self.assertEqual(out.count('<core-contract enforcement="mandatory">'), 1)
         self.assertEqual(out.count("<overlay-contract source=\"%s\">" % overlay), 1)
         self.assertIn("The billing service owns invoices.", out)
         self.assertIn("</overlay-contract>", out)
+        self.assertIn("# Core Contract", out)
+        self.assertIn("agentic-sdd-flow plugin root: %s" % _paths.CORE_ROOT, out)
+        self.assertIn("/agentic-sdd-flow:feature", out)
+        self.assertTrue(out.rstrip().endswith("</core-contract>"))
+
+    def test_pack_session_carries_the_pack_tag_and_the_dotnet_contract_without_the_overlay(self):
+        self.write(".claude/rules/OVERLAY-CONTRACT.md", "overlay fact")
+        code, out = self.run_pack("session")
+        self.assertEqual(code, 0)
+        manifest = os.path.join(_paths.DOTNET_ROOT, "pack.json")
+        self.assertTrue(out.startswith('<asf-pack name="asf-dotnet" version="0.3.0" manifest="%s"/>' % manifest))
+        self.assertEqual(out.count('<rules-contract enforcement="mandatory">'), 1)
         self.assertIn("# Rules Contract", out)
-        self.assertIn("Plugin root: %s" % _paths.PLUGIN_ROOT, out)
-        self.assertIn("/agentic-sdd-flow:dotnet-feature", out)
+        self.assertIn("asf-dotnet plugin root: %s" % _paths.DOTNET_ROOT, out)
+        self.assertIn("/asf-dotnet:dotnet-feature", out)
+        self.assertNotIn("overlay fact", out)
         self.assertTrue(out.rstrip().endswith("</rules-contract>"))
 
     def test_no_overlay_block_without_an_overlay_file(self):
         _, out = self.run_mode("session")
-        self.assertIn("# Rules Contract", out)
+        self.assertIn("# Core Contract", out)
         self.assertNotIn("<overlay-contract", out)
 
     def test_overlay_path_comes_from_config(self):
@@ -68,12 +86,15 @@ class SessionMode(InjectorCase):
         self.assertIn("custom overlay body", out)
 
     def test_navigator_warning_is_surfaced(self):
-        with mock.patch.object(inject_rules, "navigator_note", return_value="Roslyn navigator: WARN"):
-            _, out = self.run_mode("session")
+        with mock.patch.object(inject_pack, "navigator_note", return_value="Roslyn navigator: WARN"):
+            _, out = self.run_pack("session")
         self.assertIn("Roslyn navigator: WARN", out)
 
     def test_invalid_stdin_still_injects(self):
         code, out = self.run_mode("session", raw="garbage")
+        self.assertEqual(code, 0)
+        self.assertIn("# Core Contract", out)
+        code, out = self.run_pack("session", raw="garbage")
         self.assertEqual(code, 0)
         self.assertIn("# Rules Contract", out)
 
@@ -83,7 +104,8 @@ class PromptMode(InjectorCase):
         "please run the dotnet-sdd workflow on temp/plans/x.md",
         "execute the plan",
         "выполни план из temp/plans",
-        "/agentic-sdd-flow:dotnet-feature PROJ-1 add endpoint",
+        "/asf-dotnet:dotnet-feature PROJ-1 add endpoint",
+        "/agentic-sdd-flow:feature PROJ-1 add endpoint",
         "ultracode implement the brands endpoint",
         "use superpowers:writing-plans for this",
         "architecture-design for the outbox",
@@ -95,12 +117,16 @@ class PromptMode(InjectorCase):
                 code, out = self.run_mode("prompt", {"prompt": prompt})
                 self.assertEqual(code, 0)
                 self.assertIn("You are the controller.", out)
+                self.assertIn("# Core Contract", out)
+                code, out = self.run_pack("prompt", {"prompt": prompt})
+                self.assertEqual(code, 0)
                 self.assertIn("# Rules Contract", out)
 
     def test_ordinary_prompts_are_left_alone(self):
         for prompt in ("fix the typo in README", "what does this handler do?", ""):
             with self.subTest(prompt=prompt):
                 self.assertEqual(self.run_mode("prompt", {"prompt": prompt}), (0, ""))
+                self.assertEqual(self.run_pack("prompt", {"prompt": prompt}), (0, ""))
 
     def test_overlay_rides_along_in_prompt_mode(self):
         self.write(".claude/rules/OVERLAY-CONTRACT.md", "overlay fact")
@@ -111,16 +137,23 @@ class PromptMode(InjectorCase):
 class SubagentMode(InjectorCase):
     def test_emits_additional_context_json(self):
         self.write(".claude/rules/OVERLAY-CONTRACT.md", "overlay fact")
-        code, out = self.run_mode("subagent", {"agent_type": "agentic-sdd-flow:code-reviewer"})
+        code, out = self.run_mode("subagent", {"agent_type": "asf-dotnet:code-reviewer"})
         self.assertEqual(code, 0)
-        payload = json.loads(out)
-        block = payload["hookSpecificOutput"]
+        core = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(core["hookEventName"], "SubagentStart")
+        self.assertIn('<core-contract enforcement="mandatory">', core["additionalContext"])
+        self.assertIn("overlay fact", core["additionalContext"])
+        self.assertIn("# Core Contract", core["additionalContext"])
+        code, out = self.run_pack("subagent", {"agent_type": "asf-dotnet:code-reviewer"})
+        self.assertEqual(code, 0)
+        block = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(block["hookEventName"], "SubagentStart")
         context = block["additionalContext"]
+        self.assertTrue(context.startswith('<asf-pack name="asf-dotnet"'))
         self.assertIn('<rules-contract enforcement="mandatory">', context)
         self.assertIn("## Roslyn access", context)
-        self.assertIn(os.path.join(_paths.PLUGIN_ROOT, "bin", "roslyn-query.py"), context)
-        self.assertIn("overlay fact", context)
+        self.assertIn(os.path.join(_paths.DOTNET_ROOT, "bin", "roslyn-query.py"), context)
+        self.assertNotIn("overlay fact", context)
         self.assertIn("# Rules Contract", context)
         self.assertIn("## Working budget", context)
         self.assertIn("dotnet --version", context)
@@ -128,25 +161,25 @@ class SubagentMode(InjectorCase):
         self.assertLess(context.index("## Working budget"), context.index("# Rules Contract"))
 
     def test_budget_is_for_agents_only(self):
-        _, session = self.run_mode("session")
-        _, prompt = self.run_mode("prompt", {"prompt": "execute the plan"})
+        _, session = self.run_pack("session")
+        _, prompt = self.run_pack("prompt", {"prompt": "execute the plan"})
         self.assertNotIn("## Working budget", session)
         self.assertNotIn("## Working budget", prompt)
 
     def test_default_mode_is_subagent(self):
         stdin = io.StringIO("{}")
         stdout = io.StringIO()
-        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "argv", ["inject-rules.py"]):
+        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "argv", ["inject-pack.py"]):
             with contextlib.redirect_stdout(stdout):
-                inject_rules.main()
+                inject_pack.main()
         self.assertEqual(json.loads(stdout.getvalue())["hookSpecificOutput"]["hookEventName"], "SubagentStart")
 
 
 class NavigatorNote(unittest.TestCase):
     def note_for(self, listing):
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=listing, stderr="")
-        with mock.patch.object(inject_rules.subprocess, "run", return_value=completed):
-            return inject_rules.navigator_note()
+        with mock.patch.object(inject_pack.subprocess, "run", return_value=completed):
+            return inject_pack.navigator_note()
 
     def test_current_version_is_silent(self):
         for version in ("0.8.0", "0.9.3", "0.10.1", "1.0.0"):
@@ -162,8 +195,8 @@ class NavigatorNote(unittest.TestCase):
         self.assertIn("not installed", self.note_for("Package Id   Version   Commands\n"))
 
     def test_missing_dotnet_is_reported(self):
-        with mock.patch.object(inject_rules.subprocess, "run", side_effect=OSError("no dotnet")):
-            self.assertIn("`dotnet` not found", inject_rules.navigator_note())
+        with mock.patch.object(inject_pack.subprocess, "run", side_effect=OSError("no dotnet")):
+            self.assertIn("`dotnet` not found", inject_pack.navigator_note())
 
 
 class HookProcess(unittest.TestCase):
@@ -174,11 +207,11 @@ class HookProcess(unittest.TestCase):
             os.makedirs(os.path.join(tmp, ".claude", "rules"))
             with open(os.path.join(tmp, ".claude", "rules", "OVERLAY-CONTRACT.md"), "w") as handle:
                 handle.write("overlay fact")
-            proc = subprocess.run([sys.executable, os.path.join(_paths.SCRIPTS, "inject-rules.py"), "session"],
+            proc = subprocess.run([sys.executable, os.path.join(_paths.CORE_SCRIPTS, "inject-rules.py"), "session"],
                                   input="{}", capture_output=True, text=True,
                                   env=_paths.hook_env(CLAUDE_PROJECT_DIR=tmp), timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.count("<rules-contract"), 1)
+        self.assertEqual(proc.stdout.count("<core-contract"), 1)
         self.assertEqual(proc.stdout.count("<overlay-contract"), 1)
         self.assertIn("overlay fact", proc.stdout)
 

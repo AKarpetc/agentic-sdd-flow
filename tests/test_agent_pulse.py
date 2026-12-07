@@ -10,7 +10,7 @@ from unittest import mock
 
 import _paths
 
-SCRIPT = os.path.join(_paths.SCRIPTS, "agent-pulse.py")
+SCRIPT = os.path.join(_paths.CORE_SCRIPTS, "agent-pulse.py")
 pulse = _paths.load_module("agent_pulse", SCRIPT)
 
 
@@ -38,7 +38,7 @@ class PulseCase(unittest.TestCase):
         with open(os.path.join(self.dir, session + ".json"), encoding="utf-8") as handle:
             return json.load(handle)["agents"]
 
-    def event(self, name, agent="a1", agent_type="agentic-sdd-flow:tests-writer", **extra):
+    def event(self, name, agent="a1", agent_type="asf-dotnet:tests-writer", **extra):
         payload = {"hook_event_name": name, "session_id": "s1", "agent_id": agent, "agent_type": agent_type}
         payload.update(extra)
         return payload
@@ -65,8 +65,8 @@ class Recording(PulseCase):
 
     def test_two_agents_share_one_file(self):
         self.note(self.event("SubagentStart", agent="a1"))
-        self.note(self.event("SubagentStart", agent="a2", agent_type="agentic-sdd-flow:code-reviewer"))
-        self.note(self.event("PreToolUse", agent="a2", agent_type="agentic-sdd-flow:code-reviewer", tool_name="Grep", tool_input={"pattern": "IOptions<"}))
+        self.note(self.event("SubagentStart", agent="a2", agent_type="asf-dotnet:code-reviewer"))
+        self.note(self.event("PreToolUse", agent="a2", agent_type="asf-dotnet:code-reviewer", tool_name="Grep", tool_input={"pattern": "IOptions<"}))
         agents = self.state()
         self.assertEqual({a["type"] for a in agents.values()}, {"tests-writer", "code-reviewer"})
         self.assertEqual(agents["a2"]["action"], "Grep IOptions<")
@@ -101,7 +101,7 @@ class Rendering(PulseCase):
 
     def test_two_running_agents_are_separated(self):
         self.note(self.event("SubagentStart", agent="a1"))
-        self.note(self.event("SubagentStart", agent="a2", agent_type="agentic-sdd-flow:code-reviewer"))
+        self.note(self.event("SubagentStart", agent="a2", agent_type="asf-dotnet:code-reviewer"))
         line = self.render()
         self.assertIn("  |  ", line)
         self.assertLess(line.index("tests-writer"), line.index("code-reviewer"))

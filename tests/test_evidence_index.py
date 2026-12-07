@@ -9,7 +9,7 @@ import unittest
 
 import _paths
 
-INDEX = os.path.join(_paths.PLUGIN_ROOT, "bin", "evidence-index.py")
+INDEX = os.path.join(_paths.CORE_ROOT, "bin", "evidence-index.py")
 ADR = """# ADR-0003: The customer report counts every order
 
 - Status: Accepted (2026-01-20)
@@ -82,7 +82,7 @@ class EvidenceIndex(unittest.TestCase):
         self.assertIn("fts5", source.lower())
 
     def test_the_reconciler_is_told_to_use_it_as_a_lead_not_as_evidence(self):
-        agent = open(os.path.join(_paths.PLUGIN_ROOT, "agents", "evidence-reconciler.md"), encoding="utf-8").read()
+        agent = open(os.path.join(_paths.CORE_ROOT, "agents", "evidence-reconciler.md"), encoding="utf-8").read()
         self.assertIn("evidence-index.py", agent)
         self.assertIn("leads, not evidence", agent)
         self.assertIn("twice", agent, "query in the brief's vocabulary and in the code's")

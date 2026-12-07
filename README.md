@@ -1,8 +1,13 @@
 # agentic-sdd-flow
 
-Spec-driven agentic development flow for .NET as a Claude Code plugin: opinionated conventions,
-Roslyn-first specialist agents, a deterministic implement → test → review → verify → fix
-workflow, and one entry-point skill.
+Spec-driven agentic development flow as a Claude Code marketplace of two plugins:
+
+| Plugin | What it ships |
+|---|---|
+| `agentic-sdd-flow` (core, `plugins/agentic-sdd-flow/`) | the deterministic implement → test → review → verify → fix workflow (`sdd`), the design pipeline (`architecture-design`), finding verification, debugging, plan and design review, the core contract, the overlay and routing injection, project extensions, `html-docs`, `bin/resolve.py` |
+| `asf-dotnet` (.NET pack, `plugins/asf-dotnet/`) | opinionated C# conventions with a write gate, Roslyn-first specialist agents, the .NET skills, the `dotnet-feature` entry point and the `dotnet-sdd` alias of the core workflow |
+
+The pack depends on the core: installing `asf-dotnet` installs both.
 
 ## Install and connect
 
@@ -26,7 +31,7 @@ Playwright Chromium for the `html-docs` skill.
 Personal (user scope, every repository):
 ```
 claude plugin marketplace add AKarpetc/agentic-sdd-flow
-claude plugin install agentic-sdd-flow@agentic-sdd-flow
+claude plugin install asf-dotnet@agentic-sdd-flow      # pulls in agentic-sdd-flow@agentic-sdd-flow
 ```
 
 Team-wide: commit this to the repository's `.claude/settings.json` and every developer gets the
@@ -34,7 +39,7 @@ marketplace registered; each of them still runs the `install` line once, then re
 ```json
 {
   "extraKnownMarketplaces": { "agentic-sdd-flow": { "source": { "source": "github", "repo": "AKarpetc/agentic-sdd-flow" } } },
-  "enabledPlugins": ["agentic-sdd-flow@agentic-sdd-flow"]
+  "enabledPlugins": { "agentic-sdd-flow@agentic-sdd-flow": true, "asf-dotnet@agentic-sdd-flow": true }
 }
 ```
 
@@ -44,14 +49,15 @@ and hooks are read at session start.
 ### 3. Verify
 
 ```
-claude plugin list | grep -A3 agentic-sdd-flow          # Status: enabled, the version you expect
+claude plugin list | grep -A4 "agentic-sdd-flow\|asf-dotnet"   # both enabled, the versions you expect
 roslyn-query.py <project-or-solution> --status           # a JSON status line, loadSeconds > 0
 ```
-In a new session the injected context must show one `<rules-contract enforcement="mandatory">` block
-(plus one `<overlay-contract>` inside it when the repository has an overlay). Ask the session to write a
+In a new session the injected context must show one `<core-contract enforcement="mandatory">` block
+(plus one `<overlay-contract>` inside it when the repository has an overlay), one `<asf-pack name="asf-dotnet" …/>`
+tag and one `<rules-contract enforcement="mandatory">` block with the .NET rules. Ask the session to write a
 `.cs` file with a primary constructor on a DI class in a repository whose DI classes use explicit
 constructors: the hook must reject it with `[no-primary-ctor]`.
-The `Agent` tool's list must contain `agentic-sdd-flow:tests-writer`; a bare `tests-writer` means a
+The `Agent` tool's list must contain `asf-dotnet:tests-writer`; a bare `tests-writer` means a
 project-level `.claude/agents/` still shadows the plugin — remove it.
 
 ### 4. Connect a repository
@@ -59,25 +65,26 @@ project-level `.claude/agents/` still shadows the plugin — remove it.
 Add the two consumer files (copy from `examples/overlay/`):
 
 - `.claude/agentic-sdd-flow.json` — `projects` (name → solution path, what `roslyn-query.py <name>`
-  resolves), `plansDir`, `adrDir`, `docsPaths`, `checks`, `handoffs`, `overlayContract`.
+  resolves), `plansDir`, `adrDir`, `docsPaths`, `checks`, `extensions`, `overlayContract`.
 - `.claude/rules/OVERLAY-CONTRACT.md` — facts about your systems; injected right after the plugin
   contract and never allowed to relax it.
 
 Delete anything the plugin now provides: project-level copies of the rules, the agents with the same
 names, the `roslyn-navigator.sh` script and the local rule hooks. Keep only company-specific skills
-(the ones your `handoffs` point at).
+(the ones your `extensions` point at; the `connect-extension` skill wires one in and runs
+`resolve.py --check`).
 
 ### 5. Wire the two things a plugin cannot ship
 
 Roslyn fallback MCP server (the primary path is `roslyn-query.py` over Bash; the MCP server serves the
 solution pinned by `bin/bind-roslyn.sh` and its tool names match the agents' allowlists):
 ```
-claude mcp add -s user cwm-roslyn-navigator -e DOTNET_ROOT=/usr/local/share/dotnet -- <plugin checkout>/bin/roslyn-navigator.sh
+claude mcp add -s user cwm-roslyn-navigator -e DOTNET_ROOT=/usr/local/share/dotnet -- <plugin checkout>/plugins/asf-dotnet/bin/roslyn-navigator.sh
 # DOTNET_ROOT is the directory that holds the dotnet executable (`dirname "$(realpath "$(which dotnet)")"`)
 ```
 Agent pulse in the status line (see *Agent pulse* below), in `~/.claude/settings.json`:
 ```json
-{ "statusLine": { "type": "command", "command": "<plugin checkout>/bin/agent-pulse.sh", "refreshInterval": 5 } }
+{ "statusLine": { "type": "command", "command": "<plugin checkout>/plugins/agentic-sdd-flow/bin/agent-pulse.sh", "refreshInterval": 5 } }
 ```
 `<plugin checkout>` is a git clone of this repository, not the version-numbered cache under
 `~/.claude/plugins/cache/` — the clone path survives updates. Database access for the SQL agents
@@ -85,10 +92,11 @@ needs `ASF_POSTGRES_URI` or `ASF_MSSQL_*` in the shell (see *Databases*).
 
 ### 6. Update
 
-Every runtime change ships as a new version: bump `version` in `.claude-plugin/plugin.json` **and**
-`.claude-plugin/marketplace.json`, push, then on each machine
+Every runtime change ships as a new version: bump `version` in `plugins/<name>/.claude-plugin/plugin.json`
+**and** in its entry of `.claude-plugin/marketplace.json` (and `pack.json` for a pack), push, then on each machine
 ```
 claude plugin update agentic-sdd-flow@agentic-sdd-flow   # "already at the latest version" means the version was not bumped
+claude plugin update asf-dotnet@agentic-sdd-flow
 ```
 and restart. `claude plugin uninstall` + `install` is the fallback when the cache looks stale.
 
@@ -96,7 +104,7 @@ and restart. `claude plugin uninstall` + `install` is the fallback when the cach
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| No `<rules-contract>` block at session start | plugin not enabled for this scope, or the session predates the install | `claude plugin list`; restart |
+| No `<core-contract>` or `<rules-contract>` block at session start | a plugin not enabled for this scope, or the session predates the install | `claude plugin list`; restart |
 | Agents missing from the `Agent` tool, or bare names present | started before the install; a project `.claude/agents/` shadows the plugin | restart; delete the project copies |
 | `cwm-roslyn-navigator` fails with ENOENT | the user-scope MCP entry still points at a deleted script | re-add it as in step 5 |
 | `roslyn-query.py` returns an empty graph | wrong solution resolved (mis-bind), not clean code | pass the explicit `.sln` path; check `projects` in the config |
@@ -106,13 +114,15 @@ and restart. `claude plugin uninstall` + `install` is the fallback when the cach
 ## Use
 
 ```
-/agentic-sdd-flow:dotnet-feature PROJ-123 add a paged brands endpoint to the orders service
+/agentic-sdd-flow:feature PROJ-123 add a paged brands endpoint to the orders service
+/asf-dotnet:dotnet-feature PROJ-123 add a paged brands endpoint to the orders service   # the same, pack named
 ```
+`feature` resolves the language pack with `bin/resolve.py` and hands over to the pack's entry skill.
 Design (approval gate) → plan → `dotnet-sdd` workflow → branch, never pushed.
 
 ### The change is sized, and the route is proposed with its price
 
-The entry skill answers five questions from the brief ([the rubric](skills/dotnet-feature/references/sizing.md)),
+The entry skill answers five questions from the brief ([the rubric](plugins/asf-dotnet/skills/dotnet-feature/references/sizing.md)),
 then **proposes three routes with what each costs and recommends one** — it does not silently pick. A
 headless run takes the recommendation and says so; `--tier` or one word from the user overrides it.
 
@@ -142,9 +152,10 @@ A review finding that describes a reproducible failure is a `defect`, and a `def
 `important` however soft the section it was written in; the verifier may raise a severity it can
 reproduce, and a minor defect rides along with the next fix round instead of being deferred for ever.
 
-Direct pieces: `/agentic-sdd-flow:dotnet-code-review`, the `tests-writer` agent,
-`Workflow({ name: 'agentic-sdd-flow:dotnet-sdd', args: { project, projectDir, plan, taskKey, mode } })`.
-On the architectural path the entry point can run `architecture-design` first (drivers → current C4 → three lens proposals → judge panel → threat model → data review; ADRs + spec after you approve). Every design artifact carries its diagrams as Mermaid fences (`skills/architecture-design/references/sketch-conventions.md`), so a sketch is reviewable text in the merge request and importable into FigJam later. Direct call: `Workflow({ name: 'agentic-sdd-flow:architecture-design', args: { brief, projects, workDir, adrDir, specsDir, slug } })`.
+Direct pieces: `/asf-dotnet:dotnet-code-review`, the `tests-writer` agent,
+`Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, plan, taskKey, mode } })` — the
+core `agentic-sdd-flow:sdd` with the pack's roles baked in; the core workflow takes them as `args.roles`.
+On the architectural path the entry point can run `architecture-design` first (drivers → current C4 → three lens proposals → judge panel → threat model → data review; ADRs + spec after you approve). Every design artifact carries its diagrams as Mermaid fences (`plugins/agentic-sdd-flow/skills/architecture-design/references/sketch-conventions.md`), so a sketch is reviewable text in the merge request and importable into FigJam later. Direct call: `Workflow({ name: 'agentic-sdd-flow:architecture-design', args: { brief, projects, workDir, adrDir, specsDir, slug, roles: { security: 'asf-dotnet:security-auditor' } } })`.
 
 Every stage has its own reviewer, and the author never reviews its own work: `design-reviewer`
 verdicts the decision table after the judge panel (Design review) and the written spec after the
@@ -168,18 +179,20 @@ updating the plugin.
 
 Workflow agents: `dotnet-implementer`, `findings-verifier`, `code-reviewer`, `plan-reviewer`, `design-reviewer`, `tests-writer`, `debugger`, `evidence-reconciler`, `design-simplicity`, `design-scalability`, `design-boundaries`, `design-judge`.
 Specialists: `dotnet-architect`, `api-designer`, `grpc-contracts`, `ef-core-specialist`, `postgres-specialist`, `tsql-specialist`, `migration-reviewer`, `security-auditor`, `performance-analyst`, `concurrency-specialist`, `devops-engineer`, `build-error-resolver`, `refactor-cleaner`, `test-quality-auditor`, `docs-sync`.
-All resolve as `agentic-sdd-flow:<name>` and none can dispatch other agents. Specialists end with a Hand-offs section using the keys listed under *Company overlay*; workflow agents return JSON instead.
+The core ships `findings-verifier`, `plan-reviewer`, `design-reviewer`, `debugger`, `evidence-reconciler`, the four `design-*` lenses and judge, `docs-sync`, `migration-reviewer` and `postgres-specialist` as `agentic-sdd-flow:<name>`; every other agent is in the .NET pack as `asf-dotnet:<name>`. None can dispatch other agents. Specialists end with a Hand-offs section using the keys listed under *Company overlay*; workflow agents return JSON instead.
 
 ## What the plugin enforces
 
-`rules/RULES-CONTRACT.md` is injected into every session, subagent and plan-driven prompt; a
-PostToolUse hook rejects newly introduced violations in `.cs`/`.csproj` files. Its **Delegation**
+The core injects `plugins/agentic-sdd-flow/rules/CORE-CONTRACT.md` (service first, minimal diff, process)
+and the pack injects `plugins/asf-dotnet/rules/RULES-CONTRACT.md` (structure, C#, comments, tests,
+delegation) into every session, subagent and plan-driven prompt; the pack's PostToolUse hook rejects
+newly introduced violations in `.cs`/`.csproj` files. Its **Delegation**
 section is the dispatch policy: a whole job in a specialist's domain goes to that agent through the
 `Agent` tool, and loading the matching skill inline instead counts as a violation. The write gate
 compares against the committed version of the file and reports only newly introduced violations,
 keyed by rule and message — a second occurrence of a violation the file already contains is not
 blocked. `no-primary-ctor` follows the service: it does not block when most DI classes in the file's
-git work tree already use primary constructors, unless `checks` sets it explicitly. Full rules: `rules/`.
+git work tree already use primary constructors, unless `checks` sets it explicitly. Full rules: `plugins/asf-dotnet/rules/`.
 
 Check ids you can tune per repository: `single-type-per-file`, `filename-parity`, `no-primary-ctor`, `no-ioptions`, `no-sync-over-async`, `no-async-void`, `no-datetime-now`, `no-moq`,
 `no-null-guard`, `no-arg-do`, `no-task-fromresult-stub`, `prefer-init`, `fluentassertions-v7`, `no-artefact-comments`, `no-inline-comments`, `xmldoc-brevity`, `fluentassertions`.
@@ -190,8 +203,9 @@ Everything specific to your systems lives in your repository, not in the plugin:
 
 - `.claude/rules/OVERLAY-CONTRACT.md` — injected after the plugin contract.
 - `.claude/agentic-sdd-flow.json` — `taskKeyPattern`, `plansDir`, `adrDir`, `docsPaths`,
-  `projects` (name → solution), `checks` (`block|advisory|off` per id), `handoffs` (key → your
-  skill or agent), `overlayContract`, `routing`.
+  `projects` (name → solution), `checks` (`block|advisory|off` per id), `extensions` (`roles`,
+  `extraReviewers`, `finalReview`, `onDone`, `testing`, `texts`, `contracts`), `handoffs` (key → your
+  skill or agent; deprecated, read with a warning), `overlayContract`, `routing`.
 
 `routing` is how a repository that has measured its own flows keeps the sizing gate on a leash:
 
@@ -232,7 +246,7 @@ See `examples/overlay/`.
 
 ## Roslyn
 
-`roslyn-query.py <project-or-solution> <tool> '<json>'` (on PATH from `bin/`) runs one warm
+`roslyn-query.py <project-or-solution> <tool> '<json>'` (on PATH from the pack's `bin/`) runs one warm
 navigator per solution. `bind-roslyn.sh <target>` pins the fallback MCP server
 (`${CLAUDE_PLUGIN_DATA}/roslyn-solution`).
 
@@ -254,7 +268,7 @@ path survives plugin updates; `refreshInterval` keeps it ticking while the sessi
 
 ```json
 {
-  "statusLine": { "type": "command", "command": "<plugin checkout>/bin/agent-pulse.sh", "refreshInterval": 5 }
+  "statusLine": { "type": "command", "command": "<plugin checkout>/plugins/agentic-sdd-flow/bin/agent-pulse.sh", "refreshInterval": 5 }
 }
 ```
 
@@ -287,7 +301,8 @@ Notes on the pins:
 
 ```
 python3 -m unittest discover -s tests -v
-shellcheck -x -P SCRIPTDIR bin/*.sh
+shellcheck -x -P SCRIPTDIR plugins/*/bin/*.sh scripts/*.sh
+python3 scripts/sync-shared.py --check     # shared helpers and the dotnet-sdd alias match their sources
 ```
 
 Standard-library `unittest` only (Python ≥ 3.9). `tests/` covers the write gate rule by rule and

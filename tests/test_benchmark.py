@@ -8,7 +8,7 @@ import unittest
 
 import _paths
 
-BENCH = os.path.join(_paths.PLUGIN_ROOT, "evals", "benchmark")
+BENCH = os.path.join(_paths.REPO_ROOT, "evals", "benchmark")
 MANIFEST = json.load(open(os.path.join(BENCH, "tasks", "tasks.json"), encoding="utf-8"))
 
 
@@ -82,15 +82,15 @@ class Benchmark(unittest.TestCase):
     def test_route_is_read_off_the_dispatches_not_off_the_session(self):
         run = load("run")
         self.assertEqual(run.route_taken([]), "quick")
-        self.assertEqual(run.route_taken([{"tool": "Agent", "label": "agentic-sdd-flow:tests-writer"}]), "quick")
-        self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "agentic-sdd-flow:dotnet-sdd", "mode": "light", "t": 9}]), "light")
-        self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "agentic-sdd-flow:dotnet-sdd", "t": 9}]), "standard")
-        self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "agentic-sdd-flow:dotnet-sdd", "mode": "review", "t": 9}]), "mix")
+        self.assertEqual(run.route_taken([{"tool": "Agent", "label": "asf-dotnet:tests-writer"}]), "quick")
+        self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "asf-dotnet:dotnet-sdd", "mode": "light", "t": 9}]), "light")
+        self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "asf-dotnet:dotnet-sdd", "t": 9}]), "standard")
+        self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "asf-dotnet:dotnet-sdd", "mode": "review", "t": 9}]), "mix")
         self.assertEqual(run.route_taken([{"tool": "Skill", "label": "superpowers:test-driven-development", "t": 2},
-                                          {"tool": "Workflow", "label": "agentic-sdd-flow:dotnet-sdd", "t": 9}]), "mix",
+                                          {"tool": "Workflow", "label": "asf-dotnet:dotnet-sdd", "t": 9}]), "mix",
                          "superpowers wrote the code before the workflow was called: that is the mix route")
         self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "agentic-sdd-flow:architecture-design", "t": 3},
-                                          {"tool": "Workflow", "label": "agentic-sdd-flow:dotnet-sdd", "t": 9}]), "deep")
+                                          {"tool": "Workflow", "label": "asf-dotnet:dotnet-sdd", "t": 9}]), "deep")
         self.assertEqual(run.workflow_args({"args": '{"mode": "light", "plan": "x"}'}), {"mode": "light"})
         self.assertEqual(run.workflow_args({"args": {"scope": "compact"}}), {"scope": "compact"})
         self.assertEqual(run.workflow_args({"args": "not json"}), {})
@@ -134,7 +134,7 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(arms["baseline"]["settings"], {"enabledPlugins": {"agentic-sdd-flow@agentic-sdd-flow": False}})
         self.assertIsNone(arms["plugin"]["settings"])
         self.assertIn("superpowers:", arms["baseline"]["instruction"])
-        self.assertIn("/agentic-sdd-flow:dotnet-feature", arms["plugin"]["instruction"])
+        self.assertIn("/asf-dotnet:dotnet-feature", arms["plugin"]["instruction"])
 
     def test_neither_arm_is_told_which_tier_to_run(self):
         arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
@@ -148,7 +148,7 @@ class Benchmark(unittest.TestCase):
         run = load("run")
         arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
         prompt = run.prompt_for("T2", arms["plugin"])
-        self.assertIn("/agentic-sdd-flow:dotnet-feature ORD-43 Cancel an order", prompt)
+        self.assertIn("/asf-dotnet:dotnet-feature ORD-43 Cancel an order", prompt)
         self.assertIn("POST /api/orders/{id}/cancel", prompt)
         self.assertNotIn("<TASK-KEY>", prompt)
 

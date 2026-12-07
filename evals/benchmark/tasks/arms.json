@@ -7,6 +7,6 @@
   "plugin": {
     "label": "agentic-sdd-flow",
     "settings": null,
-    "instruction": "Use the plugin entry point `/agentic-sdd-flow:dotnet-feature <TASK-KEY> <title>` end to end. Let the skill's own sizing gate choose the tier — never pass --tier and never overrule it. When a proposal or a spec is presented for approval, approve the recommended one and continue; when the workflow returns `plan_rejected`, fix the plan from its findings and rerun it; when it returns open questions, answer them with the most conservative reading of the criteria and rerun."
+    "instruction": "Use the plugin entry point `/asf-dotnet:dotnet-feature <TASK-KEY> <title>` end to end. Let the skill's own sizing gate choose the tier — never pass --tier and never overrule it. When a proposal or a spec is presented for approval, approve the recommended one and continue; when the workflow returns `plan_rejected`, fix the plan from its findings and rerun it; when it returns open questions, answer them with the most conservative reading of the criteria and rerun."
   }
 }

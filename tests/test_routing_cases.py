@@ -8,7 +8,7 @@ import unittest
 
 import _paths
 
-ROOT = _paths.PLUGIN_ROOT
+ROOT = _paths.REPO_ROOT
 SUITE = os.path.join(ROOT, "evals", "routing", "cases.json")
 TOOLS = {"Agent", "Skill", "Workflow", "Read", "Write", "Edit", "Grep", "Glob", "Bash"}
 
@@ -20,9 +20,9 @@ def load():
 
 class RoutingCases(unittest.TestCase):
     suite = load()
-    agents = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(ROOT, "agents", "*.md"))}
-    skills = {os.path.basename(p) for p in glob.glob(os.path.join(ROOT, "skills", "*")) if os.path.isdir(p)}
-    workflows = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(ROOT, "workflows", "*.js"))}
+    agents = {os.path.basename(p)[:-3] for r in _paths.PLUGIN_ROOTS for p in glob.glob(os.path.join(r, "agents", "*.md"))}
+    skills = {os.path.basename(p) for r in _paths.PLUGIN_ROOTS for p in glob.glob(os.path.join(r, "skills", "*")) if os.path.isdir(p)}
+    workflows = {os.path.basename(p)[:-3] for r in _paths.PLUGIN_ROOTS for p in glob.glob(os.path.join(r, "workflows", "*.js"))}
 
     def test_fixture_and_runner_exist(self):
         fixture = os.path.normpath(os.path.join(os.path.dirname(SUITE), self.suite["fixture"]))
@@ -49,7 +49,7 @@ class RoutingCases(unittest.TestCase):
                 with self.subTest(case=case["name"], rule=rule):
                     self.assertIn(rule["tool"], TOOLS)
                     re.compile(rule["input"])
-                    for agent in re.findall(r"agentic-sdd-flow:\(?([a-z|-]+)\)?", rule["input"]):
+                    for agent in re.findall(r"(?:agentic-sdd-flow|asf-dotnet):\(?([a-z|-]+)\)?", rule["input"]):
                         for name in agent.split("|"):
                             self.assertIn(name, self.agents, name)
                     if rule["tool"] == "Skill" and rule["input"]:

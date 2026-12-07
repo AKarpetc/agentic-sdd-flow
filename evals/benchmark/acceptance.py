@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PLUGIN_ROOT = os.path.dirname(os.path.dirname(HERE))
+PLUGIN_ROOT = os.path.join(os.path.dirname(os.path.dirname(HERE)), "plugins", "asf-dotnet")
 sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
 import importlib.util  # noqa: E402
 

@@ -4,13 +4,20 @@ import importlib.util
 import os
 import sys
 
-PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPTS = os.path.join(PLUGIN_ROOT, "scripts")
-BIN = os.path.join(PLUGIN_ROOT, "bin")
-RULES = os.path.join(PLUGIN_ROOT, "rules")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_SCRIPTS = os.path.join(REPO_ROOT, "scripts")
+CORE_ROOT = os.path.join(REPO_ROOT, "plugins", "agentic-sdd-flow")
+DOTNET_ROOT = os.path.join(REPO_ROOT, "plugins", "asf-dotnet")
+PLUGIN_ROOTS = (CORE_ROOT, DOTNET_ROOT)
+CORE_SCRIPTS = os.path.join(CORE_ROOT, "scripts")
+CORE_BIN = os.path.join(CORE_ROOT, "bin")
+CORE_RULES = os.path.join(CORE_ROOT, "rules")
+DOTNET_SCRIPTS = os.path.join(DOTNET_ROOT, "scripts")
+DOTNET_BIN = os.path.join(DOTNET_ROOT, "bin")
+DOTNET_RULES = os.path.join(DOTNET_ROOT, "rules")
 
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+if CORE_SCRIPTS not in sys.path:
+    sys.path.insert(0, CORE_SCRIPTS)
 
 
 def load_module(name, path):

@@ -10,6 +10,7 @@ import sys
 import zipfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CORE_ROOT = os.path.join(REPO_ROOT, "plugins", "agentic-sdd-flow")
 NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 FORBIDDEN_PATTERNS = [
     ("CLAUDE_PLUGIN_ROOT", re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}")),
@@ -155,7 +156,7 @@ def build_zip(skill_dir, name, out_dir):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Validate and export portable Agent Skills.")
-    parser.add_argument("--root", default=REPO_ROOT, help="Plugin or repo root containing skills/")
+    parser.add_argument("--root", default=CORE_ROOT, help="Plugin root containing skills/ and distribution.json")
     parser.add_argument("--distribution", default=None, help="Path to distribution.json")
     parser.add_argument("--out-dir", default=None, help="Output directory for .zip bundles")
     parser.add_argument("--check", action="store_true", help="Validate only; do not write .zip files")
@@ -183,7 +184,10 @@ def main(argv=None):
         print(f"ERROR: denylist not found at {denylist}; pass --allow-missing-denylist or --denylist", file=sys.stderr)
         return 2
 
-    third_party = load_third_party_skills(os.path.join(root, "THIRD_PARTY_NOTICES.md"))
+    notices = os.path.join(root, "THIRD_PARTY_NOTICES.md")
+    if not os.path.isfile(notices):
+        notices = os.path.join(REPO_ROOT, "THIRD_PARTY_NOTICES.md")
+    third_party = load_third_party_skills(notices)
     all_errors = []
     entries = dist.get("skills") or []
     for entry in entries:

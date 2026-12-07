@@ -21,4 +21,4 @@ jobs:
       - name: Unit and structural tests
         run: python -m unittest discover -s tests -v
       - name: Shell lint
-        run: shellcheck -x -P SCRIPTDIR bin/*.sh
+        run: shellcheck -x -P SCRIPTDIR plugins/*/bin/*.sh scripts/*.sh

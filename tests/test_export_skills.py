@@ -10,7 +10,7 @@ import zipfile
 
 import _paths
 
-SCRIPT = os.path.join(_paths.SCRIPTS, "export-skills.py")
+SCRIPT = os.path.join(_paths.REPO_SCRIPTS, "export-skills.py")
 
 
 class ExportSkillsTests(unittest.TestCase):

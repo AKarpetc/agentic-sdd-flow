@@ -8,10 +8,10 @@ import unittest
 
 import _paths
 
-RESOLVER = os.path.join(_paths.BIN, "roslyn-resolve.sh")
-BIND = os.path.join(_paths.BIN, "bind-roslyn.sh")
-NAVIGATOR = os.path.join(_paths.BIN, "roslyn-navigator.sh")
-QUERY = os.path.join(_paths.BIN, "roslyn-query.py")
+RESOLVER = os.path.join(_paths.DOTNET_BIN, "roslyn-resolve.sh")
+BIND = os.path.join(_paths.DOTNET_BIN, "bind-roslyn.sh")
+NAVIGATOR = os.path.join(_paths.DOTNET_BIN, "roslyn-navigator.sh")
+QUERY = os.path.join(_paths.DOTNET_BIN, "roslyn-query.py")
 
 
 class Fixture(unittest.TestCase):

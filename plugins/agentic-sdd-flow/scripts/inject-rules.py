@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Injects the core contract, the project's overlay contract and its routing policy.
+
+Modes:
+  session   SessionStart hook  — prints the block to stdout (added to the session context).
+  subagent  SubagentStart hook — emits JSON additionalContext for every dispatched agent.
+  prompt    UserPromptSubmit   — prints the block when the prompt starts a plan-driven flow.
+
+The language pack injects its own rules contract next to this block.
+"""
+
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import asf_config  # noqa: E402
+
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONTRACT = os.path.join(PLUGIN_ROOT, "rules", "CORE-CONTRACT.md")
+
+PLAN_FLOW = re.compile(
+    r"subagent-driven-development|executing-plans|writing-plans|test-driven-development"
+    r"|spec-coding|execute\s+(?:the\s+)?plan|выполн\w*\s+план"
+    r"|\bworkflow\b|ultracode|dotnet-sdd|architecture-design|dotnet-feature|agentic-sdd-flow:feature",
+    re.IGNORECASE,
+)
+
+SUBAGENT_HEADER = """\
+<core-contract enforcement="mandatory">
+agentic-sdd-flow plugin root: {plugin_root} — the core's agents/, skills/, rules/, workflows/ and bin/
+live under it; use these absolute paths, never search the filesystem for them. The language pack's
+<rules-contract> block names its own root.
+
+{contract}
+{overlay}
+</core-contract>"""
+
+PROMPT_HEADER = """\
+<core-contract enforcement="mandatory">
+This flow produces code that must follow the rules below and the language pack's <rules-contract>.
+They outrank the plan and any skill you load.
+
+You are the controller. Two obligations that only you can meet:
+1. Copy this contract and the pack's rules contract into the plan's **Global Constraints** section,
+   and into the `[GLOBAL_CONSTRAINTS]` block of every implementer and reviewer dispatch. A subagent
+   reviewing against a brief that omits these rules will approve violating code.
+2. Treat a violation found in review as an Important finding — it enters the fix loop.
+
+{contract}
+{overlay}{routing}
+</core-contract>"""
+
+SESSION_HEADER = """\
+<core-contract enforcement="mandatory">
+Injected by the agentic-sdd-flow core. Full text: {rules_dir}/CORE-CONTRACT.md.
+agentic-sdd-flow plugin root: {plugin_root} — the core's agents/, skills/, rules/, workflows/ and bin/
+live under it; use these absolute paths, never search the filesystem for them.
+Entry point for feature work: /agentic-sdd-flow:feature <TASK-KEY> <description> — it resolves the
+language pack and hands over to the pack's entry skill (/asf-dotnet:dotnet-feature for .NET).
+
+{contract}
+{overlay}{routing}
+</core-contract>"""
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+ROUTE_MEANING = {
+    "quick": "the superpowers flow in this session (brainstorming → test-driven-development), no plugin agent",
+    "mix": "superpowers writes it, then the pack's `sdd` workflow (`dotnet-sdd`) in `mode: 'review'` gates the branch",
+    "light": "a short plan, then the pack's `sdd` workflow in `mode: 'light'`",
+    "standard": "brainstorm → plan → one plan review → the pack's `sdd` workflow",
+    "deep": "`architecture-design` first, then `standard`",
+}
+
+
+def routing_block():
+    """The repository's routing preference, stated as policy the session has to follow.
+
+    A repository that has measured its own flows may not want the sizing gate free to pick the expensive
+    routes on its own; `routing` in .claude/agentic-sdd-flow.json is where it says so."""
+    policy = asf_config.routing_policy(asf_config.load_config(asf_config.find_project_root()))
+    if not policy:
+        return ""
+    lines = ["", "<routing-policy source=\".claude/agentic-sdd-flow.json\" enforcement=\"mandatory\">"]
+    default = policy.get("default")
+    ceiling = policy.get("maxAutoTier")
+    if default:
+        lines.append("Default route for feature work in this repository: **%s** — %s." % (default, ROUTE_MEANING.get(default, default)))
+    if ceiling:
+        lines.append("🔴 Never route above **%s** on your own judgement. A higher route needs the user's word "
+                     "(`--tier <name>`, or them asking for it in as many words); when you believe one is "
+                     "warranted, say so in one line with what it would buy and continue at the ceiling until "
+                     "they answer." % ceiling)
+    lines.append("**One specialist agent is not a route change.** The ceiling is about who runs the *whole "
+                 "ticket*, not about never dispatching an agent: when the work plainly needs one, or the user "
+                 "asks for it, hand that one job to the agent that owns it and keep the rest here — "
+                 "`asf-dotnet:tests-writer` for .NET tests, `asf-dotnet:code-reviewer` or "
+                 "`/asf-dotnet:dotnet-code-review` for a review, the `architecture-design` workflow or "
+                 "`asf-dotnet:dotnet-architect` for a design question, `agentic-sdd-flow:debugger` for a "
+                 "root cause, `agentic-sdd-flow:evidence-reconciler` for a contradiction. What the ceiling "
+                 "forbids is handing the ticket to a plan-driven workflow and buying its whole agent chain "
+                 "unasked.")
+    lines.append("This is a routing policy, not a rules exemption: the conventions above still hold, the "
+                 "Write/Edit gate still runs, and the mandatory routes still apply — .NET code review goes to "
+                 "`/asf-dotnet:dotnet-code-review`, .NET test authoring to `asf-dotnet:tests-writer`, "
+                 "and a brief that contradicts the repository to `agentic-sdd-flow:evidence-reconciler` — "
+                 "whatever the route.")
+    lines.append("The plugin's own evals ignore this block entirely (`ASF_ROUTING_POLICY=off`): they exist to "
+                 "measure the sizing gate, and a policy that decides for it would measure nothing.")
+    if policy.get("note"):
+        lines.append(policy["note"])
+    lines.append("</routing-policy>")
+    return "\n".join(lines)
+
+
+def overlay_block():
+    root = asf_config.find_project_root()
+    cfg = asf_config.load_config(root)
+    path = asf_config.overlay_contract_path(root, cfg)
+    if not path:
+        return ""
+    return "\n<overlay-contract source=\"%s\">\n%s\n</overlay-contract>" % (path, read(path))
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "subagent"
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
+        payload = {}
+    if not os.path.exists(CONTRACT):
+        return 0
+    rules_dir = os.path.join(PLUGIN_ROOT, "rules")
+    fields = {"rules_dir": rules_dir, "contract": read(CONTRACT), "overlay": overlay_block(),
+              "routing": routing_block(), "plugin_root": PLUGIN_ROOT}
+
+    if mode == "session":
+        sys.stdout.write(SESSION_HEADER.format(**fields))
+        return 0
+    if mode == "prompt":
+        if not PLAN_FLOW.search(payload.get("prompt", "")):
+            return 0
+        sys.stdout.write(PROMPT_HEADER.format(**fields))
+        return 0
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "SubagentStart",
+        "additionalContext": SUBAGENT_HEADER.format(**fields),
+    }}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

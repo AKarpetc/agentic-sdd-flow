@@ -8,7 +8,7 @@ import unittest
 
 import _paths
 
-SCRIPT = os.path.join(_paths.SCRIPTS, "check-private-terms.py")
+SCRIPT = os.path.join(_paths.REPO_SCRIPTS, "check-private-terms.py")
 
 
 class CheckPrivateTermsTests(unittest.TestCase):

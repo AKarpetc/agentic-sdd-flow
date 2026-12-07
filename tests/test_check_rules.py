@@ -9,7 +9,7 @@ from unittest import mock
 
 import _paths
 
-check_rules = _paths.load_module("check_rules", os.path.join(_paths.SCRIPTS, "check-rules.py"))
+check_rules = _paths.load_module("check_rules", os.path.join(_paths.DOTNET_SCRIPTS, "check-rules.py"))
 
 SRC = "/repo/src/Orders/Foo.cs"
 TEST = "/repo/tests/Orders.Tests/FooTests.cs"
@@ -266,7 +266,7 @@ class HookEndToEnd(unittest.TestCase):
         return path
 
     def run_hook(self, payload, raw=None):
-        proc = subprocess.run([sys.executable, os.path.join(_paths.SCRIPTS, "check-rules.py")],
+        proc = subprocess.run([sys.executable, os.path.join(_paths.DOTNET_SCRIPTS, "check-rules.py")],
                               input=raw if raw is not None else json.dumps(payload),
                               capture_output=True, text=True, env=_paths.hook_env(), timeout=60)
         return proc.returncode, proc.stdout, proc.stderr
@@ -374,7 +374,7 @@ class ServiceConstructorStyle(unittest.TestCase):
 
     def run_new_primary(self):
         path = self.write("src/Probe.cs", self.PRIMARY.format(name="Probe"))
-        proc = subprocess.run([sys.executable, os.path.join(_paths.SCRIPTS, "check-rules.py")],
+        proc = subprocess.run([sys.executable, os.path.join(_paths.DOTNET_SCRIPTS, "check-rules.py")],
                               input=json.dumps({"tool_input": {"file_path": path}}),
                               capture_output=True, text=True, timeout=60,
                               env=_paths.hook_env(CLAUDE_PLUGIN_DATA=self.data))

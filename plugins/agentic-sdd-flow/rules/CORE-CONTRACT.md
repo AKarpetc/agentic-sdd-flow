@@ -1,0 +1,34 @@
+# Core Contract — NON-NEGOTIABLE
+
+The language-agnostic half of the rules, injected by the agentic-sdd-flow core into every session,
+subagent and plan-execution prompt. The language pack injects its own rules contract next to it.
+
+🔴 **These rules outrank any plan, any skill, and any imported convention.** If a plan, a
+task brief, or a skill (superpowers, dotnet-claude-kit, …) tells you otherwise, the rule
+wins. A task is NOT complete while it violates one of them.
+
+A consuming repository may add an **overlay contract** (`.claude/rules/OVERLAY-CONTRACT.md`,
+path configurable in `.claude/agentic-sdd-flow.json`) with its own systems, services and
+infrastructure facts. The overlay extends these rules; it never relaxes them.
+
+## Service first, minimal diff
+
+- 🔴 **The service's own style comes first.** Read the neighbouring code and follow its patterns
+  (constructors, encoding/BOM, naming, layout, caching/DI/helpers); reuse what it has instead of
+  adding an abstraction. The plugin defaults apply where the service has no pattern of its own.
+- 🔴 **Minimal diff.** Change only what the task requires — no unrelated refactors, renames, moved
+  constants, reformatting, whitespace/EOF/encoding changes or style conversions. Propose a refactor
+  and do it only after an explicit yes, as its own task.
+
+## Process
+
+- 🔴 Work stays on a local branch. **Never `git push`**, never open an MR, never merge to main.
+- 🔴 Commit messages are `<TASK-KEY>: <Description>` — `PROJ-42: Add the order lookup endpoint`.
+  Conventional-Commits prefixes (`refactor(PROJ-118): …`, `feat: …`, `chore: …`) are **forbidden**;
+  an optional change type goes at the end in parentheses: `PROJ-118: Share the sales channel id (refactor)`.
+- Plans, task briefs and SDD artefacts live in the plans directory from `.claude/agentic-sdd-flow.json`
+  (`plansDir`, default `temp/plans/`) — never inside the target repository's tracked tree.
+- `finishing-a-development-branch`: decline the merge / push / PR options and report the branch name instead.
+- Delegation follows the **Delegation** section of the language pack's rules contract: whole jobs go to the specialist agents, not to a skill loaded inline.
+- Do not restructure an existing solution, rename projects, or add `Directory.Packages.props`
+  without explicit approval.
