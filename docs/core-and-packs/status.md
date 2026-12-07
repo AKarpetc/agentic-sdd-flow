@@ -1,6 +1,6 @@
 # Core and language packs — status
 
-**2026-12-07: phase 1 tasks 1–7 done; next is the physical split (task 8).** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
+**2026-12-07: phase 1 done in code (tasks 1–8): the repository is a marketplace of the core 0.3.0 and asf-dotnet 0.3.0; the benchmark gate is not run yet.** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
 
 ## Decided
 
@@ -41,11 +41,12 @@
   - a workflow of plugin A dispatches `B:<agent>` with a schema and gets its result;
   - a pack's SessionStart and SubagentStart hooks inject `<asf-pack … manifest="${CLAUDE_PLUGIN_ROOT}/pack.json"/>` with the path expanded; the main session, an `Agent` subagent and a workflow agent all see it;
   - `"dependencies": ["<core>"]` in the pack's `plugin.json`: installing the pack from a marketplace installs the core too.
+- Task 8, physical split: `plugins/agentic-sdd-flow` (core) and `plugins/asf-dotnet` (pack, `dependencies` on the core, `pack.json`); the 0.2.12 contract split into `CORE-CONTRACT.md` and the pack's `RULES-CONTRACT.md` with a test that keeps every line once; `sdd.js` takes `args.roles`, `asf-dotnet:dotnet-sdd` is generated from it by `scripts/sync-shared.py`; the core `feature` skill resolves the pack and hands over to `dotnet-feature`; Roslyn MCP in the pack, database MCP in the core.
+- LSP spike: `lspServers` in a plugin gives the model the `LSP` tool for TypeScript, Python and Swift. Cross-file references do not work out of the box (TypeScript does not find `tsserver`, pyright returns only the definition, sourcekit-lsp returns nothing); each pack has to configure its server.
 
 ## Next
 
-1. Physical split into `plugins/agentic-sdd-flow` (core) and `plugins/asf-dotnet` (pack), updating `marketplace.json`, rules, hooks, workflows, and tests.
-2. Phase 1 benchmark gate (runs only when the owner says go).
+1. Phase 1 benchmark gate T1, T5, T6 (runs only when the owner says go), then tags `agentic-sdd-flow--v0.3.0` and `asf-dotnet--v0.3.0` and the merge into main by the owner.
+2. A home for keyed hand-offs (`review-environment`, `alerts`, …): `extensions` has none, so `handoffs` is still read.
 3. Publish the first free portable skills on Agensi (phase 1b).
-4. Phase 2 (workflow improvements) and the TypeScript, Swift and Python packs.
-5. LSP spike for the TypeScript, Swift and Python packs: needs `typescript-language-server` and `pyright` on this machine; blocks phase 3 only.
+4. Phase 2 (workflow improvements: the workflows still carry .NET wording in their prompts), then the TypeScript, Swift and Python packs with per-language LSP setup.

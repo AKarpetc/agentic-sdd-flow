@@ -1,6 +1,6 @@
 # Ядро и языковые пакеты — статус
 
-**2026-12-07: задачи 1–7 фазы 1 сделаны; дальше физическое разделение (задача 8).** English: [status.md](status.md). Итоговая архитектура: [architecture.ru.md](architecture.ru.md).
+**2026-12-07: фаза 1 готова в коде (задачи 1–8): репозиторий — маркетплейс из ядра 0.3.0 и asf-dotnet 0.3.0; гейт бенчмарка ещё не прогнан.** English: [status.md](status.md). Итоговая архитектура: [architecture.ru.md](architecture.ru.md).
 
 ## Решено
 
@@ -41,11 +41,12 @@
   - workflow плагина A вызывает `B:<agent>` со схемой и получает результат;
   - хуки SessionStart и SubagentStart пакета внедряют `<asf-pack … manifest="${CLAUDE_PLUGIN_ROOT}/pack.json"/>` с подставленным путём; тег видят основная сессия, субагент `Agent` и агент workflow;
   - `"dependencies": ["<ядро>"]` в `plugin.json` пакета: установка пакета из маркетплейса ставит и ядро.
+- Задача 8, физическое разделение: `plugins/agentic-sdd-flow` (ядро) и `plugins/asf-dotnet` (пакет, `dependencies` на ядро, `pack.json`); контракт 0.2.12 разделён на `CORE-CONTRACT.md` и `RULES-CONTRACT.md` пакета, тест следит, что каждая строка осталась ровно один раз; `sdd.js` принимает `args.roles`, `asf-dotnet:dotnet-sdd` генерируется из него `scripts/sync-shared.py`; скил ядра `feature` определяет пакет и передаёт работу `dotnet-feature`; Roslyn MCP в пакете, MCP баз данных в ядре.
+- Спайк LSP: `lspServers` в плагине даёт модели тул `LSP` для TypeScript, Python и Swift. Ссылки между файлами из коробки не работают (TypeScript не находит `tsserver`, pyright возвращает только определение, sourcekit-lsp — ничего); сервер настраивает каждый пакет.
 
 ## Дальше
 
-1. Физическое разделение на `plugins/agentic-sdd-flow` (ядро) и `plugins/asf-dotnet` (пакет): `marketplace.json`, правила, хуки, workflow, тесты.
-2. Бенчмарк фазы 1 (запускается только по слову владельца).
+1. Гейт бенчмарка фазы 1 T1, T5, T6 (только по слову владельца), затем теги `agentic-sdd-flow--v0.3.0` и `asf-dotnet--v0.3.0` и мерж в main владельцем.
+2. Место для ключевых hand-off (`review-environment`, `alerts`, …): в `extensions` его нет, поэтому `handoffs` всё ещё читается.
 3. Публикация первых бесплатных skills на Agensi (фаза 1b).
-4. Фаза 2 (улучшения workflow) и пакеты TypeScript, Swift и Python.
-5. Спайк LSP для пакетов TypeScript, Swift и Python: нужны `typescript-language-server` и `pyright` на этой машине; блокирует только фазу 3.
+4. Фаза 2 (улучшения workflow: в промптах workflow ещё .NET-формулировки), затем пакеты TypeScript, Swift и Python с настройкой LSP под язык.
