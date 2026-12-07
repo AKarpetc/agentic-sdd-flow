@@ -31,8 +31,10 @@ picked in one line before you start work.
 ## 2. Size the change, then **propose the route** — do not just pick one
 
 Answer the five questions in [references/sizing.md](references/sizing.md) from the brief plus a **budgeted**
-look at the repository (at most: one `roslyn-query.py <project> get_endpoint_map` or one Grep for the symbol
-the brief names). Do not explore further to decide — the gate must be cheaper than the work.
+look at the repository: 🔴 **at most two tool calls, then the sizing block** (for example one
+`roslyn-query.py <project> get_endpoint_map` and one Grep for the symbol the brief names). A brief that names
+a migration, an external contract or several services answers those questions by itself; reading the
+services is the work of the route you pick, not of the gate — the gate must be cheaper than the work.
 
 Then **present three routes with what each costs, recommend one, and say why** — in this shape, at most
 ten lines, before any work starts:

@@ -30,5 +30,14 @@ infrastructure facts. The overlay extends these rules; it never relaxes them.
   (`plansDir`, default `temp/plans/`) — never inside the target repository's tracked tree.
 - `finishing-a-development-branch`: decline the merge / push / PR options and report the branch name instead.
 - Delegation follows the **Delegation** section of the language pack's rules contract: whole jobs go to the specialist agents, not to a skill loaded inline.
+- 🔴 **Route on the request, then read.** Pick the agent, skill or workflow from the words of the request
+  before you open the code — the target does the reading. A premise you doubt (the build is green, there
+  is no N+1, the code looks right) is for the specialist to check and report, not for the top-level
+  session to investigate first. Read only what you need to choose between two targets.
+- 🔴 **A ticket to implement goes to the entry skill first** — the language pack's own, named in its rules
+  contract (`/agentic-sdd-flow:feature` picks one when several packs are enabled) — before
+  `superpowers:brainstorming` and before reading the code. It runs the design gate and sizes the route itself.
+- A workflow starts through its skill (`architecture-design`, the pack's entry skill), which gives its arguments —
+  never by reading the workflow's source.
 - Do not restructure an existing solution, rename projects, or add `Directory.Packages.props`
   without explicit approval.
