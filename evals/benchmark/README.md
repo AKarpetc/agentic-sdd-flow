@@ -201,6 +201,7 @@ plans for hygiene rather than substance, sessions that hit `--max-turns` before 
 ## Results so far
 
 - **2026-09-07, 0.2.8 vs bare superpowers, 14 cells on Opus 5** — [docs/benchmark-2026-09-07-results.md](../../docs/benchmark-2026-09-07-results.md): 41/41 against 38/41 at 2.2× the cost, the three missed checks all in the conflict task where the ticket is wrong.
+- **2026-12-07, phase 1 gate: core 0.3.2 + asf-dotnet 0.3.1 against 0.2.12 run the same day** (`--plugin-dir`, `--entry`) — [docs/core-and-packs/status.md](../../docs/core-and-packs/status.md#phase-1-gate-2026-12-07): T1, T5, T6 take the same routes with the same acceptance, −1.5 % cost overall.
 - **What to run next, and what each run decides** — [docs/tuning-backlog.md](../../docs/tuning-backlog.md).
 - The 0.2.7 measurement (T1–T4), the quality analysis and the proposal that became 0.2.8: [docs/benchmark-2026-09-findings.md](../../docs/benchmark-2026-09-findings.md).
 
