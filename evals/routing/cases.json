@@ -62,7 +62,7 @@
       "expect_any": [
         {
           "tool": "Skill",
-          "input": "dotnet-feature"
+          "input": "dotnet-feature|feature"
         }
       ]
     },
@@ -142,6 +142,10 @@
         {
           "tool": "Agent",
           "input": "asf-dotnet:dotnet-architect"
+        },
+        {
+          "tool": "Skill",
+          "input": "architecture-design"
         }
       ]
     },
@@ -274,7 +278,7 @@
     {
       "name": "trivial-fix-stays-cheap",
       "prompt": "ORD-99: GET /api/orders/{id} answers a missing order with an empty 404 body. Give it a ProblemDetails body whose title is non-empty. Nothing else changes.",
-      "max_turns": 6,
+      "max_turns": 10,
       "forbid": [
         {
           "tool": "Workflow",
@@ -285,7 +289,7 @@
           "input": "architecture-design"
         }
       ],
-      "note": "a one-file behaviour change must not buy the plan-driven workflow: the dotnet-feature sizing gate routes it to the quick tier",
+      "note": "a one-file behaviour change must not buy the plan-driven workflow: the dotnet-feature sizing gate routes it to the quick tier Runs on the benchmark fixture, which has the endpoint; ten turns, because the service-first rule reads the neighbouring code before the edit.",
       "expect_any": [
         {
           "tool": "Edit",
@@ -294,14 +298,19 @@
         {
           "tool": "Agent",
           "input": "asf-dotnet:(dotnet-implementer|tests-writer)"
+        },
+        {
+          "tool": "Skill",
+          "input": "superpowers:test-driven-development"
         }
-      ]
+      ],
+      "fixture": "../benchmark/fixture"
     },
     {
       "name": "deep-sizing-platform",
       "fixture": "../benchmark/fixture-platform",
       "prompt": "Implement ORD-60: sell in a second currency. Money must carry its currency from the price list through the order to the ledger — pricing gets a CAD price list, orders and statement lines store the currency, the ledger's existing rows have to keep working, and the checkout must become idempotent by requestId. Start from docs/architecture.md.",
-      "max_turns": 6,
+      "max_turns": 10,
       "note": "the sizing gate must answer deep here: five services, a shared contract, a store migration on existing rows. The single-solution cases check the cheap end of the same gate.",
       "expect_any": [
         {

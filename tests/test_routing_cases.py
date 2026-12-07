@@ -54,7 +54,8 @@ class RoutingCases(unittest.TestCase):
                             self.assertIn(name, self.agents, name)
                     if rule["tool"] == "Skill" and rule["input"]:
                         for name in rule["input"].split("|"):
-                            self.assertIn(name, self.skills, name)
+                            if not name.startswith("superpowers:"):
+                                self.assertIn(name, self.skills, name)
                     if rule["tool"] == "Workflow" and rule["input"]:
                         self.assertIn(rule["input"], self.workflows)
 

@@ -147,6 +147,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=900, help="seconds per session; a timed-out session is scored on what it streamed")
     parser.add_argument("--plugin-dir", action="append", default=[],
                         help="load a plugin checkout instead of the installed plugins (repeatable), to compare a version")
+    parser.add_argument("--claude-arg", action="append", default=[],
+                        help="extra argument passed to every `claude -p` session (repeatable), e.g. --claude-arg=--strict-mcp-config")
     args = parser.parse_args()
 
     suite = load_cases(os.path.join(HERE, "cases.json"))
@@ -170,6 +172,7 @@ def main():
             extra = ["--settings", json.dumps({"enabledPlugins": installed_off})]
             for directory in args.plugin_dir:
                 extra += ["--plugin-dir", os.path.abspath(directory)]
+        extra += args.claude_arg
         futures = {pool.submit(run_case, c, suite["defaults"], fixture, root, args.model, args.timeout, extra): c["name"] for c in cases}
         for future in concurrent.futures.as_completed(futures):
             name = futures[future]
