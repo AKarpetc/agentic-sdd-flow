@@ -230,7 +230,10 @@ def check_extensions(project_dir, raw_extensions, plugin_dirs):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Resolve pack, roles, commands, and extensions.")
-    parser.add_argument("--project-dir", default=None, help="Target project directory")
+    parser.add_argument("--project-dir", default=None, help="Target project directory (pack detection)")
+    parser.add_argument("--config-dir", default=None,
+                        help="Directory holding .claude/agentic-sdd-flow.json and the extensions "
+                             "(default: the session's project root, found upward from --project-dir)")
     parser.add_argument("--pack", default=None, help="Force a specific pack name (e.g. dotnet or asf-dotnet)")
     parser.add_argument("--packs-dir", default=None, help="Directory containing pack subdirectories with pack.json")
     parser.add_argument("--pack-tag", action="append", default=[], help="Raw <asf-pack .../> tag string")
@@ -239,7 +242,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     project_dir = os.path.abspath(args.project_dir or asf_config.find_project_root())
-    cfg = asf_config.load_config(project_dir)
+    config_dir = os.path.abspath(args.config_dir or asf_config.find_project_root(project_dir))
+    cfg = asf_config.load_config(config_dir)
     extensions, warnings = asf_config.extensions_config(cfg)
 
     tag_text = "\n".join(args.pack_tag)
@@ -255,7 +259,7 @@ def main(argv=None):
 
     if args.check:
         raw_ext = cfg.get("extensions", {})
-        errors = check_extensions(project_dir, raw_ext, plugin_dirs)
+        errors = check_extensions(config_dir, raw_ext, plugin_dirs)
         for warning in warnings:
             print(f"WARNING: {warning}", file=sys.stderr)
         if errors:

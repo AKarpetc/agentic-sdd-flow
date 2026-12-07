@@ -142,6 +142,31 @@ class ResolveTests(unittest.TestCase):
         self.assertIn("onDone", bad.stderr)
         self.assertIn("deploy-preview", bad.stderr)
 
+    def test_config_comes_from_the_config_dir_while_the_pack_is_detected_in_a_nested_project(self):
+        self._make_pack("asf-dotnet", ["*.sln"])
+        self._write("ws/Projects/Svc/Svc.sln", "")
+        self._write("ws/.claude/skills/env-testing/SKILL.md", "---\nname: env-testing\n---\n")
+        self._write("ws/.claude/agentic-sdd-flow.json", json.dumps({"extensions": {"testing": "env-testing"}}))
+        workspace = os.path.join(self.tmp, "ws")
+
+        res = self._run(["--project-dir", os.path.join(workspace, "Projects", "Svc"), "--config-dir", workspace,
+                         "--packs-dir", os.path.join(self.tmp, "packs"), "--check"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["pack"]["name"], "asf-dotnet")
+        self.assertEqual(data["extensions"]["testing"], "env-testing")
+
+    def test_config_dir_defaults_to_the_session_project_root(self):
+        self._make_pack("asf-dotnet", ["*.sln"])
+        self._write("ws2/Projects/Svc/Svc.sln", "")
+        self._write("ws2/.claude/agentic-sdd-flow.json", json.dumps({"extensions": {"texts": "my-voice"}}))
+        workspace = os.path.join(self.tmp, "ws2")
+        res = subprocess.run([sys.executable, SCRIPT, "--project-dir", os.path.join(workspace, "Projects", "Svc"),
+                              "--packs-dir", os.path.join(self.tmp, "packs")],
+                             env=_paths.hook_env(CLAUDE_PROJECT_DIR=workspace), capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["extensions"]["texts"], "my-voice")
+
 
 if __name__ == "__main__":
     unittest.main()
