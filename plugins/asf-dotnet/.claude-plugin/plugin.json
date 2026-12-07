@@ -1,6 +1,6 @@
 {
   "name": "asf-dotnet",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": ".NET language pack for agentic-sdd-flow: opinionated C# conventions with a write gate, Roslyn-first specialist agents, .NET skills and the dotnet-feature entry point.",
   "author": { "name": "Artyom Karpets" },
   "homepage": "https://github.com/AKarpetc/agentic-sdd-flow",

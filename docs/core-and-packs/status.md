@@ -60,8 +60,15 @@ Routing eval: 9/15 on 0.3.1, and 0.2.12 failed the same six cases on the same da
 
 Also in 0.3.2: hand-off keys live in `extensions.handoffs` (a top-level `handoffs` is moved there with a warning); the core workflows carry no language wording — the pack's `workflowText` supplies it, and the .NET alias prompts stay unchanged.
 
+## Done (2026-12-07, after the gate) — core 0.3.3, asf-dotnet 0.3.2
+
+- Extension points are called: `extraReviewers` review next to the pack reviewer in every review phase, with `X<n>-` ids, merged duplicates and the same verifier; `contracts` files ride along with the overlay; the core lists the configured points in a `<project-extensions>` block, and the entry skill passes `extraReviewers` to the workflow, writes text for people through `texts` and offers `testing`, `finalReview` and `onDone` in its report. A Node harness runs the workflows under a stubbed runtime in the unit tests.
+- [docs/extensions.md](../extensions.md) and [extensions.ru.md](../extensions.ru.md). Asked to connect a skill to testing, the agent picks `testing` through `connect-extension` and writes a config that passes `resolve.py --check`.
+- `html-docs`: the page language comes from the `.en.md` / `.ru.md` suffix or `docsLang` (default `ru`), and a language pair links both ways.
+- The pre-push check scans the added lines, messages and authors of the commits being pushed.
+
 ## Next
 
-1. The owner merges `feat/core-and-packs` into main and tags `agentic-sdd-flow--v0.3.2` and `asf-dotnet--v0.3.1`.
+1. The owner merges `feat/core-and-packs` into main and tags `agentic-sdd-flow--v0.3.3` and `asf-dotnet--v0.3.2`.
 2. Publish the first free portable skills on Agensi (phase 1b).
 3. Phase 2 (workflow improvements), then the TypeScript, Swift and Python packs with per-language LSP setup.
