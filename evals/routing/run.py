@@ -37,7 +37,7 @@ def prepare_workspace(fixture, root, name):
     return workspace
 
 
-def run_case(case, defaults, fixture, root, model, timeout):
+def run_case(case, defaults, fixture, root, model, timeout, extra_args=()):
     """`fixture` is the suite default; a case may point at another repository (a multi-service one, say)
     with its own `fixture` key, relative to this directory."""
     if case.get("fixture"):
@@ -50,6 +50,7 @@ def run_case(case, defaults, fixture, root, model, timeout):
                "--allowedTools", *allowed]
     if model:
         command += ["--model", model]
+    command += list(extra_args)
     # Same isolation as the benchmark: these cases exist to watch the sizing gate decide, so the host
     # repository's config — its overlay and above all its routing policy — must not reach the session.
     env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
@@ -144,6 +145,8 @@ def main():
     parser.add_argument("--out", help="results directory (default: a temp directory)")
     parser.add_argument("--rescore", metavar="DIR", help="re-score the <case>.stream.jsonl files in DIR instead of running")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per session; a timed-out session is scored on what it streamed")
+    parser.add_argument("--plugin-dir", action="append", default=[],
+                        help="load a plugin checkout instead of the installed plugins (repeatable), to compare a version")
     args = parser.parse_args()
 
     suite = load_cases(os.path.join(HERE, "cases.json"))
@@ -161,7 +164,13 @@ def main():
             results.append(score(case, open(stream, encoding="utf-8").read(), os.path.join(root, case["name"])))
         return report(results, root)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = {pool.submit(run_case, c, suite["defaults"], fixture, root, args.model, args.timeout): c["name"] for c in cases}
+        extra = []
+        if args.plugin_dir:
+            installed_off = {"agentic-sdd-flow@agentic-sdd-flow": False, "asf-dotnet@agentic-sdd-flow": False}
+            extra = ["--settings", json.dumps({"enabledPlugins": installed_off})]
+            for directory in args.plugin_dir:
+                extra += ["--plugin-dir", os.path.abspath(directory)]
+        futures = {pool.submit(run_case, c, suite["defaults"], fixture, root, args.model, args.timeout, extra): c["name"] for c in cases}
         for future in concurrent.futures.as_completed(futures):
             name = futures[future]
             try:
