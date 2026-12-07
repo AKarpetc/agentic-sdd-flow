@@ -49,7 +49,7 @@ You are the controller. Two obligations that only you can meet:
 2. Treat a violation found in review as an Important finding — it enters the fix loop.
 
 {contract}
-{overlay}{routing}
+{overlay}{routing}{extensions}
 </core-contract>"""
 
 SESSION_HEADER = """\
@@ -61,7 +61,7 @@ Entry point for feature work: /agentic-sdd-flow:feature <TASK-KEY> <description>
 language pack and hands over to the pack's entry skill (/asf-dotnet:dotnet-feature for .NET).
 
 {contract}
-{overlay}{routing}
+{overlay}{routing}{extensions}
 </core-contract>"""
 
 
@@ -119,17 +119,45 @@ def routing_block():
     return "\n".join(lines)
 
 
+def contract_paths(root, cfg):
+    """The overlay contract, then every `extensions.contracts` file, each once."""
+    paths = []
+    overlay = asf_config.overlay_contract_path(root, cfg)
+    if overlay:
+        paths.append(os.path.abspath(overlay))
+    extensions, _ = asf_config.extensions_config(cfg)
+    for rel in extensions["contracts"]:
+        path = os.path.abspath(rel if os.path.isabs(rel) else os.path.join(root, rel))
+        if os.path.isfile(path) and path not in paths:
+            paths.append(path)
+    return paths
+
+
 def overlay_block(mode="subagent"):
     root = asf_config.find_project_root()
     cfg = asf_config.load_config(root)
-    path = asf_config.overlay_contract_path(root, cfg)
-    if not path:
+    rules_dir = os.path.join(os.path.abspath(root), ".claude", "rules") + os.sep
+    blocks = []
+    for path in contract_paths(root, cfg):
+        if mode == "session" and path.startswith(rules_dir):
+            # Claude Code loads .claude/rules/ into the session itself; a second copy only pushes the hook past its output limit.
+            blocks.append("\n<overlay-contract source=\"%s\" loaded-by=\"claude-code\"/>" % path)
+        else:
+            blocks.append("\n<overlay-contract source=\"%s\">\n%s\n</overlay-contract>" % (path, read(path)))
+    return "".join(blocks)
+
+
+def extensions_block():
+    """The repository's extension points, for the entry skill and its stop report."""
+    extensions, _ = asf_config.extensions_config(asf_config.load_config(asf_config.find_project_root()))
+    shown = {key: value for key, value in extensions.items() if value and key != "contracts"}
+    if not shown:
         return ""
-    rules_dir = os.path.join(root, ".claude", "rules") + os.sep
-    if mode == "session" and os.path.abspath(path).startswith(rules_dir):
-        # Claude Code loads .claude/rules/ into the session itself; a second copy only pushes the hook past its output limit.
-        return "\n<overlay-contract source=\"%s\" loaded-by=\"claude-code\"/>" % path
-    return "\n<overlay-contract source=\"%s\">\n%s\n</overlay-contract>" % (path, read(path))
+    return ("\n<project-extensions source=\".claude/agentic-sdd-flow.json\">\n%s\n"
+            "The entry skill passes `extraReviewers` to the workflow, uses `texts` for any text people will read, "
+            "and offers `testing`, `finalReview` and `onDone` in its stop report. Unprefixed names live in the "
+            "repository's .claude/, `<plugin>:<name>` in an enabled plugin.\n</project-extensions>"
+            % json.dumps(shown, indent=2, ensure_ascii=False))
 
 
 def main():
@@ -142,7 +170,8 @@ def main():
         return 0
     rules_dir = os.path.join(PLUGIN_ROOT, "rules")
     fields = {"rules_dir": rules_dir, "contract": read(CONTRACT), "overlay": overlay_block(mode),
-              "routing": routing_block(), "plugin_root": PLUGIN_ROOT}
+              "routing": routing_block(), "plugin_root": PLUGIN_ROOT,
+              "extensions": extensions_block() if mode in ("session", "prompt") else ""}
 
     if mode == "session":
         sys.stdout.write(SESSION_HEADER.format(**fields))

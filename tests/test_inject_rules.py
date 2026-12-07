@@ -98,6 +98,36 @@ class SessionMode(InjectorCase):
         self.assertIn("<overlay-contract source=\"%s\">" % overlay, out)
         self.assertIn("custom overlay body", out)
 
+    def test_project_extensions_are_listed_for_the_session_and_plan_prompts(self):
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({"extensions": {
+            "texts": "team-voice", "onDone": ["open-mr"], "extraReviewers": [], "testing": "env-testing"}}))
+        _, session = self.run_mode("session")
+        self.assertIn('<project-extensions source=', session)
+        self.assertIn('"texts": "team-voice"', session)
+        self.assertIn('"onDone": [\n    "open-mr"\n  ]', session)
+        self.assertNotIn('"extraReviewers"', session)
+        _, prompt = self.run_mode("prompt", {"prompt": "execute the plan"})
+        self.assertIn('"testing": "env-testing"', prompt)
+        _, sub = self.run_mode("subagent")
+        self.assertNotIn("<project-extensions", json.loads(sub)["hookSpecificOutput"]["additionalContext"])
+
+    def test_no_extensions_block_without_extensions(self):
+        _, out = self.run_mode("session")
+        self.assertNotIn("<project-extensions", out)
+
+    def test_extension_contracts_ride_along_with_the_overlay_once(self):
+        overlay = self.write(".claude/rules/OVERLAY-CONTRACT.md", "overlay fact")
+        team = self.write("docs/TEAM-RULES.md", "team fact")
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({"extensions": {
+            "contracts": [".claude/rules/OVERLAY-CONTRACT.md", "docs/TEAM-RULES.md"]}}))
+        _, sub = self.run_mode("subagent")
+        context = json.loads(sub)["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(context.count("overlay fact"), 1)
+        self.assertIn('<overlay-contract source="%s">\nteam fact' % team, context)
+        _, session = self.run_mode("session")
+        self.assertIn('<overlay-contract source="%s" loaded-by="claude-code"/>' % overlay, session)
+        self.assertIn("team fact", session)
+
     def test_navigator_warning_is_surfaced(self):
         with mock.patch.object(inject_pack, "navigator_note", return_value="Roslyn navigator: WARN"):
             _, out = self.run_pack("session")

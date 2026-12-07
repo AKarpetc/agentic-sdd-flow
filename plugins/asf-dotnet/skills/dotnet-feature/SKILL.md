@@ -128,7 +128,7 @@ The fastest writer and the gate the writer does not have. Nothing else.
 2. Do the work exactly as in **3q** (brainstorming → `superpowers:test-driven-development`), committing as
    you go. No implementer, no `tests-writer`, no plan.
 3. Gate it:
-   `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, taskKey, mode: 'review', base } })`.
+   `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, taskKey, mode: 'review', base, extensions } })`.
    Review mode has no plan and no tasks: it reviews the whole branch once at full effort, sends every
    critical/important finding and every `defect` through `findings-verifier`, runs one fix wave and a
    scoped re-review, and returns the same result shape as any other run.
@@ -143,7 +143,7 @@ a finished branch instead of three per plan task.
 1. Skip `superpowers:brainstorming`. Write the plan yourself as `<plansDir>/<YYYY-MM-DD>-<TASK-KEY>.md`
    with `### Task N` headings, a Files block and a test line per task — the same shape `writing-plans`
    produces, only shorter (usually two or three tasks). Do **not** dispatch `plan-reviewer`.
-2. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, plan, taskKey, mode: 'light' } })`.
+2. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, plan, taskKey, mode: 'light', extensions } })`.
    Light mode implements and tests each task, then reviews the **whole branch once** at the end with one
    fix wave — there is no per-task review loop and no plan review.
 3. Continue at step 5.
@@ -165,7 +165,7 @@ a finished branch instead of three per plan task.
    on the 2026-09-08 deep run, on a plan whose implementation was then cut short by the budget.
    When it approves, pass `skipPlanReview: true` to the workflow — the workflow's own Plan review phase
    would otherwise review the same plan a second time.
-4. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, plan, taskKey, spec, skipPlanReview: true } })`.
+4. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, plan, taskKey, spec, skipPlanReview: true, extensions } })`.
    (This skill's instructions are the user's opt-in for the Workflow tool.) If the runtime reports the name
    as unknown, the plugin was installed during this session — ask the user to restart Claude Code, then retry.
    If it returns `status: plan_rejected`, its `openQuestions` are the findings — fix the plan and rerun.
@@ -202,6 +202,10 @@ a finished branch instead of three per plan task.
    write ADRs from a different decision table.
 7. Continue at step 3s with that spec (plan → one plan review → the workflow).
 
+`extensions` is `{ extraReviewers }` from the `<project-extensions>` block in your context (leave it out when
+the block has none): the repository's own reviewers then review next to the pack reviewer, and their
+findings go through the same verifier.
+
 ## 4. Resuming a workflow
 
 `resumeFromRunId` replays cached agent results for unchanged prompts. After **editing the plan**, do not
@@ -223,3 +227,11 @@ resume: the cached rejection would be replayed. Start a fresh run instead.
   final report, and the ticket's author corrects it — the repository's records stay as they are.
 
 Always finish with the tier you ran, the branch name and "not pushed".
+
+**Project extensions** — the `<project-extensions>` block in your context, when there is one:
+- `texts`: write every text people will read (an MR or ticket description, a comment, a message) through
+  that skill.
+- After `done`, offer in the report, one line each, and run only what the user picks: `testing` (check
+  the change on a test environment or a device), `finalReview` (instead of the pack's final review, when
+  the user asks for a final review) and each `onDone` entry.
+- `handoffs`: a specialist's **Hand-offs** line naming a key goes to the skill or agent mapped to it.

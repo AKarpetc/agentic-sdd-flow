@@ -219,6 +219,33 @@ const JOURNAL = `${projectDir}/.superpowers/sdd/journal.md`
 // is the only channel through which a fresh agent can be pointed at them.
 const PACK = () => (contextPack ? `Context pack (produced this run; authoritative for the solution layout, packages, endpoints, DI, the test project and the build/test commands): ${contextPack}. Read it before you touch the repository and do not re-derive what it states — a hook refuses those calls anyway. Report any line of it you find to be wrong.\n` : '')
   + `Run journal: ${JOURNAL} — read it (it is short) before your first tool call; it is what the agents before you learned the hard way. When you finish, append exactly one line to it with Bash:\n  printf '%s\\n' "<agent> · <task or scope> · <what you changed or decided> · <what surprised you, or none>" >> ${JOURNAL}\nOne line, no re-writing of other lines, and only something the next agent would otherwise rediscover.\n`
+// Extra reviewers from the repository's extensions review next to the pack reviewer; their findings carry an
+// `X<n>-` prefix, duplicates (same file, line and issue) are merged, and everything goes through the same verifier.
+const extensionArgs = workflowArgs.extensions && typeof workflowArgs.extensions === 'object' ? workflowArgs.extensions : {}
+const EXTRA_REVIEWERS = (Array.isArray(extensionArgs.extraReviewers) ? extensionArgs.extraReviewers : [])
+  .filter(name => typeof name === 'string' && name)
+const sameFinding = (a, b) => a.file === b.file && (a.line || 0) === (b.line || 0)
+  && String(a.issue).trim().toLowerCase() === String(b.issue).trim().toLowerCase()
+const mergeVerdicts = (verdicts) => {
+  if (!verdicts[0]) return null
+  const findings = [], addressed = new Map()
+  verdicts.forEach((v, i) => {
+    if (!v) return
+    for (const f of v.findings || []) {
+      const id = i && !String(f.id).startsWith('X') ? `X${i}-${f.id}` : f.id
+      if (!findings.some(g => sameFinding(g, f))) findings.push({ ...f, id })
+    }
+    for (const a of v.addressed || []) addressed.set(a.id, Boolean(addressed.get(a.id)) || a.addressed)
+  })
+  return { approved: verdicts.every(v => !v || v.approved), findings,
+           addressed: [...addressed].map(([id, ok]) => ({ id, addressed: ok })) }
+}
+const review = async (prompt, opts) => {
+  if (!EXTRA_REVIEWERS.length) return agent(prompt, { ...opts, agentType: AGENT.reviewer })
+  const verdicts = await parallel([AGENT.reviewer, ...EXTRA_REVIEWERS].map((type, i) => () =>
+    agent(prompt, { ...opts, agentType: type, label: i ? `${opts.label}+x${i}` : opts.label })))
+  return mergeVerdicts(verdicts)
+}
 const describe = (f) => `- [${f.id}] ${f.file}${f.line ? ':' + f.line : ''} — (${f.kind || 'defect'}/${f.severity}) ${f.issue}`
 // A scoped re-review re-reads nothing: the rules digest is already injected into its context, and a fix diff
 // of a dozen lines does not need the 326-line review skill plus the 225-line checklist read again.
@@ -416,11 +443,11 @@ for (const t of tasks) {
     phase('Review')
     // Round 0 on a small, green task is a cheap pass: the whole-branch final review still runs at full effort.
     const cheapRound0 = testsGreen && (t.files || []).length <= 5
-    const verdict = await agent(
+    const verdict = await review(
       reviewPrompt(taskBase, head, round
         ? `This is a scoped re-review of a fix round. Prior findings:\n${feedback.map(describe).join('\n')}\nFirst verdict each prior finding as addressed true/false, then review only the fix diff.`
         : `Review against the brief ${t.briefPath}.`, Boolean(round)),
-      { agentType: AGENT.reviewer, schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined })
+      { schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined })
     if (!verdict) {
       rulings.push({ task: t.id, stage: 'review', status: 'no_verdict', round })
       log(`task ${t.id}: reviewer returned nothing, treating as unstable`)
@@ -515,9 +542,9 @@ let finalVerdict = null
 let finalHead = head
 if (!aborted) {
   phase('Final review')
-  finalVerdict = await agent(
+  finalVerdict = await review(
     reviewPrompt(baseSha, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.`),
-    { agentType: AGENT.reviewer, schema: VERDICT, label: 'final-review' })
+    { schema: VERDICT, label: 'final-review' })
   if (finalVerdict && reviewOnly) {
     // In review mode this is the only review there is, so its findings go through the verifier before the fix wave.
     phase('Verify')
@@ -555,11 +582,11 @@ if (!aborted) {
       finalHead = (fix && fix.headSha) || await sha('final-head-after-fix')
       phase('Final review')
       // Nothing serious was open: the wave only carried minor defects, so one scoped "addressed?" check closes the branch.
-      const recheck = await agent(
+      const recheck = await review(
         reviewPrompt(baseSha, finalHead, blocking.length
           ? `Scoped re-review: verdict each of these as addressed true/false, then review the fix diff only:\n${wave.map(describe).join('\n')}`
           : `Scoped check only — no new review. Verdict each of these minor defects as addressed true/false against the fix diff and return no new findings unless the fix broke something:\n${wave.map(describe).join('\n')}`, true),
-        { agentType: AGENT.reviewer, schema: VERDICT, label: 'final-rereview', effort: 'low' })
+        { schema: VERDICT, label: 'final-rereview', effort: 'low' })
       if (!recheck) {
         rulings.push({ stage: 'final', status: 'no_verdict' })
       } else {

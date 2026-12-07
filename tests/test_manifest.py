@@ -270,6 +270,14 @@ class Skills(unittest.TestCase):
                              (CORE, "architecture-design"), (CORE, "spec-coding"), (CORE, "feature"), (CORE, "html-docs")):
             self.assertTrue(os.path.isfile(os.path.join(plugin, "skills", name, "SKILL.md")), name)
 
+    def test_entry_skill_passes_extensions_and_offers_them(self):
+        text = read(os.path.join(DOTNET, "skills", "dotnet-feature", "SKILL.md"))
+        calls = re.findall(r"Workflow\(\{ name: 'asf-dotnet:dotnet-sdd', args: \{[^}]*\} \}\)", text)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all("extensions" in call for call in calls), calls)
+        for point in ("`texts`", "`testing`", "`finalReview`", "`onDone`", "`handoffs`"):
+            self.assertIn(point, text)
+
     def test_core_entry_skill_hands_over_to_the_pack(self):
         text = read(os.path.join(CORE, "skills", "feature", "SKILL.md"))
         self.assertIn("bin/resolve.py", text)
@@ -399,6 +407,8 @@ class WorkDistribution(unittest.TestCase):
         for label, body in zip(parts[1::2], parts[2::2]):
             found.setdefault(label, {"agents": set(), "parallel": False})
             found[label]["agents"] |= set(re.findall(r"agentType: AGENT\.(\w+)", body))
+            if re.search(r"\breview\(", body):
+                found[label]["agents"].add("reviewer")
             found[label]["parallel"] |= "parallel(" in body
         return found
 

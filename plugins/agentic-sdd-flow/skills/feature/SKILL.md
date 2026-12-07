@@ -22,7 +22,9 @@ description: >
    with `--pack`. No `<asf-pack>` tag in context means no language pack is enabled: name the packs
    (`asf-dotnet`) and stop.
 2. Read `pack.root`/`pack.json`: `entrySkill` is the pack's entry skill, `roles` its agents.
-3. Load the entry skill and follow it with the same arguments, passing on `roles` and `workflowText`
-   from the resolve output wherever the skill calls a workflow (`args.roles`, `args.text`). The entry skill owns sizing, the route
+3. Load the entry skill and follow it with the same arguments, passing on `roles`, `workflowText` and
+   `extensions.extraReviewers` from the resolve output wherever the skill calls a workflow (`args.roles`,
+   `args.text`, `args.extensions`). The entry skill's report offers `testing`, `finalReview` and `onDone`,
+   and writes text for people through `texts`. The entry skill owns sizing, the route
    and the stop report.
 4. Print the resolve `warnings` (for example a top-level `handoffs` map that belongs under `extensions`) once, at the start.
