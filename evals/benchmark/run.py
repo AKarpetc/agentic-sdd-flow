@@ -4,7 +4,7 @@
   python3 evals/benchmark/run.py --task T1 [--task T2 ...] [--arm baseline --arm plugin] --out DIR [--timeout 5400]
 
 Every (task, arm) runs a headless `claude -p` session in a fresh copy of the task's fixture (fixtures.json:
-one solution for T1-T10, the five-service platform for T11), streams the
+one solution for T1-T10, the five-service platform for T11, a Node project for T12-T13), streams the
 session to <out>/<task>-<arm>.stream.jsonl with an arrival timestamp per event, then runs acceptance.py on
 the workspace and writes <out>/<task>-<arm>.json with session metrics, a per-agent timeline and the checks.
 """
@@ -21,6 +21,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
 TASKS = os.path.join(HERE, "tasks")
 ACCEPTANCE = os.path.join(HERE, "acceptance.py")
 MANIFEST = json.load(open(os.path.join(TASKS, "tasks.json"), encoding="utf-8"))
@@ -63,12 +64,26 @@ def read(path):
         return handle.read()
 
 
+def brief_path(task):
+    """tasks/<task>.md, or the brief that ships next to the task's fixture (`brief` in tasks.json)."""
+    brief = MANIFEST.get(task, {}).get("brief")
+    return os.path.join(HERE, brief) if brief else os.path.join(TASKS, task + ".md")
+
+
+def arm_instruction(task, arm):
+    """The arm's process line, with the plugin entry point of the task's language."""
+    entry = fixture_for(task).get("entrySkill")
+    instruction = arm["instruction"]
+    return instruction.replace("/asf-dotnet:dotnet-feature", entry) if entry else instruction
+
+
 def prompt_for(task, arm):
-    title = read(os.path.join(TASKS, task + ".md")).splitlines()[0].lstrip("# ").split("—", 1)[-1].strip()
+    brief = read(brief_path(task))
+    title = brief.splitlines()[0].lstrip("# ").split("—", 1)[-1].strip()
     return "\n\n".join([
         read(os.path.join(TASKS, fixture_for(task)["preamble"])).strip(),
-        "Process for this run: " + arm["instruction"].replace("<TASK-KEY>", KEYS[task]).replace("<title>", title),
-        read(os.path.join(TASKS, task + ".md")).strip(),
+        "Process for this run: " + arm_instruction(task, arm).replace("<TASK-KEY>", KEYS[task]).replace("<title>", title),
+        brief.strip(),
     ])
 
 
@@ -78,8 +93,9 @@ def prepare_workspace(root, name, task, overlay=None):
     workspace = os.path.join(root, name)
     if os.path.exists(workspace):
         shutil.rmtree(workspace)  # a re-run into the same --out starts clean; a half-finished workspace is not a baseline
-    source = os.path.join(HERE, fixture_for(task)["path"])
-    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns("bin", "obj", ".run"))
+    fixture = fixture_for(task)
+    source = os.path.join(HERE, fixture["path"])
+    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns("bin", "obj", ".run", "node_modules", "acceptance-hidden"))
     if overlay:
         shutil.copytree(os.path.join(TASKS, overlay), workspace, dirs_exist_ok=True)
     git = ["git", "-C", workspace, "-c", "user.name=bench", "-c", "user.email=bench@example.com"]
@@ -87,6 +103,8 @@ def prepare_workspace(root, name, task, overlay=None):
     subprocess.run(git + ["add", "."], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "fixture"], check=True)
     subprocess.run(git + ["tag", "fixture"], check=True)
+    if fixture.get("kind") == "node":  # both arms start with the dependencies installed, outside git
+        subprocess.run(["npm", "ci", "--no-audit", "--no-fund", "--loglevel=error"], cwd=workspace, check=True)
     return workspace
 
 
@@ -188,7 +206,7 @@ def route_taken(dispatches):
     workflows = [d for d in dispatches if d["tool"] == "Workflow"]
     if any("architecture-design" in d["label"] for d in workflows):
         return "deep"
-    sdd = [d for d in workflows if re.search(r"(^|[:\s])(dotnet-)?sdd\b", d["label"])]
+    sdd = [d for d in workflows if re.search(r"(^|[:\s])([a-z]+-)?sdd\b", d["label"])]
     if not sdd:
         return "quick"
     if any(d.get("mode") == "review" for d in sdd):
@@ -309,11 +327,60 @@ def run_pair(task, arm_name, arm, root, timeout, max_turns, port, model=None, re
     return outcome
 
 
+def entry_skill_exists(entry, plugin_dirs):
+    """`/plugin:skill` resolves to a SKILL.md in the given plugin checkouts, or in this repository's plugins/."""
+    match = re.match(r"/([\w-]+):([\w-]+)$", entry or "")
+    if not match:
+        return False
+    roots = plugin_dirs or [os.path.join(REPO, "plugins", match.group(1))]
+    return any(os.path.isfile(os.path.join(root, "skills", match.group(2), "SKILL.md")) for root in roots)
+
+
+def dry_run(task, arm_name, arm, root, max_turns, model=None, repeat=1, force_tier=None, score=False, port=5200):
+    """Everything a cell does up to launching `claude -p`: the workspace, the prompt and the argv on disk.
+    With `score`, the acceptance checker also runs on the untouched workspace."""
+    name = "%s-%s" % (task, arm_name) + ("" if repeat <= 1 else "-r%d" % repeat)
+    max_turns = max_turns or MANIFEST.get(task, {}).get("maxTurns", 120)
+    workspace = prepare_workspace(root, name, task, MANIFEST.get(task, {}).get("overlay"))
+    prompt = prompt_for(task, arm)
+    if force_tier and arm_name == "plugin":
+        prompt += "\n\nRoute for this run: take the `%s` route and do not re-decide it." % force_tier
+    command = session_command(arm, max_turns, model)
+    env = session_env(workspace)
+    with open(os.path.join(root, name + ".prompt.md"), "w", encoding="utf-8") as handle:
+        handle.write(prompt)
+    entry = fixture_for(task).get("entrySkill") or "/asf-dotnet:dotnet-feature"
+    ready = {"claudeOnPath": bool(shutil.which(command[0])), "workspaceIsGit": os.path.isdir(os.path.join(workspace, ".git"))}
+    if arm_name == "plugin":
+        ready["entrySkill"] = entry
+        ready["entrySkillExists"] = entry_skill_exists(entry, arm.get("pluginDirs"))
+        ready["entryInPrompt"] = entry in prompt
+    outcome = {"task": task, "arm": arm_name, "argv": command, "cwd": workspace,
+               "env": {k: env[k] for k in ("CLAUDE_PROJECT_DIR", "ASF_ROUTING_POLICY", "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS")},
+               "ready": ready}
+    if score:
+        checked = subprocess.run([sys.executable, ACCEPTANCE, task, workspace, "--port", str(port)],
+                                 capture_output=True, text=True, timeout=1800)
+        try:
+            outcome["untouched"] = json.loads(checked.stdout)
+        except ValueError:
+            outcome["untouched"] = {"error": checked.stdout[-800:] + checked.stderr[-800:]}
+    with open(os.path.join(root, name + ".dry-run.json"), "w", encoding="utf-8") as handle:
+        json.dump(outcome, handle, indent=2, ensure_ascii=False)
+    acc = (outcome.get("untouched") or {}).get("acceptance", {})
+    print("dry-run %-12s %-9s ready=%s%s" % (name, arm_name, all(ready[k] for k in ready if k != "entrySkill"),
+                                            " untouched acceptance=%s/%s" % (acc.get("passed"), acc.get("total")) if score else ""),
+          flush=True)
+    return outcome
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", action="append", help="task id from tasks/tasks.json; repeatable")
     parser.add_argument("--class", dest="klass", action="append", choices=sorted({m["class"] for m in MANIFEST.values()}),
-                        help="run every task of this class (simple/medium/complex/vague); repeatable")
+                        help="run every task of this class (simple/medium/complex/vague) in --language; repeatable")
+    parser.add_argument("--language", default=None, choices=sorted({m.get("language", "dotnet") for m in MANIFEST.values()}),
+                        help="the language --class picks from (default dotnet); alone, every task of the language")
     parser.add_argument("--arm", action="append")
     parser.add_argument("--out", required=True)
     parser.add_argument("--timeout", type=int, default=None, help="wall-clock cap per session; default: the task's own, else 5400 s")
@@ -329,6 +396,10 @@ def main():
     parser.add_argument("--plugin-dir", action="append", default=[],
                         help="plugin arm only: load these plugin checkouts instead of the installed plugins, to measure "
                              "another version on today's machine")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="prepare each cell's workspace and write its prompt and argv, but start no session")
+    parser.add_argument("--score-untouched", action="store_true",
+                        help="with --dry-run: run the acceptance checker on the untouched workspace")
     parser.add_argument("--entry", help="with --plugin-dir: the entry skill the version under test names, e.g. "
                                         "/agentic-sdd-flow:dotnet-feature for 0.2.x")
     args = parser.parse_args()
@@ -341,14 +412,22 @@ def main():
             plugin["instruction"] = plugin["instruction"].replace("/asf-dotnet:dotnet-feature", args.entry)
         arms["plugin"] = plugin
     tasks = list(args.task or [])
+    language = args.language or "dotnet"
     for klass in args.klass or []:
-        tasks += [task for task, meta in MANIFEST.items() if meta["class"] == klass and task not in tasks]
+        tasks += [task for task, meta in MANIFEST.items()
+                  if meta["class"] == klass and meta.get("language", "dotnet") == language and task not in tasks]
+    if args.language and not args.klass:
+        tasks += [task for task, meta in MANIFEST.items() if meta.get("language", "dotnet") == language and task not in tasks]
     if not tasks:
-        parser.error("give at least one --task or --class")
+        parser.error("give at least one --task, --class or --language")
     ordered = sorted(set(tasks), key=lambda t: list(MANIFEST).index(t) if t in MANIFEST else 99)
     selected = [(t, a, r) for t in ordered for a in (args.arm or list(arms)) for r in range(1, max(1, args.repeat) + 1)]
     os.makedirs(args.out, exist_ok=True)
     ports = free_port_blocks(args.port_base, len(selected))
+    if args.dry_run:
+        for i, (t, a, r) in enumerate(selected):
+            dry_run(t, a, arms[a], args.out, args.max_turns, args.model, r, args.force_tier, args.score_untouched, ports[i])
+        return 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = [pool.submit(run_pair, t, a, arms[a], args.out, args.timeout, args.max_turns,
                                ports[i], args.model, r, args.force_tier)
