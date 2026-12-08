@@ -48,6 +48,13 @@ class ReviewMode(unittest.TestCase):
         self.assertEqual(result["status"], "done")
         self.assertEqual([c["agentType"] for c in calls], ["asf-typescript:ts-reviewer"])
 
+    def test_the_python_alias_reviews_with_the_python_reviewer(self):
+        alias = os.path.join(_paths.PY_ROOT, "workflows", "py-sdd.js")
+        result, calls = self.run_workflow(alias, self.args(roles={}), {
+            "asf-python:py-reviewer": [{"approved": True, "findings": [], "addressed": []}]})
+        self.assertEqual(result["status"], "done")
+        self.assertEqual([c["agentType"] for c in calls], ["asf-python:py-reviewer"])
+
     def test_extra_reviewers_review_next_to_the_pack_reviewer_and_their_findings_are_verified(self):
         verdict = {"approved": False, "findings": [finding("F1")], "addressed": []}
         extra = {"approved": False, "addressed": [], "findings": [

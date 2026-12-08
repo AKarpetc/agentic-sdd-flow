@@ -155,6 +155,81 @@ class Alias(unittest.TestCase):
         self.assertEqual(re.findall(r"dotnet|roslyn|nuget|csproj|xunit|npm|vitest", text, re.IGNORECASE), [])
 
 
+def frontmatter(path):
+    text = read(path)
+    if not text.startswith("---\n"):
+        return None
+    block = text[4:text.find("\n---\n", 4)]
+    fields = {}
+    for match in re.finditer(r"^([A-Za-z_-]+):[ \t]*(.*)$", block, re.MULTILINE):
+        key, value = match.group(1), match.group(2).strip()
+        if value in (">", ">-", "|", "|-", ""):
+            tail = block[match.end():]
+            value = " ".join(line.strip() for line in tail.splitlines() if line.startswith((" ", "\t")))
+        fields[key] = value
+    return fields
+
+
+class AgentsAndSkills(unittest.TestCase):
+    def test_pack_roles_and_the_entry_skill_exist(self):
+        pack = load_json(PY, "pack.json")
+        for role, agent in pack["roles"].items():
+            plugin, name = agent.split(":", 1)
+            if plugin == "asf-python":
+                with self.subTest(role=role):
+                    self.assertTrue(os.path.isfile(os.path.join(PY, "agents", name + ".md")), agent)
+        plugin, skill = pack["entrySkill"].split(":", 1)
+        self.assertEqual(plugin, "asf-python")
+        self.assertTrue(os.path.isfile(os.path.join(PY, "skills", skill, "SKILL.md")))
+
+    def test_agents_are_named_after_their_files_and_cannot_dispatch(self):
+        agents = sorted(os.listdir(os.path.join(PY, "agents")))
+        self.assertEqual(agents, ["py-reviewer.md", "py-tests-writer.md"])
+        for name in agents:
+            fields = frontmatter(os.path.join(PY, "agents", name))
+            with self.subTest(agent=name):
+                self.assertEqual(fields["name"], name[:-3])
+                self.assertTrue(fields["description"])
+                tools = {tool.strip() for tool in fields["tools"].split(",")}
+                self.assertIn("LSP", tools)
+                self.assertFalse(tools & {"Agent", "Task", "Workflow"})
+        self.assertNotIn("Write", frontmatter(os.path.join(PY, "agents", "py-reviewer.md"))["tools"])
+
+    def test_skills_are_named_after_their_directories(self):
+        skills = sorted(os.listdir(os.path.join(PY, "skills")))
+        self.assertEqual(skills, ["py-feature", "python-testing"])
+        for name in skills:
+            fields = frontmatter(os.path.join(PY, "skills", name, "SKILL.md"))
+            with self.subTest(skill=name):
+                self.assertEqual(fields["name"], name)
+                self.assertTrue(fields["description"])
+
+    def test_no_name_is_shipped_by_two_plugins(self):
+        def names(plugin, sub):
+            folder = os.path.join(plugin, sub)
+            return {e.split(".")[0] for e in os.listdir(folder)} if os.path.isdir(folder) else set()
+        others = [DOTNET, TS, _paths.CORE_ROOT] + ([SWIFT] if os.path.isdir(SWIFT) else [])
+        for sub in ("agents", "skills", "workflows"):
+            with self.subTest(kind=sub):
+                self.assertEqual(names(PY, sub) & set().union(*(names(p, sub) for p in others)), set())
+
+    def test_entry_skill_sizes_with_the_core_script_and_calls_the_alias(self):
+        text = read(os.path.join(PY, "skills", "py-feature", "SKILL.md"))
+        self.assertIn("bin/size.py", text)
+        calls = re.findall(r"Workflow\(\{ name: 'asf-python:py-sdd', args: \{[^}]*\} \}\)", text)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all("extensions" in call and "roles" in call for call in calls), calls)
+        self.assertIn("evidence-reconciler", text)
+        self.assertNotRegex(text, r"npm|asf-typescript|ts-sdd")
+
+    def test_the_testing_skill_covers_both_runners_and_both_ac_forms(self):
+        text = read(os.path.join(PY, "skills", "python-testing", "SKILL.md"))
+        for needle in ("unittest", "pytest", "tmp_path", "TemporaryDirectory", '@pytest.mark.ac("AC-3")',
+                       "test_ac3_", "No network"):
+            self.assertIn(needle, text)
+        self.assertLess(len(text.splitlines()), 90, "a short skill")
+
+
 inject = _paths.load_module("py_inject_pack", os.path.join(_paths.PY_SCRIPTS, "inject-pack.py"))
 
 
