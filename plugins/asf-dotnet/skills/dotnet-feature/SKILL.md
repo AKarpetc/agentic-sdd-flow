@@ -27,6 +27,8 @@ picked in one line before you start work.
 - **Description**: the rest of the arguments.
 - **Forced tier** (optional): `--tier quick|light|standard|deep` anywhere in the arguments, or the user
   saying "just do it" / "full review please". An explicit tier always wins over the gate.
+- **`--resume`**: continue the stopped run recorded in `<projectDir>/.superpowers/sdd/run-state.json` —
+  skip sizing and go to [Resume](references/stop-report.md#resume).
 - **Resolve output**: when `/agentic-sdd-flow:feature` handed over, reuse its `bin/resolve.py` output. Called
   directly, run it once, with the core root named in the `<core-contract>` block ("agentic-sdd-flow plugin
   root"):
@@ -249,27 +251,35 @@ and `gateMinutes` when set, and `extensions` = `{ extraReviewers }` when the rep
 reviewers then review next to the pack reviewer, and their findings go through the same verifier.
 `requireAc: false` goes in only when the user says the spec has no criteria to number.
 
-## 4. Resuming a workflow
+## 4. Run state and resume
 
-`resumeFromRunId` replays cached agent results for unchanged prompts. After **editing the plan**, do not
-resume: the cached rejection would be replayed. Start a fresh run instead.
+🔴 **After every workflow return, whatever the `status`, write `<projectDir>/.superpowers/sdd/run-state.json`**
+from the result — `status`, `route`, `tasks`, `head`, `range`, `openFindings`, `openQuestions`, `waves`,
+`gates` — and the call's args — before you write the report. `--resume`, and every answer to a stopping report, starts a
+fresh run from it with `args.resume = { approved, head, base: range.split('..')[0] }`, `skipPlanReview: true`,
+and the answer as `args.answers` or `args.truth`; approved tasks are skipped, so editing a later task of the
+plan does not replay the earlier ones. The exact file, the args and the fallback to `resumeFromRunId` are in
+[references/stop-report.md](references/stop-report.md).
 
-## 5. Act on the result
+## 5. Stop report
 
-- `status: 'done'` → invoke `superpowers:finishing-a-development-branch`; decline merge, push
-  and PR; report the branch name, the commit range and `deferred` minors.
-- `status: 'blocked'` → show `openQuestions` and `rulings` verbatim; wait for answers; rerun the
-  workflow with `args.answers = { "<taskId>": { "<question>": "<answer>" } }`.
-- `status: 'unstable'` → show `rulings` (parked/stalled findings) and `deferred`; ask whether to
-  run another fix wave, park them, or stop. If the run was `light` and something serious is parked,
-  offer the `standard` rerun rather than another light wave.
-- `status: 'contradiction'` → show `reconciled` verbatim: for each entry the claim, the observed
-  behaviour, the verdict with its confidence, the evidence table and the stale sources. Ask the user
-  which is right (or relay the reconciler's questions to the owner it names); then rerun the workflow
-  with `args.truth = { "<taskId>": "brief" | "code" }`. With `code`, the brief is wrong: say so in the
-  final report, and the ticket's author corrects it — the repository's records stay as they are.
+🔴 Read [references/stop-report.md](references/stop-report.md) before the first report of a run. One report
+per return, delivered only in this session — never to Slack, mail or any other channel. It opens with the
+header (`status`, `route`, `branch`, `range`, `tasks` with their commits, `gates`, `deferred`); then:
 
-Always finish with the tier you ran, the branch name and "not pushed".
+| `status` | What the report adds | The user answers |
+|---|---|---|
+| `done` | runs `superpowers:finishing-a-development-branch` (merge, push and PR declined), offers the extensions; ends with the branch and "not pushed" | — |
+| `blocked` | each of `openQuestions` with its task and its ruling from `rulings` | `T<id>: <answer>` |
+| `blocked`, ruling `no_ac_ids` | the spec has no `AC-` ids | `number them` or `no AC` |
+| `blocked`, ruling `missing_commits` | the approved task whose commits left the branch | `restored` or `redo T<id>` |
+| `contradiction` | per entry of `reconciled`: `claim`, `observed`, `verdict`, `confidence`, `evidence`, `staleSources`, `questions` | `T<id>: brief` or `T<id>: code` |
+| `unstable` | the `unstable` tasks' `openFindings`, `parked` or `stalled` | `T<id>: fix`, `T<id>: park` or `stop` |
+| `plan_rejected` | `planVerdict` summary and each finding in `openQuestions` | `fix plan` or `run as is` |
+
+Each answer maps to `args.answers`, `args.truth` or `args.resume` as the reference sets out; then resume
+(step 4). With `code` on a contradiction the brief is wrong: say so in the final report — the ticket's author
+corrects it, and the repository's records stay as they are.
 
 **Project extensions** — the `<project-extensions>` block in your context, when there is one:
 - `texts`: write every text people will read (an MR or ticket description, a comment, a message) through

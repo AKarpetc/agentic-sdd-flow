@@ -144,3 +144,75 @@ class RecordedResults(unittest.TestCase):
     def test_the_fixtures_cover_every_status_of_the_stop_report(self):
         statuses = {load(name)["status"] for name in SCENARIOS}
         self.assertEqual(statuses, {"done", "blocked", "contradiction", "unstable", "plan_rejected"})
+
+
+FEATURE_DIR = os.path.join(_paths.DOTNET_ROOT, "skills", "dotnet-feature")
+
+# Per fixture: the result fields the report shows, the rulings that pick the block, and the exact answer forms.
+REPORTED = {
+    "done": {"fields": ["range", "tasks", "gates", "deferred"], "answers": []},
+    "blocked": {"fields": ["openQuestions", "rulings"], "answers": ["`T<id>: <answer>`"]},
+    "blocked-no-ac-ids": {"fields": ["openQuestions"], "ruling": "no_ac_ids",
+                          "answers": ["`number them`", "`no AC`"]},
+    "blocked-missing-commits": {"fields": ["openQuestions"], "ruling": "missing_commits",
+                                "answers": ["`restored`", "`redo T<id>`"]},
+    "contradiction": {"fields": ["reconciled", "openQuestions"],
+                      "entry": ["claim", "observed", "verdict", "confidence", "evidence", "staleSources", "questions"],
+                      "answers": ["`T<id>: brief`", "`T<id>: code`"]},
+    "unstable": {"fields": ["openFindings", "rulings"], "ruling": "unstable",
+                 "answers": ["`T<id>: fix`", "`T<id>: park`", "`stop`"]},
+    "plan_rejected": {"fields": ["openQuestions", "planVerdict"], "answers": ["`fix plan`", "`run as is`"]},
+}
+COMMON = ["route", "status", "branch", "range", "tasks", "gates", "deferred"]
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+class SkillReportsEveryStatus(unittest.TestCase):
+    """The entry skill's stop report names, for each recorded status, what it shows and how the user answers."""
+
+    def text(self):
+        return read(os.path.join(FEATURE_DIR, "SKILL.md")) + read(os.path.join(FEATURE_DIR, "references", "stop-report.md"))
+
+    def test_every_report_has_the_common_header(self):
+        text = self.text()
+        for field in COMMON:
+            self.assertIn("`%s`" % field, text)
+        self.assertIn("not pushed", text)
+
+    def test_each_status_names_its_fields_and_its_answer_forms(self):
+        text = self.text()
+        for name, contract in REPORTED.items():
+            with self.subTest(name):
+                result = load(name)
+                self.assertIn("`%s`" % result["status"], text)
+                for field in contract["fields"]:
+                    self.assertIn("`%s`" % field, text)
+                    self.assertTrue(result.get(field), "%s: the fixture has no %s to report" % (name, field))
+                if "ruling" in contract:
+                    self.assertIn("`%s`" % contract["ruling"], text)
+                    self.assertIn(contract["ruling"], json.dumps(result["rulings"]))
+                for key in contract.get("entry", []):
+                    self.assertIn("`%s`" % key, text)
+                    self.assertIn(key, result["reconciled"][0])
+                for answer in contract["answers"]:
+                    self.assertIn(answer, text)
+
+    def test_the_report_stays_in_the_session(self):
+        text = self.text()
+        self.assertIn("only in this session", text)
+        self.assertIn("superpowers:finishing-a-development-branch", text)
+
+    def test_the_skill_writes_run_state_and_resumes_from_it(self):
+        text = self.text()
+        self.assertIn(".superpowers/sdd/run-state.json", text)
+        for key in ("status", "route", "tasks", "head", "range", "openFindings", "openQuestions", "waves", "gates"):
+            self.assertIn("`%s`" % key, text)
+        self.assertIn("--resume", text)
+        self.assertIn("range.split('..')[0]", text)
+        self.assertIn("skipPlanReview: true", text)
+        for key in ("args.answers", "args.truth", "args.resume"):
+            self.assertIn(key, text)
