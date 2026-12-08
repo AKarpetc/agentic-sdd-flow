@@ -172,6 +172,24 @@ file, and returns a fix brief that `dotnet-implementer` executes. The `dotnet-sd
 it on its own in two places — when a task ends without a passing green run (Debug → Fix; for a
 test-only task, Tests once more) and when a review fix round closes nothing (Debug before the next Fix).
 
+The entry skill passes the pack's traceability and gate settings to the workflow:
+
+| Arg | Meaning |
+|---|---|
+| `spec` | spec with `AC-n` acceptance criteria; Analyze returns the ids, and a spec without any stops the run before Implement |
+| `requireAc` | `false` lets a spec without AC ids through (default `true` when `spec` is given) |
+| `coreRoot` | the core plugin root; the plan reviewer and the final reviewer run `bin/trace.py` from it, and without it trace is recorded as `not run` |
+| `acTag` | the pack's `acTag.pattern`, the regex that finds a criterion id in a test |
+| `testGlobs` | the pack's test-file globs for `trace.py --tests` |
+| `commands` | the pack's `coverageDiff` and `mutationDiff`; without both there is no Quality gates phase |
+| `packRoot` | fills `{packRoot}` in those commands |
+| `gateMinutes` | time budget per gate, default 15; a gate past it is `not run: budget` |
+
+After the last task the gates run on the branch diff; surviving mutants and uncovered changed lines get one
+`gapTests` wave and a rerun on those files, and what stays open reaches the final review as important findings.
+The result's `gates` is `{ coverage, mutation, crap?, reason, survivors, uncovered, findings }`, each gate
+`pass`, `fail` or `not run` — a gate that could not run is never `pass`.
+
 `dotnet-implementer` works test-first: it writes the failing test, reports the red run, writes the code
 and reports the green run. A code task gets no separate `tests-writer` run; `tests-writer` takes
 test-only and verification-only tasks and the `gapTests` role.
