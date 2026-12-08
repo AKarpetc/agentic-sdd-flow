@@ -8,7 +8,7 @@ const calls = []
 const queues = Object.fromEntries(Object.entries(scenario.answers || {}).map(([k, v]) => [k, [...v]]))
 const agent = async (prompt, opts = {}) => {
   const key = opts.agentType || 'default'
-  calls.push({ agentType: key, label: opts.label || '' })
+  calls.push({ agentType: key, label: opts.label || '', prompt })
   const queue = queues[key] || []
   return queue.length > 1 ? queue.shift() : (queue[0] ?? null)
 }

@@ -237,8 +237,8 @@ const describe = (f) => `- [${f.id}] ${f.file}${f.line ? ':' + f.line : ''} — 
 // A scoped re-review re-reads nothing: the rules digest is already injected into its context, and a fix diff
 // of a dozen lines does not need the 326-line review skill plus the 225-line checklist read again.
 const SCOPED = `This is a scoped re-review of a small fix diff: work from the injected rules contract, the context pack and the diff. ${TEXT.scopedReview} — walk the changed lines against the contract you already have.\n`
-const reviewPrompt = (base, head, extra, scoped) => `${RULES_PREAMBLE}${PACK()}${scoped ? SCOPED : ''}Working directory: ${projectDir}. Project: ${project}.
-${plan ? `Run in Bash: ${SP_LOOKUP}; cd ${projectDir}; "$SP/review-package" ${plan} ${base} ${head}` : `Run in Bash: cd ${projectDir}; git diff --stat ${base}..${head} && git diff ${base}..${head} > .superpowers/review-${base}..${head}.diff (create .superpowers first)`}
+const reviewPrompt = (base, head, extra, scoped, dir = projectDir) => `${RULES_PREAMBLE}${PACK()}${scoped ? SCOPED : ''}Working directory: ${dir}. Project: ${project}.
+${plan ? `Run in Bash: ${SP_LOOKUP}; cd ${dir}; "$SP/review-package" ${plan} ${base} ${head}` : `Run in Bash: cd ${dir}; git diff --stat ${base}..${head} && git diff ${base}..${head} > .superpowers/review-${base}..${head}.diff (create .superpowers first)`}
 ${TEXT.review}
 A violation of the conventions contract is at least Important. ${extra}
 Every finding carries a \`kind\`: \`defect\` for a reproducible failure in changed code (race, lost update, overflow, wrong rounding, swallowed exception, resource leak, null dereference, wrong branch), \`convention\` for a rules-contract breach, \`style\` for taste. Apply the severity floor in the skill: a defect is never below \`important\` unless it truly cannot be reached.
@@ -300,12 +300,11 @@ const baseSha = analysis.baseSha || await sha('base-sha')
 let head = reviewOnly ? (workflowArgs.head || await sha('review-head')) : baseSha
 let aborted = false
 
-const reportPaths = new Map()
-for (const t of tasks) {
-  if (aborted) break
-  // CrewAI's task context, made explicit: a task inherits the reports of the tasks it depends on, so the
-  // implementer reads what its predecessor decided instead of re-deriving it from the diff.
-  const inherited = (t.dependsOn || []).map(id => reportPaths.get(id)).filter(Boolean)
+// One plan task end to end: implement, test, review, verify, fix. `ctx` carries the working directory, the
+// head the task starts from and the reports it inherits, so the same body can run in a separate worktree.
+async function runTask(t, ctx) {
+  const { dir, inherited } = ctx
+  let head = ctx.head
   let taskBase = head
   let report = null
 
@@ -313,10 +312,10 @@ for (const t of tasks) {
     phase('Implement')
     for (let attempt = 0; attempt < 2 && !report; attempt++) {
       const r = await agent(
-        `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}.
-         Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${projectDir}/.superpowers/sdd/task-${t.id}-report.md.
+        `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
+         Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${dir}/.superpowers/sdd/task-${t.id}-report.md.
          ${inherited.length ? `This task depends on ${(t.dependsOn || []).join(', ')}; read their reports before you start rather than reading their code: ${inherited.join(', ')}.` : ''}
-         Commit on the branch that is already checked out — never create or switch a branch. Write only inside ${projectDir}.
+         Commit on the branch that is already checked out — never create or switch a branch. Write only inside ${dir}.
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.
          ${answers[t.id] ? 'Answers to your earlier open questions: ' + JSON.stringify(answers[t.id]) : ''}
          ${attempt ? 'A prior run returned escalate_model; this run has higher effort — read the report file first.' : ''}`,
@@ -331,7 +330,7 @@ for (const t of tasks) {
     if (report && contradictions.length) {
       phase('Reconcile')
       const verdicts = await parallel(contradictions.map(c => () => agent(
-        `${RULES_PREAMBLE}Working directory: ${projectDir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
+        `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
          Claim (what the brief says): ${c.claim}
          Observed (what the code does): ${c.observed}
          Sources already noticed: ${(c.sources || []).join('; ') || 'none'}
@@ -346,8 +345,7 @@ for (const t of tasks) {
         rulings.push({ task: t.id, status: 'contradiction', reconciled: rulingsForTask })
         openQuestions.push(...rulingsForTask.filter(r => r.verdict !== 'brief' || r.confidence === 'low').map(r => ({ task: t.id, question: `[${r.verdict}/${r.confidence}] "${r.claim}" vs "${r.observed}" — ${r.rationale}${r.questions.length ? ' Questions: ' + r.questions.join(' | ') : ''} Rerun with args.truth["${t.id}"] = "brief" | "code".` })))
         log(`task ${t.id}: contradiction not settled (${rulingsForTask.map(r => r.verdict).join(', ')}) — stopping for the caller's ruling`)
-        aborted = true
-        break
+        return { aborted: true, head }
       }
       const direction = forced || 'brief'
       const instruction = direction === 'brief'
@@ -355,11 +353,11 @@ for (const t of tasks) {
         : 'The caller ruled that the recorded behaviour of the repository is right and the brief is wrong: keep the recorded behaviour, implement the rest of the task around it, and correct these stale sources (the text of the brief lives outside the repository — say so in your report): '
       phase('Implement')
       const redo = await agent(
-        `${RULES_PREAMBLE}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}.
+        `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
          Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${report.reportPath}. Read your report first — you stopped on a contradiction.
          ${instruction}${rulingsForTask.flatMap(r => r.staleSources).join('; ') || 'none named'}.
          Evidence: ${JSON.stringify(rulingsForTask.map(r => ({ verdict: r.verdict, rationale: r.rationale, action: r.action })))}
-         Commit on the branch that is already checked out. Write only inside ${projectDir}.`,
+         Commit on the branch that is already checked out. Write only inside ${dir}.`,
         { agentType: AGENT.implementer, schema: REPORT, label: `impl#${t.id}.reconciled` })
       if (redo) { report = { ...redo, commits: [...(report.commits || []), ...(redo.commits || [])], contradictions: [] } }
     }
@@ -368,25 +366,24 @@ for (const t of tasks) {
       rulings.push({ task: t.id, status, concerns: report ? report.concerns : 'agent returned no report' })
       openQuestions.push(...(((report && report.questions) || []).map(question => ({ task: t.id, question }))))
       log(`task ${t.id}: ${status} — stopping for user input`)
-      aborted = true
-      break
+      return { aborted: true, head }
     }
     if (report.status === 'done_with_concerns') rulings.push({ task: t.id, status: 'done_with_concerns', concerns: report.concerns })
     head = report.headSha || head
   } else {
     // A test-only or verification-only task has nothing to implement and nothing of its own to review.
-    report = { status: 'done', commits: [], headSha: head, files: t.files, concerns: '', questions: [], reportPath: `${projectDir}/.superpowers/sdd/task-${t.id}-report.md` }
+    report = { status: 'done', commits: [], headSha: head, files: t.files, concerns: '', questions: [], reportPath: `${dir}/.superpowers/sdd/task-${t.id}-report.md` }
     log(`task ${t.id}: kind ${t.kind} — no implementer, no per-task review`)
   }
 
   const scope = t.kind === 'verify'
     ? `Do not add tests. Run the existing suite, confirm what task ${t.id} (${t.title}) asks to verify, and report the literal Passed/Failed/Skipped line.`
     : `Cover the changes of task ${t.id} (${t.title}; files: ${t.files.join(', ')}) with tests per the test conventions, run them, and commit as "${taskKey}: Add tests for ${t.title}".`
-  const testsPrompt = (extra) => `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. ${scope}
+  const testsPrompt = (extra) => `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. ${scope}
      What the implementer just did, in its own words — read it instead of reconstructing the change from the diff: ${report.reportPath}.
      Test only the behaviour this task changed. Do not write tests for untouched members, for record/DTO equality, for DI registration, or for framework binding — the auditors count those as padding. One strong test per branch beats three duplicated happy paths; cover the endpoint or entry point of the change at least once.
      ${TEXT.testRun}
-     Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${projectDir} rev-parse HEAD\`). ${extra}`
+     Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${dir} rev-parse HEAD\`). ${extra}`
   phase('Tests')
   let tests = await agent(testsPrompt(''), { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
   head = (tests && tests.headSha) || head
@@ -394,13 +391,13 @@ for (const t of tasks) {
     // Red tests are a symptom, not a task: diagnose to root cause, then hand the fix to the implementer once.
     phase('Debug')
     const diagnosis = await agent(
-      `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
-       The tests-writer could not get the tests green: ${tests ? tests.summary : 'no report'}. Diagnose to root cause per your agent instructions, write ${projectDir}/.superpowers/sdd/task-${t.id}-diagnosis.md and return the DIAGNOSIS JSON.`,
+      `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
+       The tests-writer could not get the tests green: ${tests ? tests.summary : 'no report'}. Diagnose to root cause per your agent instructions, write ${dir}/.superpowers/sdd/task-${t.id}-diagnosis.md and return the DIAGNOSIS JSON.`,
       { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}` })
     if (diagnosis && diagnosis.confidence !== 'low') {
       phase('Fix')
       const repair = await agent(
-        `${RULES_PREAMBLE}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
+        `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
          Repair after diagnosis. Root cause: ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Files: ${diagnosis.files.join(', ')}. Verify with: ${diagnosis.verification}${diagnosis.reproduction ? ' (reproduction test: ' + diagnosis.reproduction + ' — keep it, it must pass)' : ''}.
          Commit as "${taskKey}: Fix ${t.title} after diagnosis". Stay on the checked-out branch.`,
         { agentType: AGENT.implementer, schema: REPORT, label: `repair#${t.id}` })
@@ -419,10 +416,11 @@ for (const t of tasks) {
   // In light mode, and for tasks that produced no production diff, the whole-branch final review is the only gate.
   if (light || t.kind !== 'code') {
     done.push({ task: t.id, rounds: 0, commits: report.commits })
-    continue
+    return { aborted: false, head }
   }
 
   let feedback = []
+  let fixAborted = false
   let taskMinorDefects = []
   let stalled = 0
   let rounds = 0
@@ -433,7 +431,7 @@ for (const t of tasks) {
     const verdict = await review(
       reviewPrompt(taskBase, head, round
         ? `This is a scoped re-review of a fix round. Prior findings:\n${feedback.map(describe).join('\n')}\nFirst verdict each prior finding as addressed true/false, then review only the fix diff.`
-        : `Review against the brief ${t.briefPath}.`, Boolean(round)),
+        : `Review against the brief ${t.briefPath}.`, Boolean(round), dir),
       { schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined })
     if (!verdict) {
       rulings.push({ task: t.id, stage: 'review', status: 'no_verdict', round })
@@ -453,7 +451,7 @@ for (const t of tasks) {
     const candidates = verdict.findings.filter(f => f.severity !== 'minor' || f.kind === 'defect')
     deferred.push(...verdict.findings.filter(f => f.severity === 'minor' && f.kind !== 'defect').map(f => ({ task: t.id, ...f })))
     const votes = await parallel(candidates.map(f => () => agent(
-      `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Diff range ${taskBase}..${head}. Verify this finding: ${JSON.stringify(f)}
+      `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Diff range ${taskBase}..${head}. Verify this finding: ${JSON.stringify(f)}
        If it is real, also return severityAdjustment: the severity it deserves once you have seen the code (\`none\` to keep the reviewer's).`,
       { agentType: AGENT.verifier, schema: VERIFY, label: `verify#${t.id}.${round}`, effort: 'low' })))
     const real = candidates.map((f, i) => {
@@ -485,9 +483,9 @@ for (const t of tasks) {
       // A round that closed nothing means the implementer is fixing the wrong thing: diagnose before trying again.
       phase('Debug')
       const diagnosis = await agent(
-        `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
+        `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
          The last fix round closed none of these review findings:\n${blocking.map(describe).join('\n')}
-         Find out why (wrong root cause, wrong file, a test pinning the old behaviour, a finding that is not real) per your agent instructions, write ${projectDir}/.superpowers/sdd/task-${t.id}-r${round}-diagnosis.md and return the DIAGNOSIS JSON.`,
+         Find out why (wrong root cause, wrong file, a test pinning the old behaviour, a finding that is not real) per your agent instructions, write ${dir}/.superpowers/sdd/task-${t.id}-r${round}-diagnosis.md and return the DIAGNOSIS JSON.`,
         { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}.${round}` })
       if (diagnosis) {
         diagnosisNote = `Diagnosis (${diagnosis.confidence}): ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Verify with: ${diagnosis.verification}.`
@@ -500,7 +498,7 @@ for (const t of tasks) {
     const escalate = rounds >= 4
     const riders = taskMinorDefects
     const fix = await agent(
-      `${RULES_PREAMBLE}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
+      `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
        Fix round ${rounds}. Read your report file ${report.reportPath} first, then address exactly these findings:\n${blocking.map(describe).join('\n')}
        ${riders.length ? `Also fix these minor defects in the same pass — they do not get a round of their own:\n${riders.map(describe).join('\n')}` : ''}
        ${diagnosisNote}
@@ -510,7 +508,7 @@ for (const t of tasks) {
     if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
       rulings.push({ task: t.id, stage: 'fix', status: fix ? fix.status : 'no_report', concerns: fix ? fix.concerns : '' })
       openQuestions.push(...(((fix && fix.questions) || []).map(question => ({ task: t.id, question }))))
-      aborted = true
+      fixAborted = true
       break
     }
     // The riders were handed over with the round; the next re-review verdicts them along with the blocking ones.
@@ -520,7 +518,18 @@ for (const t of tasks) {
     taskBase = head
   }
   minorDefects.push(...taskMinorDefects.map(f => ({ task: t.id, ...f })))
-  reportPaths.set(t.id, report.reportPath)
+  return { aborted: fixAborted, head, reportPath: report.reportPath }
+}
+
+// CrewAI's task context, made explicit: a task inherits the reports of the tasks it depends on, so the
+// implementer reads what its predecessor decided instead of re-deriving it from the diff.
+const reportPaths = new Map()
+for (const t of tasks) {
+  const inherited = (t.dependsOn || []).map(id => reportPaths.get(id)).filter(Boolean)
+  const outcome = await runTask(t, { dir: projectDir, head, inherited })
+  head = outcome.head
+  if (outcome.aborted) { aborted = true; break }
+  if (outcome.reportPath) reportPaths.set(t.id, outcome.reportPath)
 }
 
 const unique = (list) => list.filter((d, i) => list.findIndex(x => x.file === d.file && x.issue === d.issue) === i)

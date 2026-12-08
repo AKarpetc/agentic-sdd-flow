@@ -69,5 +69,79 @@ class ReviewMode(unittest.TestCase):
         self.assertFalse(result["finalVerdict"]["approved"])
 
 
+APPROVED = {"approved": True, "findings": [], "addressed": []}
+
+
+def task(tid, kind="code", depends=None):
+    return {"id": tid, "title": "Task %d" % tid, "briefPath": "/tmp/p/brief-%d.md" % tid, "files": ["src/T%d.cs" % tid],
+            "kind": kind, "dependsOn": depends or []}
+
+
+def report(head, path, **extra):
+    return {"status": "done", "commits": ["c-" + head], "headSha": head, "files": ["src/A.cs"], "concerns": "",
+            "questions": [], "reportPath": path, **extra}
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class PlanMode(unittest.TestCase):
+    run_workflow = ReviewMode.run_workflow
+
+    def args(self, **extra):
+        return {"project": "P", "projectDir": "/tmp/p", "taskKey": "PROJ-1", "plan": "/tmp/p/plan.md",
+                "skipPlanReview": True, "roles": ROLES, **extra}
+
+    def analysis(self, *tasks):
+        return {"baseSha": "b0", "contextPack": "/tmp/p/.superpowers/sdd/context-pack.md", "tasks": list(tasks),
+                "conflicts": []}
+
+    def agents(self, calls):
+        return [c["agentType"] for c in calls]
+
+    def test_a_task_inherits_the_reports_of_the_tasks_it_depends_on(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2, depends=[1]))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md"), report("h2", "/tmp/p/r2.md")],
+            "pack:tests": [{"status": "done", "summary": "Passed 3"}],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["status"], "done", result["rulings"])
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("/tmp/p/r1.md", prompts["impl#2"])
+        self.assertNotIn("/tmp/p/r1.md", prompts["impl#1"])
+        self.assertEqual(result["range"], "b0..h2")
+        self.assertEqual([d["task"] for d in result["done"]], [1, 2])
+
+    def test_a_code_task_is_implemented_tested_and_reviewed_before_the_final_review(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:tests": [{"status": "done", "summary": "Passed 3", "headSha": "h2"}],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "tests#1", "review#1.0", "final-review"])
+        self.assertEqual(result["status"], "done", result["rulings"])
+        self.assertEqual(result["range"], "b0..h2")
+
+    def test_a_blocked_task_stops_the_run_before_the_next_task(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2))],
+            "pack:impl": [{**report("h1", "/tmp/p/r1.md"), "status": "blocked", "questions": ["which table?"]}],
+        })
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["openQuestions"], [{"task": 1, "question": "which table?"}])
+        self.assertNotIn("impl#2", [c["label"] for c in calls])
+        self.assertNotIn("final-review", [c["label"] for c in calls])
+
+    def test_a_test_only_task_goes_to_the_tests_agent_without_a_per_task_review(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1, kind="tests"))],
+            "pack:tests": [{"status": "done", "summary": "Passed 4", "headSha": "h1"}],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(self.agents(calls), ["default", "pack:tests", "pack:rev"])
+        self.assertEqual([c["label"] for c in calls][-1], "final-review")
+        self.assertEqual(result["range"], "b0..h1")
+
+
 if __name__ == "__main__":
     unittest.main()
