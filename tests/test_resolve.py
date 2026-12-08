@@ -12,7 +12,7 @@ import _paths
 SCRIPT = os.path.join(_paths.CORE_BIN, "resolve.py")
 
 
-class ResolveTests(unittest.TestCase):
+class ResolveCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -49,6 +49,8 @@ class ResolveTests(unittest.TestCase):
             text=True,
         )
 
+
+class ResolveTests(ResolveCase):
     def test_parse_pack_tags(self):
         text = (
             'hello <asf-pack name="asf-dotnet" version="0.3.0" manifest="/p/dn/pack.json"/> '
@@ -280,6 +282,50 @@ class ResolveTests(unittest.TestCase):
         self._write("proj4/.claude/agentic-sdd-flow.json", json.dumps({
             "handoffs": {"review-environment": "deploy-prevew"}}))
         self.assertEqual(self._run(args).returncode, 2)
+
+
+class ShippedPackDetection(ResolveCase):
+    """Detection with the manifests this repository ships, not test doubles."""
+
+    PACKS = os.path.join(_paths.REPO_ROOT, "plugins")
+
+    def resolve(self, rel):
+        res = self._run(["--project-dir", os.path.join(self.tmp, rel), "--packs-dir", self.PACKS])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    def test_a_typescript_project_resolves_to_the_typescript_pack(self):
+        self._write("api/package.json", '{"type": "module"}')
+        self._write("api/tsconfig.json", "{}")
+        self._write("api/wrangler.jsonc", "{}")
+        self._write("api/src/index.ts", "export default {};\n")
+        data = self.resolve("api")
+        self.assertEqual(data["pack"]["name"], "asf-typescript")
+        self.assertEqual(data["roles"]["implementer"], "agentic-sdd-flow:implementer")
+        self.assertEqual(data["roles"]["gapTests"], "asf-typescript:ts-tests-writer")
+        self.assertEqual(data["commands"]["test"], "npm test")
+
+    def test_a_javascript_only_forge_app_resolves_to_the_typescript_pack(self):
+        self._write("app/package.json", '{"name": "app"}')
+        self._write("app/manifest.yml", "modules: {}\n")
+        self._write("app/src/index.js", "export const handler = () => 1;\n")
+        self._write("app/static/ui/src/App.jsx", "export function App() { return null; }\n")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "app", "tsconfig.json")))
+        self.assertEqual(self.resolve("app")["pack"]["name"], "asf-typescript")
+
+    def test_dotnet_wins_a_mixed_repository_by_priority(self):
+        self._write("mixed/App.sln", "")
+        self._write("mixed/package.json", "{}")
+        self._write("mixed/tsconfig.json", "{}")
+        self.assertEqual(self.resolve("mixed")["pack"]["name"], "asf-dotnet")
+
+    def test_the_typescript_pack_is_found_through_its_session_tag(self):
+        self._write("web/package.json", "{}")
+        tag = '<asf-pack name="asf-typescript" version="0.1.0" manifest="%s"/>' % os.path.join(
+            self.PACKS, "asf-typescript", "pack.json")
+        res = self._run(["--project-dir", os.path.join(self.tmp, "web"), "--pack-tag", tag])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["pack"]["name"], "asf-typescript")
 
 
 if __name__ == "__main__":

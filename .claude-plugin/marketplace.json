@@ -22,6 +22,15 @@
       "author": {
         "name": "Artyom Karpets"
       }
+    },
+    {
+      "name": "asf-typescript",
+      "description": "TypeScript and JavaScript language pack for agentic-sdd-flow",
+      "version": "0.1.0",
+      "source": "./plugins/asf-typescript",
+      "author": {
+        "name": "Artyom Karpets"
+      }
     }
   ]
 }

@@ -1,0 +1,61 @@
+{
+  "name": "asf-typescript",
+  "version": "0.1.0",
+  "language": "typescript",
+  "detect": ["package.json", "tsconfig.json"],
+  "projectMarkers": ["package.json"],
+  "priority": 10,
+  "entrySkill": "asf-typescript:ts-feature",
+  "workflow": "asf-typescript:ts-sdd",
+  "roles": {
+    "implementer": "agentic-sdd-flow:implementer",
+    "reviewer": "asf-typescript:ts-reviewer",
+    "tests": "asf-typescript:ts-tests-writer",
+    "gapTests": "asf-typescript:ts-tests-writer"
+  },
+  "sourceGlobs": ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"],
+  "excludeGlobs": ["**/node_modules/**", "**/dist/**", "**/build/**", "**/coverage/**", "**/.wrangler/**",
+                   "**/.stryker-tmp/**", "**/generated/**", "**/*.d.ts"],
+  "commands": {
+    "build": "npm run build --if-present",
+    "typecheck": "npm run typecheck --if-present",
+    "lint": "npm run lint --if-present",
+    "test": "npm test",
+    "testOne": "npx vitest run {file}",
+    "coverageDiff": "npx vitest run --coverage --coverage.reporter=json --coverage.reportsDirectory={out}/cov --changed {base}",
+    "mutationDiff": "npx stryker run --mutate {changedFiles}"
+  },
+  "maxParallel": 3,
+  "risk": {
+    "contract": ["**/openapi*.json", "**/openapi*.yaml", "**/openapi*.yml", "**/*.graphql", "**/contracts/**",
+                 "**/manifest.yml"],
+    "migration": ["**/migrations/**", "**/drizzle/**"],
+    "store": ["**/schema.sql", "**/schema.ts", "**/*.prisma"],
+    "publicEntry": ["src/index.ts", "src/index.js", "src/app.ts", "src/routes/**", "app/routes/**", "functions/**"],
+    "internalEntry": ["src/handlers/**", "src/jobs/**", "**/*cron*.ts", "**/*queue*.ts", "**/*scheduled*.ts"],
+    "infra": ["**/wrangler.jsonc", "**/wrangler.json", "**/wrangler.toml", "**/Dockerfile", ".github/workflows/**",
+              ".gitlab-ci.yml", "**/vite.config.ts", "**/playwright.config.ts", "**/stryker.config.*"]
+  },
+  "riskKeywords": {
+    "contract": ["openapi", "contract", "webhook", "public api", "graphql", "scope", "manifest"],
+    "migration": ["migration", "backfill", "existing rows", "d1"],
+    "store": ["schema", "new table", "new column", "durable object", "kv", "r2", "storage"],
+    "publicEntry": ["endpoint", "route", "page"],
+    "internalEntry": ["handler", "cron", "queue consumer", "resolver", "background job"],
+    "infra": ["binding", "wrangler", "queue", "secret", "pipeline", "new worker", "new app"]
+  },
+  "testGlobs": ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.jsx", "**/*.test.mjs",
+                "**/*.spec.ts", "**/*.spec.tsx", "**/*.spec.js", "**/test/**", "**/tests/**", "**/__tests__/**",
+                "**/e2e/**"],
+  "acTag": { "pattern": "\\bAC-\\d+(?=(?:\\s*,\\s*AC-\\d+)*\\s*:)" },
+  "gate": { "mode": "advisory", "budgetSeconds": 3 },
+  "navigation": "lsp",
+  "workflowText": {
+    "review": "Then review the printed diff file per your review instructions (the ts-reviewer checklist), using the LSP tool (definitions, references, hover, diagnostics) before grep.",
+    "scopedReview": "Do not re-read the full ts-reviewer checklist",
+    "contextSources": "   - **Project layout**: `package.json` (scripts, `type`, workspaces), `tsconfig*.json` (`strict`, `jsx`) or its absence (a JavaScript-only project), the platform files (`wrangler.*`, `manifest.yml`, `vite.config.*`).\n   - **Packages that decide conventions**: the test runner (vitest, jest, `node:test`, Playwright) and its config, the DOM and network test libraries (Testing Library, msw), the router or framework (Hono, React Router), the project's ESLint config if any.\n   - **Entry points**: the Worker's default export and its routes, the React root and its routes, the `manifest.yml` modules → handler functions, for the modules the plan touches.",
+    "testRun": "Dependencies are installed: run the touched test files with the project's runner (`npx vitest run <file>`), then `npm test` once; run `npm install` only when package.json changed.",
+    "contextTools": "Use the LSP tool (document symbols, references, definitions) and read package.json, tsconfig and the platform files of {solution} before grep: the entry points, the module graph, the packages",
+    "entryPoints": "the LSP tool and the platform files (wrangler.*, manifest.yml, the router)"
+  }
+}

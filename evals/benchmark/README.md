@@ -85,6 +85,21 @@ than edit; `quality_platform` in `acceptance.py` records which services the chan
 applied migration was edited, whether the stock leak was fixed in the service that owns the stock or
 compensated for in the gateway, and whether any peer address was hard-coded.
 
+| T12 | BKM-12 | **TypeScript, medium** — `POST /api/bookmarks` on a Hono app served by a Cloudflare Worker: body and URL validation, duplicate URLs, tag normalisation through the one rule `src/tags.ts` states | `normalizeTag` lower-cases but neither trims nor collapses whitespace (it replaces only the first space), so `?tag=%20Web%20%20Dev%20` finds nothing |
+| T13 | SHOP-31 | **TypeScript, simple** — a search box, an "In stock only" checkbox and a status line on a React `ProductList` | `formatPrice` prints `cents % 100` without padding: `$12.5` for 1205 cents, `€3.0` for 300 |
+
+T12 and T13 run on Node fixtures under `evals/fixtures/typescript/<name>/`: `project/` is what the session
+gets (with `npm ci` already run, `node_modules/` outside git), `brief.md` is the task, and `acceptance/` is
+a Vitest suite the session never sees. The checker (`acceptance_node.py`) copies it into the finished
+workspace as `acceptance-hidden/`, runs it with its own config, removes it, and scores one check per `it(...)`
+title (12 for T12, 9 for T13); `planted` in `tasks.json` names the check that cannot pass without the
+planted fix. Build is `npm run typecheck`, the repository's own tests are `vitest run`, and the convention
+count is the asf-typescript ESLint baseline over the final tree. The plugin arm's entry point is
+`/asf-typescript:ts-feature` (`entrySkill` in `fixtures.json`). These tasks carry `"language": "typescript"`:
+`--class` picks only .NET tasks unless `--language typescript` is given, and `--language typescript` alone
+runs both. Until asf-typescript is installed from the marketplace, run the plugin arm from the checkout:
+`--plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-typescript`.
+
 Which fixture a task runs on, which solution is built, which preamble it gets and how many services the
 acceptance client starts are all in `fixtures.json`; `--port-base` hands each concurrent cell a block of
 eight ports, and every service is told where its peers are through `Services__<Name>__BaseUrl`.
@@ -155,6 +170,15 @@ python3 evals/benchmark/run.py --class conflict --model claude-opus-5 --out resu
 
 # the deep task: five services, its own fixture, its own caps (3 h / 250 turns, from tasks.json)
 python3 evals/benchmark/run.py --task T11 --model claude-opus-5 --workers 1 --out results/bench-deep
+
+# the TypeScript tasks, plugin arm from the checkout
+python3 evals/benchmark/run.py --language typescript --out results/bench-ts \
+  --plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-typescript
+
+# a dry run: every cell's workspace, prompt (<cell>.prompt.md) and argv (<cell>.dry-run.json), no session;
+# --score-untouched also runs the checker on the untouched workspace
+python3 evals/benchmark/run.py --language typescript --dry-run --score-untouched --out results/dry-ts \
+  --plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-typescript
 
 # the report
 python3 evals/benchmark/report.py results/bench-2026-09-06 > results/bench-2026-09-06/report.md

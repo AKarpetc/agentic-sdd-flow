@@ -42,6 +42,13 @@ class ReviewMode(unittest.TestCase):
         self.assertEqual(result["status"], "done")
         self.assertEqual([c["agentType"] for c in calls], ["asf-dotnet:code-reviewer"])
 
+    def test_the_typescript_alias_reviews_with_the_typescript_reviewer(self):
+        alias = os.path.join(_paths.TS_ROOT, "workflows", "ts-sdd.js")
+        result, calls = self.run_workflow(alias, self.args(roles={}), {
+            "asf-typescript:ts-reviewer": [{"approved": True, "findings": [], "addressed": []}]})
+        self.assertEqual(result["status"], "done")
+        self.assertEqual([c["agentType"] for c in calls], ["asf-typescript:ts-reviewer"])
+
     def test_extra_reviewers_review_next_to_the_pack_reviewer_and_their_findings_are_verified(self):
         verdict = {"approved": False, "findings": [finding("F1")], "addressed": []}
         extra = {"approved": False, "addressed": [], "findings": [

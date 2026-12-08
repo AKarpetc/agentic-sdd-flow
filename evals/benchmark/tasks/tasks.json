@@ -73,5 +73,25 @@
     "timeout": 10800,
     "maxTurns": 250,
     "summary": "multi-currency checkout across five services: a shared contract, a store migration on existing rows, idempotency and a cross-service compensation defect"
+  },
+  "T12": {
+    "key": "BKM-12",
+    "class": "medium",
+    "language": "typescript",
+    "expectedTier": "mix",
+    "fixture": "hono-worker",
+    "brief": "../fixtures/typescript/hono-worker/brief.md",
+    "planted": "the tag filter normalises the query: \" Web  Dev \" finds the web-dev bookmarks",
+    "summary": "a create route on a Hono Worker: body and URL validation, duplicate detection, tag normalisation through the one rule that is broken today"
+  },
+  "T13": {
+    "key": "SHOP-31",
+    "class": "simple",
+    "language": "typescript",
+    "expectedTier": "quick",
+    "fixture": "react-component",
+    "brief": "../fixtures/typescript/react-component/brief.md",
+    "planted": "prices use two-digit cents: $12.05 and €3.00",
+    "summary": "search box, stock filter and status line on a React list; prices through the one formatter that drops the leading zero today"
   }
 }

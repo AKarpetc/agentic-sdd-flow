@@ -5,7 +5,11 @@
     "preamble": "_preamble.md",
     "baselineBlocking": 4,
     "services": [
-      {"name": "Orders", "project": "src/Orders.Api", "offset": 0}
+      {
+        "name": "Orders",
+        "project": "src/Orders.Api",
+        "offset": 0
+      }
     ],
     "entry": "Orders"
   },
@@ -15,12 +19,54 @@
     "preamble": "_preamble.platform.md",
     "baselineBlocking": 3,
     "services": [
-      {"name": "Checkout", "project": "src/Checkout.Api", "offset": 0},
-      {"name": "Orders", "project": "src/Orders.Api", "offset": 1},
-      {"name": "Inventory", "project": "src/Inventory.Api", "offset": 2},
-      {"name": "Pricing", "project": "src/Pricing.Api", "offset": 3},
-      {"name": "Ledger", "project": "src/Ledger.Api", "offset": 4}
+      {
+        "name": "Checkout",
+        "project": "src/Checkout.Api",
+        "offset": 0
+      },
+      {
+        "name": "Orders",
+        "project": "src/Orders.Api",
+        "offset": 1
+      },
+      {
+        "name": "Inventory",
+        "project": "src/Inventory.Api",
+        "offset": 2
+      },
+      {
+        "name": "Pricing",
+        "project": "src/Pricing.Api",
+        "offset": 3
+      },
+      {
+        "name": "Ledger",
+        "project": "src/Ledger.Api",
+        "offset": 4
+      }
     ],
     "entry": "Checkout"
+  },
+  "hono-worker": {
+    "kind": "node",
+    "language": "typescript",
+    "path": "../fixtures/typescript/hono-worker/project",
+    "acceptance": "../fixtures/typescript/hono-worker/acceptance",
+    "preamble": "_preamble.node.md",
+    "entrySkill": "/asf-typescript:ts-feature",
+    "testCommand": "npm test",
+    "baselineBlocking": 0,
+    "services": []
+  },
+  "react-component": {
+    "kind": "node",
+    "language": "typescript",
+    "path": "../fixtures/typescript/react-component/project",
+    "acceptance": "../fixtures/typescript/react-component/acceptance",
+    "preamble": "_preamble.node.md",
+    "entrySkill": "/asf-typescript:ts-feature",
+    "testCommand": "npm test",
+    "baselineBlocking": 0,
+    "services": []
   }
 }

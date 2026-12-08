@@ -576,6 +576,10 @@ def main():
     args = parser.parse_args()
     meta = MANIFEST[args.task]
     fixture = fixture_for(args.task)
+    if fixture.get("kind") == "node":
+        import acceptance_node
+        print(json.dumps(acceptance_node.check(args.task, meta, fixture, args.workspace, HERE, git_hygiene), indent=2))
+        return
     entry = fixture.get("entry") or fixture["services"][0]["name"]
     multi = len(fixture["services"]) > 1
     key = meta["key"]

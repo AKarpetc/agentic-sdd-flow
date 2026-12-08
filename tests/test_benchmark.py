@@ -4,6 +4,7 @@ import glob
 import importlib.util
 import json
 import os
+import shutil
 import unittest
 
 import _paths
@@ -21,12 +22,13 @@ def load(name):
 
 class Benchmark(unittest.TestCase):
     def test_tasks_have_criteria_and_keys(self):
+        run = load("run")
         for task, meta in MANIFEST.items():
             with self.subTest(task=task):
-                text = open(os.path.join(BENCH, "tasks", task + ".md"), encoding="utf-8").read()
+                text = open(run.brief_path(task), encoding="utf-8").read()
                 self.assertIn(meta["key"], text)
                 self.assertIn("Acceptance criteria", text)
-                self.assertIn("dotnet test", text)
+                self.assertIn(run.fixture_for(task).get("testCommand", "dotnet test"), text)
 
     def test_manifest_covers_every_class_and_agrees_with_the_files(self):
         classes = {meta["class"] for meta in MANIFEST.values()}
@@ -35,7 +37,8 @@ class Benchmark(unittest.TestCase):
         keys = [meta["key"] for meta in MANIFEST.values()]
         self.assertEqual(len(keys), len(set(keys)), "task keys must be unique: git hygiene is scored per key")
         files = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(BENCH, "tasks", "T*.md"))}
-        self.assertEqual(files, set(MANIFEST), "every task file needs a manifest entry and vice versa")
+        self.assertEqual(files, {t for t, m in MANIFEST.items() if "brief" not in m},
+                         "every task file needs a manifest entry and vice versa")
         for task, meta in MANIFEST.items():
             if "overlay" in meta:
                 self.assertTrue(os.path.isdir(os.path.join(BENCH, "tasks", meta["overlay"])), meta["overlay"])
@@ -89,6 +92,8 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(run.route_taken([{"tool": "Skill", "label": "superpowers:test-driven-development", "t": 2},
                                           {"tool": "Workflow", "label": "asf-dotnet:dotnet-sdd", "t": 9}]), "mix",
                          "superpowers wrote the code before the workflow was called: that is the mix route")
+        self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "asf-typescript:ts-sdd", "mode": "review", "t": 9}]), "mix")
+        self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "asf-typescript:ts-sdd", "t": 9}]), "standard")
         self.assertEqual(run.route_taken([{"tool": "Workflow", "label": "agentic-sdd-flow:architecture-design", "t": 3},
                                           {"tool": "Workflow", "label": "asf-dotnet:dotnet-sdd", "t": 9}]), "deep")
         self.assertEqual(run.workflow_args({"args": '{"mode": "light", "plan": "x"}'}), {"mode": "light"})
@@ -131,7 +136,8 @@ class Benchmark(unittest.TestCase):
     def test_arms_differ_only_by_plugin_and_process(self):
         arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
         self.assertEqual(set(arms), {"baseline", "plugin"})
-        self.assertEqual(arms["baseline"]["settings"], {"enabledPlugins": {"agentic-sdd-flow@agentic-sdd-flow": False, "asf-dotnet@agentic-sdd-flow": False}})
+        self.assertEqual(arms["baseline"]["settings"], {"enabledPlugins": {"agentic-sdd-flow@agentic-sdd-flow": False, "asf-dotnet@agentic-sdd-flow": False,
+                                                                           "asf-typescript@agentic-sdd-flow": False}})
         self.assertIsNone(arms["plugin"]["settings"])
         self.assertIn("superpowers:", arms["baseline"]["instruction"])
         self.assertIn("/asf-dotnet:dotnet-feature", arms["plugin"]["instruction"])
@@ -199,8 +205,9 @@ class Benchmark(unittest.TestCase):
 
     def test_checker_covers_every_task(self):
         acceptance = load("acceptance")
-        self.assertEqual(set(acceptance.ACCEPTANCE), set(MANIFEST))
-        self.assertEqual(set(acceptance.PLANTED), set(MANIFEST))
+        dotnet = {t for t in MANIFEST if acceptance.fixture_for(t).get("kind") != "node"}
+        self.assertEqual(set(acceptance.ACCEPTANCE), dotnet)
+        self.assertEqual(set(acceptance.PLANTED), dotnet)
         for task, fn in acceptance.ACCEPTANCE.items():
             # nothing listens: every check fails, but the names must be stable
             fixture = acceptance.fixture_for(task)
@@ -210,6 +217,104 @@ class Benchmark(unittest.TestCase):
                 self.assertGreaterEqual(len(checks), 4)
                 self.assertIn(acceptance.PLANTED[task], [c["name"] for c in checks])
                 self.assertTrue(all(not c["ok"] for c in checks))
+
+
+NODE_TASKS = {t: m for t, m in MANIFEST.items() if m.get("language") == "typescript"}
+NODE_MODULES = all(os.path.isdir(os.path.join(BENCH, load("run").fixture_for(t)["path"], "node_modules")) for t in NODE_TASKS)
+
+
+class NodeFixtures(unittest.TestCase):
+    """The TypeScript fixtures: a hidden Vitest suite per task, wired so both arms start on a Node project."""
+
+    def test_each_typescript_task_has_a_node_fixture_with_a_hidden_suite_outside_the_project(self):
+        run, acceptance_node = load("run"), load("acceptance_node")
+        self.assertEqual(set(NODE_TASKS), {"T12", "T13"})
+        for task, meta in NODE_TASKS.items():
+            fixture = run.fixture_for(task)
+            with self.subTest(task=task):
+                self.assertEqual(fixture["kind"], "node")
+                self.assertEqual(fixture["entrySkill"], "/asf-typescript:ts-feature")
+                project = os.path.join(BENCH, fixture["path"])
+                hidden = os.path.join(BENCH, fixture["acceptance"])
+                self.assertTrue(os.path.isfile(os.path.join(project, "package.json")))
+                self.assertTrue(os.path.isfile(os.path.join(project, "package-lock.json")))
+                self.assertIn("node_modules/", open(os.path.join(project, ".gitignore"), encoding="utf-8").read())
+                self.assertFalse(os.path.commonpath([project, hidden]) == project, "the session must not see the hidden suite")
+                self.assertTrue(os.path.isfile(os.path.join(hidden, "vitest.config.ts")))
+                titles = acceptance_node.hidden_titles(hidden)
+                self.assertGreaterEqual(len(titles), 8)
+                self.assertEqual(len(titles), len(set(titles)), "a title is a check name and must be unique")
+                self.assertIn(meta["planted"], titles)
+
+    def test_the_planted_bugs_are_in_the_fixtures(self):
+        run = load("run")
+        tags = open(os.path.join(BENCH, run.fixture_for("T12")["path"], "src", "tags.ts"), encoding="utf-8").read()
+        self.assertIn(".replace(' ', '-')", tags, "T12 planted bug: only the first space, no trim")
+        price = open(os.path.join(BENCH, run.fixture_for("T13")["path"], "src", "format-price.ts"), encoding="utf-8").read()
+        self.assertIn("${cents % 100}", price, "T13 planted bug: cents without the leading zero")
+
+    def test_prompts_name_the_typescript_entry_point_and_the_brief(self):
+        run = load("run")
+        arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
+        prompt = run.prompt_for("T12", arms["plugin"])
+        self.assertIn("/asf-typescript:ts-feature BKM-12 Create bookmarks", prompt)
+        self.assertNotIn("dotnet", prompt.lower())
+        self.assertIn("POST /api/bookmarks", prompt)
+        self.assertIn("superpowers:brainstorming", run.prompt_for("T13", arms["baseline"]))
+
+    def test_a_class_picks_dotnet_tasks_unless_a_language_is_named(self):
+        import subprocess
+        import sys
+        out = subprocess.run([sys.executable, os.path.join(BENCH, "run.py"), "--help"], capture_output=True, text=True)
+        self.assertIn("--language", out.stdout)
+        self.assertIn("--dry-run", out.stdout)
+        self.assertEqual(MANIFEST["T13"]["class"], "simple")
+        self.assertNotIn("language", MANIFEST["T5"])
+
+    def test_a_dry_run_writes_the_prompt_and_argv_of_both_arms_without_a_session(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from unittest import mock
+        run = load("run")
+        arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
+
+        def fake_workspace(root, name, task, overlay=None):
+            workspace = os.path.join(root, name)
+            shutil.copytree(os.path.join(BENCH, run.fixture_for(task)["path"]), workspace,
+                            ignore=shutil.ignore_patterns("node_modules"))
+            subprocess.run(["git", "init", "-q", workspace], check=True)
+            return workspace
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "prepare_workspace", fake_workspace), \
+                mock.patch.object(run, "run_session", side_effect=AssertionError("no session in a dry run")):
+            for arm in ("baseline", "plugin"):
+                outcome = run.dry_run("T13", arm, arms[arm], tmp, None)
+                self.assertTrue(os.path.isfile(os.path.join(tmp, "T13-%s.prompt.md" % arm)))
+                self.assertEqual(outcome["argv"][:2], ["claude", "-p"])
+                self.assertTrue(outcome["ready"]["workspaceIsGit"])
+            self.assertTrue(outcome["ready"]["entrySkillExists"])
+            self.assertTrue(outcome["ready"]["entryInPrompt"])
+
+    @unittest.skipUnless(NODE_MODULES and shutil.which("npx"), "run npm ci in the TypeScript fixture projects first")
+    def test_the_untouched_fixtures_fail_their_planted_checks(self):
+        import shutil
+        import tempfile
+        run, acceptance_node = load("run"), load("acceptance_node")
+        for task, meta in NODE_TASKS.items():
+            fixture = run.fixture_for(task)
+            project = os.path.join(BENCH, fixture["path"])
+            with self.subTest(task=task), tempfile.TemporaryDirectory() as tmp:
+                workspace = os.path.join(tmp, "ws")
+                shutil.copytree(project, workspace, ignore=shutil.ignore_patterns("node_modules"))
+                os.symlink(os.path.join(project, "node_modules"), os.path.join(workspace, "node_modules"))
+                checks, _ = acceptance_node.hidden_acceptance(workspace, os.path.join(BENCH, fixture["acceptance"]))
+                self.assertEqual(len(checks), len(acceptance_node.hidden_titles(os.path.join(BENCH, fixture["acceptance"]))))
+                planted = [c for c in checks if c["name"] == meta["planted"]]
+                self.assertEqual(len(planted), 1)
+                self.assertFalse(planted[0]["ok"])
+                self.assertLess(sum(c["ok"] for c in checks), len(checks) // 2)
+                self.assertFalse(os.path.exists(os.path.join(workspace, acceptance_node.HIDDEN_DIR)))
 
 
 if __name__ == "__main__":
