@@ -953,10 +953,12 @@ The quality gates left these gaps open after a gap-tests wave; return each as an
 ${gateFindings.map(describe).join('\n')}` : ''}`),
     { schema: VERDICT, label: 'final-review' })
   if (finalVerdict) {
-    // Final findings go through the verifier before the fix wave; the gaps the gates and trace.py measured do not.
+    // Final findings go through the verifier when they are critical or important defects. Measured gaps (gates,
+    // trace.py), minor findings and convention or style findings go to the fix wave or the deferred list as they are.
     phase('Verify')
     const measuredGap = (f) => gateFindings.some(g => g.id === f.id) || Boolean(spec && f.file === spec)
-    const candidates = finalVerdict.findings.filter(f => !measuredGap(f) && (f.severity !== 'minor' || f.kind === 'defect'))
+    const verifiable = (f) => !measuredGap(f) && f.severity !== 'minor' && f.kind !== 'style' && f.kind !== 'convention'
+    const candidates = finalVerdict.findings.filter(verifiable)
     const votes = await parallel(candidates.map(f => () => agent(
       `${RULES_PREAMBLE}Working directory: ${projectDir}. Diff range ${runBase}..${finalHead}. Verify this finding: ${JSON.stringify(f)}
        If it is real, also return severityAdjustment: the severity it deserves once you have seen the code (\`none\` to keep the reviewer's).`,
@@ -968,7 +970,7 @@ ${gateFindings.map(describe).join('\n')}` : ''}`),
       if (adjusted !== f.severity) rulings.push({ stage: 'verify', id: f.id, severity: f.severity, raisedTo: adjusted, evidence: vote.evidence })
       return { ...f, severity: adjusted }
     }).filter(Boolean)
-    finalVerdict = { ...finalVerdict, findings: [...finalVerdict.findings.filter(measuredGap), ...kept, ...finalVerdict.findings.filter(f => !measuredGap(f) && f.severity === 'minor' && f.kind !== 'defect')] }
+    finalVerdict = { ...finalVerdict, findings: [...finalVerdict.findings.filter(f => !verifiable(f)), ...kept] }
   }
   if (!finalVerdict) {
     rulings.push({ stage: 'final', status: 'no_verdict' })

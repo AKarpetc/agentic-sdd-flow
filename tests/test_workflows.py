@@ -257,6 +257,29 @@ class PlanMode(unittest.TestCase):
                 self.assertIn("[F8]", fix)
                 self.assertEqual(result["status"], "done", result["rulings"])
 
+    def test_minor_and_convention_final_findings_go_to_the_fix_wave_without_the_verifier(self):
+        final = {"approved": False, "addressed": [], "findings": [
+            finding("F1", file="src/A.cs"),
+            finding("F2", file="src/B.cs", issue="IOptions<T> injected", kind="convention"),
+            finding("F3", file="src/C.cs", issue="off-by-one in a log line", severity="minor"),
+            finding("F4", file="src/D.cs", issue="naming", severity="minor", kind="style")]}
+        result, calls = self.run_workflow(SDD, self.args(mode="light"), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "agentic-sdd-flow:findings-verifier": [{"real": True, "confidence": "high", "evidence": "seen"}],
+        }, by_label={"final-review": [final], "final-fix": [report("h2", "/tmp/p/r1.md")],
+                     "final-rereview": [{"approved": True, "findings": [], "addressed": [
+                         {"id": i, "addressed": True} for i in ("F1", "F2", "F3")]}]})
+        verified = [c["prompt"] for c in calls if c["label"] == "verify#final"]
+        self.assertEqual(len(verified), 1)
+        self.assertIn('"id":"F1"', verified[0])
+        fix = [c["prompt"] for c in calls if c["label"] == "final-fix"][0]
+        for fid in ("[F1]", "[F2]", "[F3]"):
+            self.assertIn(fid, fix)
+        self.assertNotIn("[F4]", fix)
+        self.assertEqual([d["id"] for d in result["deferred"]], ["F4"])
+        self.assertEqual(result["status"], "done", result["rulings"])
+
     def test_light_mode_runs_one_task_agent_and_only_the_whole_branch_review(self):
         result, calls = self.run_workflow(SDD, self.args(mode="light"), {
             "default": [self.analysis(task(1))],

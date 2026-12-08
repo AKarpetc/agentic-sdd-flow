@@ -86,7 +86,7 @@ If a third production file opens, or brainstorming concludes the change is not b
 2. Do the work as in **3q** (brainstorming → test-driven development → trace), committing as you go.
 3. Gate it, with the design file as `spec` so the final review traces the criteria:
    `Workflow({ name: 'asf-typescript:ts-sdd', args: { ...workflowArgs, project, projectDir, taskKey, mode: 'review', base, spec } })`
-   — one whole-branch review by `ts-reviewer`, every critical/important finding and every `defect` through
+   — one whole-branch review by `ts-reviewer`, every critical or important defect through
    `findings-verifier`, one fix wave, a scoped re-review.
 4. Continue at step 4 (run state and resume).
 
