@@ -90,3 +90,18 @@ class WorkflowArgs(unittest.TestCase):
         text = read(os.path.join(_paths.CORE_ROOT, "skills", "feature", "SKILL.md"))
         for key in ("coreRoot", "packRoot", "workflowArgs", "routing", "pack.manifest", "--resume"):
             self.assertIn(key, text)
+
+
+class RouteSteps(unittest.TestCase):
+    def test_every_workflow_route_continues_at_the_run_state_step(self):
+        text = feature()
+        self.assertNotIn("Continue at step 5", text)
+        self.assertIn("## 4. Run state and resume", text)
+        for section, end in (("## 3m.", "## 3l."), ("## 3l.", "## 3s."), ("## 3s.", "## 3d.")):
+            with self.subTest(section):
+                self.assertIn("Continue at step 4", text.split(section, 1)[1].split(end, 1)[0])
+
+    def test_a_forced_tier_can_be_mix(self):
+        text = feature()
+        self.assertEqual(text.count("--tier quick|light|mix|standard|deep"), 2)
+        self.assertNotIn("--tier quick|light|standard|deep", text)

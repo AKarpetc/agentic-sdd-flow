@@ -25,7 +25,7 @@ picked in one line before you start work.
   directory under the repository root; `projectDir` is its absolute path (the directory holding
   the `.sln`/`.slnx`). Ask if ambiguous.
 - **Description**: the rest of the arguments.
-- **Forced tier** (optional): `--tier quick|light|standard|deep` anywhere in the arguments, or the user
+- **Forced tier** (optional): `--tier quick|light|mix|standard|deep` anywhere in the arguments, or the user
   saying "just do it" / "full review please". An explicit tier always wins over the gate.
 - **`--resume`**: continue the stopped run recorded in `<projectDir>/.superpowers/sdd/run-state.json` —
   skip sizing and go to [Resume](references/stop-report.md#resume).
@@ -81,7 +81,7 @@ Rules for the proposal:
   owns it — `tests-writer`, `code-reviewer`, `dotnet-architect` or the `architecture-design` workflow for a
   design question, `debugger` for a root cause — is allowed at any tier when the work needs it; what the
   ceiling stops is buying a plan-driven workflow's whole agent chain for the ticket unasked.
-- **The user's answer wins**, including "just do it" (→ A) and `--tier quick|light|standard|deep` (→ that route).
+- **The user's answer wins**, including "just do it" (→ A) and `--tier quick|light|mix|standard|deep` (→ that route).
   `light` comes only this way: the script never returns it.
 - **Non-interactive or headless run** (no human to answer, a benchmark, a `-p` session): take the
   recommendation, state it in one line, continue. Never block on the menu.
@@ -171,7 +171,7 @@ The fastest writer and the gate the writer does not have. Nothing else.
    Review mode has no plan and no tasks: it reviews the whole branch once at full effort, sends every
    critical/important finding and every `defect` through `findings-verifier`, runs one fix wave and a
    scoped re-review, and returns the same result shape as any other run.
-4. Continue at step 5.
+4. Continue at step 4 (run state and resume).
 
 Use it when the change lives in one service but somebody else's code depends on its behaviour — the
 review, the defect floor and the verifier are what you are paying for, and they cost one agent pass over
@@ -186,7 +186,7 @@ a finished branch instead of three per plan task.
 2. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { ...workflowArgs, project, projectDir, plan, taskKey, mode: 'light' } })`.
    Light mode implements and tests each task, then reviews the **whole branch once** at the end with one
    fix wave — there is no per-task review loop and no plan review.
-3. Continue at step 5.
+3. Continue at step 4 (run state and resume).
 
 ## 3s. `standard` — brainstorm, plan, full workflow
 
@@ -213,7 +213,7 @@ a finished branch instead of three per plan task.
    (This skill's instructions are the user's opt-in for the Workflow tool.) If the runtime reports the name
    as unknown, the plugin was installed during this session — ask the user to restart Claude Code, then retry.
    Independent tasks run in parallel waves of up to `min(maxParallel, packMaxParallel)`; the quality gates
-   run after the last task within `gateMinutes`. Continue at step 5.
+   run after the last task within `gateMinutes`. Continue at step 4 (run state and resume).
 
 ## 3d. `deep` — the design pipeline first
 
