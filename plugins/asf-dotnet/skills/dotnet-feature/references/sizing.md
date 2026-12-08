@@ -25,8 +25,9 @@ existing rows from a new table.
 
 ## Ambiguous results
 
-`ambiguous: true` comes with `candidates`, two neighbouring routes, when a count is within one of a threshold
-that changes the route, or when the signals come from brief keywords only. Choose between the candidates,
+`ambiguous: true` comes with `candidates`, two routes, when a count is within one of a threshold that changes
+the route, when the signals come from brief keywords only, or when the brief names a risk keyword its paths do
+not show and that keyword would raise the route. A single candidate is never ambiguous. Choose between the candidates,
 never outside them, by **Specification**: the *what* is decided (a stated rule, a named method, a fixed
 shape) → the lower one; the brief asks you to choose a structure ("design it so that…", "make it
 extensible") → the higher one. One repository lookup may settle it; that is the second of the gate's two
@@ -38,7 +39,8 @@ tool calls.
   run found (a plan file count, a contract or migration path, a `critical` review finding).
 - **The gate is reversible upwards, not downwards.** Cheap first, escalate on evidence.
 - **The repository's `routing.maxAutoTier` caps the result** (`--cap`); `capped_from` names the route the
-  signals asked for, which you recommend in one line while the run continues at the cap.
+  signals asked for, which you recommend in one line while the run continues at the cap. A `light` cap
+  returns `quick`, the highest automatic route below it.
 
 ## Worked examples
 

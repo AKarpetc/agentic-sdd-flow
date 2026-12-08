@@ -2,7 +2,7 @@
 """Size a change from counted signals and pick its route: quick, mix, standard or deep.
 
 Signals come from the plan's Files blocks; without a plan, from repository paths named in the brief;
-without those, from the pack's brief keywords (then the result is ambiguous). Prints one JSON object.
+without those, from the pack's brief keywords (then the result is ambiguous below `deep`). Prints one JSON object.
 """
 
 import argparse
@@ -25,6 +25,8 @@ LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:\**(?P<label>[A-Za-z ]+?)\**\s
 BACKTICKED = re.compile(r"`([^`]+)`")
 BRIEF_PATH = re.compile(r"[\w.@-]*(?:/[\w.@{}-]+)+|[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{1,6}\b")
 LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
+CHECKBOX = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+\[[ xX]\]")
+EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 
 
 def tier_index(route):
@@ -73,27 +75,37 @@ def normalise(path):
     return path
 
 
+def path_like(path, label):
+    """A file path: one word with a directory or an extension, or a bare name under a Files label (Dockerfile)."""
+    return bool(path) and not re.search(r"\s", path) and ("/" in path or bool(EXTENSION.search(path)) or bool(label))
+
+
 def plan_files(text):
-    """(path, label) pairs from every Files block, in plan order, first label per path."""
-    found, in_block = {}, False
+    """(path, label) pairs from every Files block, in plan order, first label per path.
+
+    A block ends at the first blank line after an item, at a checkbox step, or at any line that is not a list item.
+    """
+    found, in_block, items = {}, False, 0
     for line in text.splitlines():
         if FILES_MARKER.match(line):
-            in_block = True
+            in_block, items = True, 0
             continue
         if not in_block:
             continue
         if not line.strip():
+            in_block = items == 0
             continue
         item = LIST_ITEM.match(line)
-        if not item:
+        if not item or CHECKBOX.match(line):
             in_block = False
             continue
+        items += 1
         label = (item.group("label") or "").strip().lower()
         ticked = BACKTICKED.findall(item.group("rest"))
         candidates = ticked or [item.group("rest").split()[0]]
         for raw in candidates:
             path = normalise(raw)
-            if path and path not in found:
+            if path_like(path, label) and path not in found:
                 found[path] = label
     return list(found.items())
 
@@ -167,7 +179,10 @@ def route_for(files, projects, risk_tiers):
 
 
 def clamp(route, cap):
-    return route if cap is None or tier_index(route) <= tier_index(cap) else cap
+    """The route, or the highest automatic route at or below the cap; `light` is never returned."""
+    if cap is None or tier_index(route) <= tier_index(cap):
+        return route
+    return [r for r in AUTO_ROUTES if tier_index(r) <= tier_index(cap)][-1]
 
 
 def size(project_dir, pack, plan_text=None, brief=None, cap=None):
@@ -184,13 +199,15 @@ def size(project_dir, pack, plan_text=None, brief=None, cap=None):
         raise ValueError("no Files blocks in the plan and no brief to size from")
 
     risk = {name: False for name in RISK_CLASSES}
-    risk_tiers = []
-    if source == "brief-keywords":
-        files = projects = None
+    risk_tiers, keyword_tiers = [], []
+    if source != "plan" and brief:
         for name, words in keyword_hits(brief, pack.get("riskKeywords") or {}).items():
             risk[name] = True
-            risk_tiers.append(RISK_TIER[name])
+            keyword_tiers.append(RISK_TIER[name])
             reasons.append("%s keyword: %s -> %s" % (name, ", ".join(words), RISK_TIER[name]))
+    if source == "brief-keywords":
+        files = projects = None
+        risk_tiers = keyword_tiers
         reasons.append("no repository path in the brief: signals from keywords only")
     else:
         production = [(p, label) for p, label in entries if label != "test" and not matches_any(p, test_globs)]
@@ -216,6 +233,9 @@ def size(project_dir, pack, plan_text=None, brief=None, cap=None):
         candidates = {route, next_auto(route)}
     else:
         candidates = {route} | {route_for(n, projects, risk_tiers) for n in (files - 1, files + 1) if n >= 0}
+        # A risk the brief's words name but its paths do not show is a second opinion, not a decision.
+        if keyword_tiers:
+            candidates.add(route_for(files, projects, risk_tiers + keyword_tiers))
     capped = clamp(route, cap)
     candidates = sorted({clamp(c, cap) for c in candidates}, key=tier_index)
 
@@ -223,7 +243,7 @@ def size(project_dir, pack, plan_text=None, brief=None, cap=None):
     if capped != route:
         result["capped_from"] = route
         reasons.append("capped: %s -> %s" % (route, capped))
-    result["ambiguous"] = source == "brief-keywords" or len(candidates) > 1
+    result["ambiguous"] = len(candidates) > 1
     if len(candidates) > 1:
         result["candidates"] = candidates
     result["reasons"] = reasons

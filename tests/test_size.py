@@ -139,6 +139,23 @@ class Signals(SizeCase):
             ("Modify", "search/src/Search.Api/Services/SearchService.cs")), project_dir=self.multi)
         self.assertEqual((result["signals"]["projects"], result["route"]), (2, "deep"))
 
+    def test_a_files_block_ends_before_the_steps(self):
+        plan = os.path.join(self.tmp.name, "steps-plan.md")
+        with open(plan, "w", encoding="utf-8") as handle:
+            handle.write("### Task 1: Cancel\n\n**Files:**\n- Modify: `src/Orders.Api/Domain/Order.cs`\n"
+                         "- Test: `tests/Orders.Api.Tests/OrderTests.cs`\n\n"
+                         "- [ ] **Step 1: Run `dotnet test --filter OrderTests`**\n\n"
+                         "- [ ] **Step 2: Implement `Cancel()` in `src/Orders.Api/Domain/Cancel.cs`**\n\n"
+                         "### Task 2: Ship\n\n**Files:**\n- Modify: `src/Orders.Api/Domain/Ship.cs`\n"
+                         "- [x] **Step 1: Commit `src/Orders.Api/Domain/Other.cs`**\n")
+        result = self.size("--plan", plan)
+        self.assertEqual(result["signals"]["files"], 2, result["reasons"])
+
+    def test_only_path_like_entries_count(self):
+        result = self.size("--plan", self.plan(("Modify", "src/Orders.Api/Services/OrderService.cs"),
+                                               ("Run", "dotnet build"), ("Modify", "Dockerfile")))
+        self.assertEqual(result["signals"]["files"], 2)
+
     def test_a_plan_without_files_blocks_is_an_error_without_a_brief(self):
         path = os.path.join(self.tmp.name, "empty-plan.md")
         with open(path, "w", encoding="utf-8") as handle:
@@ -186,7 +203,17 @@ class Brief(SizeCase):
         self.assertIsNone(result["signals"]["files"])
         self.assertTrue(result["signals"]["risk"]["migration"])
         self.assertEqual(result["route"], "deep")
-        self.assertTrue(result["ambiguous"])
+        self.assertFalse(result["ambiguous"], "deep has no route above it to doubt")
+
+    def test_keywords_without_a_risk_hit_are_ambiguous_between_two_routes(self):
+        result = self.size("--brief", "Make the order list log less")
+        self.assertEqual((result["route"], result["ambiguous"], result["candidates"]), ("quick", True, ["quick", "mix"]))
+
+    def test_a_risk_keyword_next_to_brief_paths_is_a_signal_and_an_ambiguity(self):
+        result = self.size("--brief", "Add a migration for src/Orders.Api/Services/OrderService.cs")
+        self.assertEqual(result["signals"]["source"], "brief-paths")
+        self.assertTrue(result["signals"]["risk"]["migration"])
+        self.assertEqual((result["route"], result["ambiguous"], result["candidates"]), ("quick", True, ["quick", "deep"]))
 
     def test_brief_is_read_from_a_file_with_at(self):
         path = os.path.join(self.tmp.name, "brief.txt")
@@ -211,9 +238,10 @@ class Cap(SizeCase):
         self.assertEqual(result["route"], "quick")
         self.assertNotIn("capped_from", result)
 
-    def test_light_cap_is_honoured(self):
+    def test_a_light_cap_returns_the_highest_auto_route_below_it(self):
         result = self.size("--plan", self.fixture("03-cancel-order.md"), "--cap", "light")
-        self.assertEqual((result["route"], result["capped_from"]), ("light", "standard"))
+        self.assertEqual((result["route"], result["capped_from"]), ("quick", "standard"))
+        self.assertFalse(result["ambiguous"])
 
     def test_cap_collapses_an_ambiguity_above_it(self):
         result = self.size("--plan", self.plan(*[("Create", "src/A%d.cs" % i) for i in range(6)]), "--cap", "mix")
