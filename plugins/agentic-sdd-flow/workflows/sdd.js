@@ -13,6 +13,8 @@ export const meta = {
     { title: 'Verify', detail: 'findings-verifier filters noise' },
     { title: 'Fix' },
     { title: 'Integrate', detail: 'land a parallel wave on the branch in plan order and remove its worktrees' },
+    { title: 'Quality gates', detail: 'diff coverage and mutations of the pack on the changed lines' },
+    { title: 'Gap tests', detail: 'one wave of tests for surviving mutants and uncovered changed lines' },
     { title: 'Final review' },
   ],
 }
@@ -159,6 +161,20 @@ const DIAGNOSIS = {
     ruledOut: { type: 'array', items: { type: 'string' } },
   },
 }
+const GATE_STATE = { enum: ['pass', 'fail', 'not run'] }
+const GATES = {
+  type: 'object', required: ['coverage', 'mutation', 'reason', 'survivors', 'uncovered'],
+  properties: {
+    coverage: GATE_STATE,
+    mutation: GATE_STATE,
+    crap: GATE_STATE,
+    reason: { type: 'string' },
+    survivors: { type: 'array', items: { type: 'object', required: ['file', 'line'],
+      properties: { file: { type: 'string' }, line: { type: 'integer' }, mutator: { type: 'string' } } } },
+    uncovered: { type: 'array', items: { type: 'object', required: ['file', 'line'],
+      properties: { file: { type: 'string' }, line: { type: 'integer' } } } },
+  },
+}
 const TESTS_DONE = {
   type: 'object', required: ['status', 'summary'],
   properties: { status: { enum: ['done', 'done_with_concerns', 'blocked'] }, summary: { type: 'string' }, headSha: { type: 'string' } },
@@ -195,6 +211,7 @@ const resumed = (Array.isArray(resumeArgs.approved) ? resumeArgs.approved : [])
 let planTasks = []
 const taskState = new Map()
 const waves = []
+let gates = null
 const runState = (headNow) => ({
   route,
   tasks: planTasks.map(t => {
@@ -205,6 +222,7 @@ const runState = (headNow) => ({
   openFindings: [...[...taskState.values()].flatMap(state => state.open || []),
     ...rulings.filter(r => r.stage === 'final' && r.status === 'unstable').flatMap(r => r.parked.map(f => ({ task: 0, ...f })))],
   waves,
+  gates: gates || { coverage: 'not run', mutation: 'not run', reason: 'run stopped before the gates' },
 })
 
 // Acceptance traceability: trace.py lives in the core plugin; the entry skill passes its root as coreRoot.
@@ -739,11 +757,93 @@ let finalVerdict = null
 let finalHead = head
 // A resumed run reviews the whole branch when the session passes the base it recorded.
 const runBase = resumeArgs.base || baseSha
+// Quality gates: the pack's diff-coverage and mutation commands, with {packRoot} {repo} {base} {out} filled in here.
+const commandArgs = workflowArgs.commands && typeof workflowArgs.commands === 'object' ? workflowArgs.commands : {}
+const packRoot = typeof workflowArgs.packRoot === 'string' ? workflowArgs.packRoot : ''
+const gateMinutes = Number(workflowArgs.gateMinutes) > 0 ? Number(workflowArgs.gateMinutes) : 15
+const GATE_OUT = `${SDD_DIR}/gates`
+// Some gate tools take their base as a branch name, so the run base gets a throwaway local branch.
+const GATE_BASE = `asf/${taskKey}/gate-base`
+const fillCommand = (cmd) => cmd.split('{packRoot}').join(packRoot).split('{repo}').join(projectDir)
+  .split('{base}').join(GATE_BASE).split('{out}').join(GATE_OUT)
+// A gate the workflow already knows cannot run is settled here, so no agent can report it as passed.
+const gatePlan = [['coverage', 'coverageDiff'], ['mutation', 'mutationDiff']].map(([gate, key]) => {
+  const cmd = typeof commandArgs[key] === 'string' ? commandArgs[key].trim() : ''
+  if (!cmd) return { gate, notRun: `no ${key} command` }
+  if (cmd.includes('{packRoot}') && !packRoot) return { gate, notRun: `${key} needs packRoot` }
+  return { gate, command: fillCommand(cmd) }
+})
+const noGateCommands = gatePlan.every(g => g.notRun && g.notRun.startsWith('no '))
+const gateNotRun = (gate) => Boolean(gatePlan.find(g => g.gate === gate).notRun)
+const GATE_STATES = ['pass', 'fail', 'not run']
+const presetReasons = gatePlan.filter(g => g.notRun).map(g => `${g.gate}: ${g.notRun}`)
+const gatePrompt = (base, headNow, files) => `Working directory: ${projectDir}. Project: ${project}. Run the quality gates on the lines changed in ${base}..${headNow}${coreRoot ? ` per ${coreRoot}/skills/quality-gates/SKILL.md` : ''}.
+${files ? `Only these files: ${files.join(', ')} — narrow each command to them (the mutation tool's file filter, the coverage rows of these files) and report gaps in them only.\n` : ''}First run \`git -C ${projectDir} branch -f ${GATE_BASE} ${base}\`: the commands take that branch as their base. Delete it with \`git -C ${projectDir} branch -D ${GATE_BASE}\` when you are done, also when a gate fails. Reports go under ${GATE_OUT}.
+${gatePlan.map(g => g.command ? `- ${g.gate}: ${g.command}` : `- ${g.gate}: not run (${g.notRun}) — do not run it`).join('\n')}
+A command is a shell line or a short instruction naming the skill that runs it; follow it as written. Give each gate at most ${gateMinutes} minutes and stop one that runs longer.
+Return coverage and mutation as pass, fail or not run, and crap the same way when the coverage command scores complexity per changed method. pass only when the gate ran to the end: coverage passes when every changed line is covered, mutation when no mutant on a changed line survives. A gate that could not run (tool missing, a service the tests need unavailable, over the budget) is not run, never pass, and reason says why (no mutation tool, budget, …). List every surviving mutant on a changed line in survivors ({ file, line, mutator }) and every changed line no test covers in uncovered ({ file, line }), paths relative to ${projectDir}.`
+const settleGates = (r) => {
+  if (!r) return { coverage: 'not run', mutation: 'not run', reason: [...presetReasons, 'the gate agent returned nothing'].join('; '), survivors: [], uncovered: [] }
+  const survivors = gateNotRun('mutation') ? [] : (r.survivors || []).filter(x => x && x.file)
+  const uncovered = gateNotRun('coverage') ? [] : (r.uncovered || []).filter(x => x && x.file)
+  const state = (gate, open) => {
+    if (gateNotRun(gate)) return 'not run'
+    const value = GATE_STATES.includes(r[gate]) ? r[gate] : 'not run'
+    return value === 'pass' && open ? 'fail' : value
+  }
+  const settled = { coverage: state('coverage', uncovered.length), mutation: state('mutation', survivors.length),
+                    reason: [...presetReasons, r.reason].filter(Boolean).join('; '), survivors, uncovered }
+  // The complexity score rides on the coverage command.
+  if (r.crap) settled.crap = !gateNotRun('coverage') && GATE_STATES.includes(r.crap) ? r.crap : 'not run'
+  return settled
+}
+let gateFindings = []
+if (!aborted && noGateCommands) {
+  gates = { coverage: 'not run', mutation: 'not run', reason: 'pack has no gate commands' }
+} else if (!aborted && !gatePlan.some(g => g.command)) {
+  gates = { coverage: 'not run', mutation: 'not run', reason: presetReasons.join('; '), survivors: [], uncovered: [], findings: [] }
+} else if (!aborted) {
+  phase('Quality gates')
+  const first = settleGates(await agent(gatePrompt(runBase, finalHead), { schema: GATES, label: 'gates' }))
+  let measured = first
+  if (first.survivors.length || first.uncovered.length) {
+    phase('Gap tests')
+    const gaps = [
+      ...first.survivors.map(m => `- ${m.file}:${m.line} — surviving mutant${m.mutator ? ` (${m.mutator})` : ''}: write one behaviour test that fails when this mutation is applied`),
+      ...first.uncovered.map(u => `- ${u.file}:${u.line} — changed line no test covers: cover it`)]
+    const gap = await agent(
+      `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}.
+       The quality gates on ${runBase}..${finalHead} found these gaps in the branch's tests:\n${gaps.join('\n')}
+       Close them with tests only; do not change production code. An equivalent mutant (same observable behaviour) gets no test: name it in summary.
+       ${TEXT.testRun}
+       Commit as "${taskKey}: Add tests for quality gate gaps" on the checked-out branch. Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${projectDir} rev-parse HEAD\`).`,
+      { agentType: AGENT.gapTests, schema: TESTS_DONE, label: 'gap-tests' })
+    if (!gap || gap.status === 'blocked') {
+      rulings.push({ stage: 'gates', status: gap ? 'gap_tests_blocked' : 'gap_tests_no_report', note: gap ? gap.summary : 'gap-tests agent returned nothing' })
+    } else {
+      finalHead = gap.headSha || finalHead
+      phase('Quality gates')
+      const files = [...new Set([...first.survivors, ...first.uncovered].map(g => g.file))]
+      const rerun = await agent(gatePrompt(runBase, finalHead, files), { schema: GATES, label: 'gates.rerun' })
+      measured = rerun ? settleGates(rerun) : { ...first, reason: [first.reason, 'the gate rerun returned nothing'].filter(Boolean).join('; ') }
+    }
+  }
+  // What the gap-tests wave left open goes to the final review as important findings.
+  gateFindings = [
+    ...measured.survivors.map(m => ({ file: m.file, line: m.line, issue: `surviving mutant${m.mutator ? ` (${m.mutator})` : ''}: no test fails when this changed line is mutated` })),
+    ...measured.uncovered.map(u => ({ file: u.file, line: u.line, issue: 'changed line no test covers' })),
+    ...(measured.crap === 'fail' ? [{ file: GATE_OUT, issue: `complexity gate failed on a changed method: ${measured.reason || 'see the gate report'}` }] : [])]
+    .map((f, i) => ({ id: `G${i + 1}`, file: f.file, ...(Number.isInteger(f.line) ? { line: f.line } : {}), severity: 'important', kind: 'defect', issue: f.issue }))
+  gates = { ...measured, findings: gateFindings }
+  log(`quality gates: coverage ${gates.coverage}, mutation ${gates.mutation}${gateFindings.length ? `, ${gateFindings.length} gap(s) left for the final review` : ''}`)
+}
 if (!aborted) {
   phase('Final review')
   finalVerdict = await review(
     reviewPrompt(runBase, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.${tracing ? `
-Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\`. Every line it prints (such as "AC-3 has no test") is a finding of severity important and kind defect, file ${spec}, with the printed line as the issue: the fix wave adds that test, tagged with the criterion id.` : ''}`),
+Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\`. Every line it prints (such as "AC-3 has no test") is a finding of severity important and kind defect, file ${spec}, with the printed line as the issue: the fix wave adds that test, tagged with the criterion id.` : ''}${gateFindings.length ? `
+The quality gates left these gaps open after a gap-tests wave; return each as an important finding with the id given, unless the branch head already closes it:
+${gateFindings.map(describe).join('\n')}` : ''}`),
     { schema: VERDICT, label: 'final-review' })
   if (finalVerdict && reviewOnly) {
     // In review mode this is the only review there is, so its findings go through the verifier before the fix wave.

@@ -436,6 +436,9 @@ class Waves(unittest.TestCase):
 SPEC = "/tmp/p/spec.md"
 CORE = "/core"
 AC_PATTERN = '\\[Trait\\("AC",\\s*"(AC-\\d+)"\\)\\]'
+GATE_PASS = {"coverage": "pass", "mutation": "pass", "reason": "", "survivors": [], "uncovered": []}
+COMMANDS = {"coverageDiff": "cover {repo} --base {base} --out {out}/cov",
+            "mutationDiff": "python3 {packRoot}/mutate.py --repo {repo} --base {base} --out {out}"}
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -530,6 +533,153 @@ class Traceability(unittest.TestCase):
         self.assertEqual(result["status"], "done", result["rulings"])
         self.assertFalse([c["label"] for c in calls if "trace.py" in c["prompt"]])
         self.assertFalse([r for r in result["rulings"] if r.get("stage") in ("ac", "trace")])
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class QualityGates(unittest.TestCase):
+    """Diff coverage and mutations run after the last task; their gaps get one gap-tests wave."""
+
+    run_workflow = ReviewMode.run_workflow
+    analysis = PlanMode.analysis
+
+    def args(self, **extra):
+        roles = {**ROLES, "gapTests": "pack:gap"}
+        return {**PlanMode.args(self), "roles": roles, "commands": COMMANDS, "packRoot": "/pack", **extra}
+
+    def run_one_task(self, args, gates, extra=None):
+        return self.run_workflow(SDD, args, {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        }, by_label={**gates, **(extra or {})})
+
+    def test_no_gate_commands_means_no_gates_phase(self):
+        result, calls = self.run_workflow(SDD, PlanMode.args(self), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertFalse([c["label"] for c in calls if c["label"].startswith("gates")])
+        self.assertEqual(result["gates"], {"coverage": "not run", "mutation": "not run",
+                                           "reason": "pack has no gate commands"})
+
+    def test_passing_gates_go_straight_to_the_final_review(self):
+        result, calls = self.run_one_task(self.args(), {"gates": [GATE_PASS]})
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "review#1.0", "gates", "final-review"])
+        prompt = [c["prompt"] for c in calls if c["label"] == "gates"][0]
+        self.assertIn("b0..h1", prompt)
+        self.assertIn("python3 /pack/mutate.py --repo /tmp/p --base asf/PROJ-1/gate-base --out /tmp/p/.superpowers/sdd/gates", prompt)
+        self.assertIn("cover /tmp/p --base asf/PROJ-1/gate-base", prompt)
+        self.assertIn("branch -f asf/PROJ-1/gate-base b0", prompt)
+        self.assertIn("15 minutes", prompt)
+        self.assertEqual(result["gates"]["coverage"], "pass")
+        self.assertEqual(result["gates"]["mutation"], "pass")
+        self.assertEqual(result["status"], "done")
+
+    def test_a_complexity_score_rides_on_the_coverage_gate(self):
+        result, _ = self.run_one_task(self.args(), {"gates": [{**GATE_PASS, "crap": "pass"}]})
+        self.assertEqual(result["gates"]["crap"], "pass")
+        args = self.args(commands={"mutationDiff": COMMANDS["mutationDiff"]})
+        result, _ = self.run_one_task(args, {"gates": [{**GATE_PASS, "crap": "pass"}]})
+        self.assertEqual(result["gates"]["crap"], "not run")
+
+    def test_a_failed_complexity_gate_is_an_important_finding_without_a_gap_wave(self):
+        result, calls = self.run_one_task(self.args(), {"gates": [{**GATE_PASS, "crap": "fail",
+                                                                   "reason": "Orders.Place CRAP 14"}]})
+        self.assertNotIn("gap-tests", [c["label"] for c in calls])
+        self.assertEqual([f["severity"] for f in result["gates"]["findings"]], ["important"])
+        self.assertIn("Orders.Place CRAP 14", [c["prompt"] for c in calls if c["label"] == "final-review"][0])
+
+    def test_the_budget_comes_from_gate_minutes(self):
+        _, calls = self.run_one_task(self.args(gateMinutes=5), {"gates": [GATE_PASS]})
+        self.assertIn("5 minutes", [c["prompt"] for c in calls if c["label"] == "gates"][0])
+
+    def test_a_survivor_gets_one_gap_tests_wave_and_a_scoped_rerun(self):
+        survivor = {**GATE_PASS, "mutation": "fail",
+                    "survivors": [{"file": "src/A.cs", "line": 12, "mutator": "equality"}]}
+        result, calls = self.run_one_task(self.args(), {
+            "gates": [survivor],
+            "gap-tests": [{"status": "done", "summary": "Passed 5", "headSha": "h2"}],
+            "gates.rerun": [GATE_PASS],
+        })
+        self.assertEqual([c["label"] for c in calls],
+                         ["analyze", "impl#1", "review#1.0", "gates", "gap-tests", "gates.rerun", "final-review"])
+        gap = [c for c in calls if c["label"] == "gap-tests"][0]
+        self.assertEqual(gap["agentType"], "pack:gap")
+        self.assertIn("src/A.cs:12", gap["prompt"])
+        self.assertIn("equality", gap["prompt"])
+        self.assertIn("Working directory: /tmp/p.", gap["prompt"])
+        rerun = [c["prompt"] for c in calls if c["label"] == "gates.rerun"][0]
+        self.assertIn("Only these files: src/A.cs", rerun)
+        self.assertIn("b0..h2", rerun)
+        self.assertEqual(result["gates"]["mutation"], "pass")
+        self.assertEqual(result["gates"]["findings"], [])
+        self.assertEqual(result["range"], "b0..h2")
+        self.assertEqual(result["status"], "done")
+
+    def test_a_line_still_uncovered_after_the_wave_is_an_important_finding_of_the_final_review(self):
+        uncovered = {**GATE_PASS, "coverage": "fail", "uncovered": [{"file": "src/B.cs", "line": 7}]}
+        result, calls = self.run_one_task(self.args(), {
+            "gates": [uncovered],
+            "gap-tests": [{"status": "done", "summary": "Passed 5", "headSha": "h2"}],
+            "gates.rerun": [uncovered],
+        })
+        final = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
+        self.assertIn("src/B.cs:7", final)
+        self.assertIn("important", final)
+        self.assertEqual(result["gates"]["coverage"], "fail")
+        self.assertEqual([(f["file"], f["line"], f["severity"]) for f in result["gates"]["findings"]],
+                         [("src/B.cs", 7, "important")])
+        self.assertEqual(result["gates"]["uncovered"], [{"file": "src/B.cs", "line": 7}])
+
+    def test_a_gate_that_cannot_run_is_never_pass(self):
+        args = self.args(commands={"coverageDiff": COMMANDS["coverageDiff"]})
+        result, calls = self.run_one_task(args, {"gates": [GATE_PASS]})
+        self.assertEqual(result["gates"]["coverage"], "pass")
+        self.assertEqual(result["gates"]["mutation"], "not run")
+        self.assertIn("mutationDiff", result["gates"]["reason"])
+        self.assertIn("not run", [c["prompt"] for c in calls if c["label"] == "gates"][0])
+        self.assertEqual(result["status"], "done")
+
+    def test_a_command_that_needs_the_pack_root_without_one_is_not_run(self):
+        args = self.args()
+        del args["packRoot"]
+        result, calls = self.run_one_task(args, {"gates": [GATE_PASS]})
+        self.assertEqual(result["gates"]["mutation"], "not run")
+        self.assertIn("packRoot", result["gates"]["reason"])
+        self.assertNotIn("{packRoot}", [c["prompt"] for c in calls if c["label"] == "gates"][0])
+
+    def test_a_silent_gate_agent_leaves_both_gates_not_run(self):
+        result, _ = self.run_one_task(self.args(), {"gates": [None]})
+        self.assertEqual((result["gates"]["coverage"], result["gates"]["mutation"]), ("not run", "not run"))
+        self.assertEqual(result["status"], "done")
+
+    def test_a_pass_with_open_gaps_is_a_fail(self):
+        lying = {**GATE_PASS, "uncovered": [{"file": "src/B.cs", "line": 7}]}
+        result, _ = self.run_one_task(self.args(), {
+            "gates": [lying],
+            "gap-tests": [{"status": "done", "summary": "Passed 5", "headSha": "h2"}],
+            "gates.rerun": [lying],
+        })
+        self.assertEqual(result["gates"]["coverage"], "fail")
+
+    def test_review_mode_runs_the_gates_when_the_pack_has_commands(self):
+        args = {**ReviewMode.args(self), "roles": {**ROLES, "gapTests": "pack:gap"}, "commands": COMMANDS,
+                "packRoot": "/pack"}
+        result, calls = self.run_workflow(SDD, args, {"pack:rev": [APPROVED]}, by_label={"gates": [GATE_PASS]})
+        self.assertEqual([c["label"] for c in calls], ["gates", "final-review"])
+        self.assertIn("b0..h1", calls[0]["prompt"])
+        self.assertEqual(result["gates"]["mutation"], "pass")
+
+    def test_a_stopped_run_reports_the_gates_as_not_run(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [{**report("h1", "/tmp/p/r1.md"), "status": "blocked"}],
+        })
+        self.assertEqual(result["status"], "blocked")
+        self.assertFalse([c["label"] for c in calls if c["label"].startswith("gates")])
+        self.assertEqual(result["gates"]["coverage"], "not run")
+
 
 if __name__ == "__main__":
     unittest.main()
