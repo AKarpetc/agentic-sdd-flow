@@ -105,14 +105,15 @@ work (fix rounds).
   "concerns": "<one paragraph or empty>",
   "questions": ["<only for needs_context / blocked>"],
   "reportPath": "<path>",
-  "red": { "test": "<Class.Method>", "output": "<literal tail of the failing run>" },
-  "green": { "test": "<Class.Method>", "output": "<literal tail of the passing run>" },
+  "red": { "test": "<Class.Method>", "output": "<literal tail of the failing run>", "passed": false },
+  "green": { "test": "<Class.Method>", "output": "<literal tail of the passing run>", "passed": true },
   "acIds": ["<AC-n the test covers, if the spec has them>"],
   "contradictions": [{ "claim": "<what the brief says>", "observed": "<what the code does, file:line>", "sources": ["<doc / ADR / CI / comment / consumer note that takes a side>"] }]
 }
 ```
 
 `escalate_model` means: the task needs a stronger model or higher effort than this run; do not
-retry with the same settings. `blocked` means a material deviation or a missing precondition;
+retry with the same settings. `green.passed` is `true` only when that run passed; a task whose tests do not
+pass reports `false` and says why in `concerns`. `blocked` means a material deviation or a missing precondition;
 `needs_context` means the brief is ambiguous or the new test passed before the change. Both carry
 `questions` or `concerns`.

@@ -17,8 +17,8 @@ COMMANDS = {"coverageDiff": "cover {repo} --base {base} --out {out}/cov",
             "mutationDiff": "mutate {repo} --base {base} --out {out}"}
 APPROVED = {"approved": True, "findings": [], "addressed": []}
 GATE_PASS = {"coverage": "pass", "mutation": "pass", "reason": "", "survivors": [], "uncovered": []}
-RED = {"test": "CancelOrderTests.Rejects_a_shipped_order", "output": "Failed: expected 409, got 204"}
-GREEN = {"test": "CancelOrderTests.Rejects_a_shipped_order", "output": "Passed: 1"}
+RED = {"test": "CancelOrderTests.Rejects_a_shipped_order", "output": "Failed: expected 409, got 204", "passed": False}
+GREEN = {"test": "CancelOrderTests.Rejects_a_shipped_order", "output": "Passed: 1", "passed": True}
 
 
 def task(tid, depends=None):

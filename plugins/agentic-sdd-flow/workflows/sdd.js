@@ -61,8 +61,8 @@ const TASKS = {
     acIds: { type: 'array', items: { type: 'string' } },
   },
 }
-// A test run the task agent reports: the test it ran and the literal tail of the output.
-const RUN = { type: 'object', properties: { test: { type: 'string' }, output: { type: 'string' } } }
+// A test run the task agent reports: the test it ran, the literal tail of the output and whether it passed.
+const RUN = { type: 'object', properties: { test: { type: 'string' }, output: { type: 'string' }, passed: { type: 'boolean' } } }
 const REPORT = {
   type: 'object', required: ['status', 'commits', 'headSha', 'files', 'concerns', 'questions', 'reportPath'],
   properties: {
@@ -422,9 +422,15 @@ const baseSha = analysis.baseSha || await sha('base-sha')
 let head = reviewOnly ? (workflowArgs.head || await sha('review-head')) : baseSha
 let aborted = false
 
-// A reported run counts when it names the test or carries its output.
+// A reported run counts when it names the test or carries its output; a green run also needs the agent's word
+// that it passed, on a report that finished.
 const ran = (run) => Boolean(run && (run.test || run.output))
-const TDD = 'Work test-first. Write the test the brief names (or the smallest one that pins the behaviour it asks for), run it and watch it fail for the reason the task names: the red run. Then write the production code and run the test again: the green run. Report both as `red` and `green` ({ test, output }: the test name and the literal tail of the run), and the acceptance-criterion ids the test covers as `acIds`. If the new test passes before any production change, stop and return status needs_context with concerns "test green before change": the task is already done or the test is wrong.'
+const greenOf = (r) => Boolean(r && (r.status === 'done' || r.status === 'done_with_concerns') && ran(r.green) && r.green.passed === true)
+// A stop without questions still needs an answer: its concerns are the question.
+const askAbout = (id, r) => (r && (r.questions || []).length ? r.questions
+  : [r ? r.concerns || `Task ${id} returned ${r.status} without questions or concerns: read its report and say how to go on.` : `Task ${id}: the task agent returned no report — rerun it, or say what to change first.`])
+  .map(question => ({ task: id, question }))
+const TDD = 'Work test-first. Write the test the brief names (or the smallest one that pins the behaviour it asks for), run it and watch it fail for the reason the task names: the red run. Then write the production code and run the test again: the green run. Report both as `red` and `green` ({ test, output, passed }: the test name, the literal tail of the run and whether it passed), and the acceptance-criterion ids the test covers as `acIds`. If the new test passes before any production change, stop and return status needs_context with concerns "test green before change": the task is already done or the test is wrong.'
 
 // One plan task end to end: implement test-first, review, verify, fix. `ctx` carries the working directory, the
 // head the task starts from and the reports it inherits, so the same body can run in a separate worktree.
@@ -512,7 +518,7 @@ async function runTask(t, ctx) {
     if (!report || report.status === 'blocked' || report.status === 'needs_context' || report.status === 'escalate_model') {
       const status = report ? report.status : 'blocked'
       rulings.push({ task: t.id, status, concerns: report ? report.concerns : 'agent returned no report' })
-      openQuestions.push(...(((report && report.questions) || []).map(question => ({ task: t.id, question }))))
+      openQuestions.push(...askAbout(t.id, report))
       log(`task ${t.id}: ${status} — stopping for user input`)
       return settle(true)
     }
@@ -528,7 +534,7 @@ async function runTask(t, ctx) {
   // A code task is green on its own agent's green run; test-only and verification-only tasks go to the tests agent.
   const code = t.kind === 'code'
   let tests = null
-  let testsGreen = code && ran(report.green)
+  let testsGreen = code && greenOf(report)
   const scope = t.kind === 'verify'
     ? `Do not add tests. Run the existing suite, confirm what task ${t.id} (${t.title}) asks to verify, and report the literal Passed/Failed/Skipped line.`
     : `Cover the changes of task ${t.id} (${t.title}; files: ${t.files.join(', ')}) with tests per the test conventions, run them, and commit as "${taskKey}: Add tests for ${t.title}".`
@@ -558,13 +564,13 @@ async function runTask(t, ctx) {
       const repair = await agent(
         `${RULES_PREAMBLE}${worktreeNote(dir)}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
          Repair after diagnosis. Root cause: ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Files: ${diagnosis.files.join(', ')}. Verify with: ${diagnosis.verification}${diagnosis.reproduction ? ' (reproduction test: ' + diagnosis.reproduction + ' — keep it, it must pass)' : ''}.
-         ${code ? "Run the task's tests after the repair and report the passing run as `green` ({ test, output })." : ''}
+         ${code ? "Run the task's tests after the repair and report the run as `green` ({ test, output, passed })." : ''}
          Commit as "${taskKey}: Fix ${t.title} after diagnosis". ${commitRule}`,
         { agentType: AGENT.implementer, schema: REPORT, label: `repair#${t.id}` })
       if (repair && repair.commits) report.commits.push(...repair.commits)
       if (repair && repair.headSha) head = repair.headSha
       if (code) {
-        testsGreen = ran(repair && repair.green)
+        testsGreen = greenOf(repair)
         if (testsGreen) report.green = repair.green
       } else {
         phase('Tests')
@@ -577,19 +583,23 @@ async function runTask(t, ctx) {
     rulings.push({ task: t.id, stage: 'debug', rootCause: diagnosis ? diagnosis.rootCause : 'debugger returned nothing', confidence: diagnosis ? diagnosis.confidence : 'none', testsAfter: code ? (testsGreen ? 'green' : 'no_green') : (tests ? tests.status : 'no_report') })
   }
   if (!testsGreen) {
-    rulings.push(code
+    const ruling = code
       ? { task: t.id, stage: 'tests', status: 'no_green', note: 'the task agent reported no passing green run' }
-      : { task: t.id, stage: 'tests', status: tests ? tests.status : 'no_report', note: tests ? tests.summary : 'tests-writer returned nothing' })
+      : { task: t.id, stage: 'tests', status: tests ? tests.status : 'no_report', note: tests ? tests.summary : 'tests-writer returned nothing' }
+    rulings.push(ruling)
+    // A task whose tests were never seen passing is not approved, whatever the review says.
+    rulings.push({ task: t.id, status: 'unstable', parked: [{ id: `T${t.id}-green`, file: report.reportPath, severity: 'important', kind: 'defect', issue: `the task's tests were never seen passing: ${ruling.note}` }] })
   }
+  const approve = (rounds) => { if (testsGreen) done.push({ task: t.id, rounds, commits: report.commits }) }
 
   // In light mode, and for tasks that produced no production diff, the whole-branch final review is the only gate.
   if (light || t.kind !== 'code') {
-    done.push({ task: t.id, rounds: 0, commits: report.commits })
+    approve(0)
     return settle(false, code ? report.reportPath : undefined)
   }
 
   const tddEvidence = ran(report.red)
-    ? `The task agent worked test-first; its red run (${report.red.test || 'unnamed test'}) and green run (${ran(report.green) ? report.green.test || 'unnamed test' : 'none'}) are in ${report.reportPath}. Check that evidence: the new test fails before the change for the reason the brief names, passes after it, and exercises the changed behaviour. A red run that failed for another reason (a compile error, a missing fixture) is an important finding.`
+    ? `The task agent worked test-first; its red run (${report.red.test || 'unnamed test'}) and green run (${testsGreen ? report.green.test || 'unnamed test' : 'none that passed'}) are in ${report.reportPath}. Check that evidence: the new test fails before the change for the reason the brief names, passes after it, and exercises the changed behaviour. A red run that failed for another reason (a compile error, a missing fixture) is an important finding.`
     : `The task agent reported no red run: check in ${report.reportPath} and the diff whether the new tests would fail without the change.`
   let feedback = []
   let fixAborted = false
@@ -638,10 +648,10 @@ async function runTask(t, ctx) {
       .filter((f, i, all) => all.findIndex(x => x.id === f.id) === i)
     const blocking = [...real.filter(f => f.severity !== 'minor'), ...open.filter(o => !candidates.some(c => c.id === o.id))]
 
-    if (verdict.approved && blocking.length === 0) { done.push({ task: t.id, rounds, commits: report.commits }); log(`task ${t.id}: approved after ${rounds} fix round(s)${taskMinorDefects.length ? `, ${taskMinorDefects.length} minor defect(s) ride to the final wave` : ''}`); break }
+    if (verdict.approved && blocking.length === 0) { approve(rounds); log(`task ${t.id}: approved after ${rounds} fix round(s)${taskMinorDefects.length ? `, ${taskMinorDefects.length} minor defect(s) ride to the final wave` : ''}`); break }
     if (blocking.length === 0) {
       rulings.push({ task: t.id, stage: 'review', round, status: 'not_approved_without_findings', note: 'reviewer returned approved=false with no critical/important findings' })
-      done.push({ task: t.id, rounds, commits: report.commits })
+      approve(rounds)
       log(`task ${t.id}: reviewer withheld approval without actionable findings — recorded and moving on`)
       break
     }
@@ -680,7 +690,7 @@ async function runTask(t, ctx) {
       { agentType: AGENT.implementer, schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
     if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
       rulings.push({ task: t.id, stage: 'fix', status: fix ? fix.status : 'no_report', concerns: fix ? fix.concerns : '' })
-      openQuestions.push(...(((fix && fix.questions) || []).map(question => ({ task: t.id, question }))))
+      openQuestions.push(...askAbout(t.id, fix))
       fixAborted = true
       break
     }

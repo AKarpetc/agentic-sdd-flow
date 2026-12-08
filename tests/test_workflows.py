@@ -78,8 +78,8 @@ def task(tid, kind="code", depends=None, files=None):
             "files": files or ["src/T%d.cs" % tid], "kind": kind, "dependsOn": depends or []}
 
 
-RED = {"test": "OrdersTests.Rejects_empty_cart", "output": "Failed: expected 400, got 200"}
-GREEN = {"test": "OrdersTests.Rejects_empty_cart", "output": "Passed: 1"}
+RED = {"test": "OrdersTests.Rejects_empty_cart", "output": "Failed: expected 400, got 200", "passed": False}
+GREEN = {"test": "OrdersTests.Rejects_empty_cart", "output": "Passed: 1", "passed": True}
 
 
 def report(head, path, **extra):
@@ -169,6 +169,51 @@ class PlanMode(unittest.TestCase):
         self.assertEqual(result["status"], "done", result["rulings"])
         self.assertEqual(result["range"], "b0..h2")
         self.assertFalse([r for r in result["rulings"] if r.get("stage") == "tests"], result["rulings"])
+
+    def test_a_green_run_counts_only_when_the_agent_says_it_passed(self):
+        failing = {**report("h1", "/tmp/p/r1.md"), "green": {**GREEN, "output": "Failed: 1", "passed": False}}
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [failing, report("h2", "/tmp/p/r1.md")],
+            "agentic-sdd-flow:debugger": [{"rootCause": "x", "confidence": "high", "evidence": "e", "fixBrief": "f",
+                                           "files": ["src/A.cs"], "verification": "v"}],
+            "pack:rev": [APPROVED],
+        })
+        self.assertIn("debug#1", [c["label"] for c in calls])
+        self.assertIn("passed", [c["prompt"] for c in calls if c["label"] == "impl#1"][0])
+
+    def test_a_task_never_seen_green_is_unstable_not_approved(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [without(report("h1", "/tmp/p/r1.md"), "green")],
+            "agentic-sdd-flow:debugger": [{"rootCause": "unknown", "confidence": "low", "evidence": "e",
+                                           "fixBrief": "", "files": [], "verification": ""}],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["status"], "unstable", result["rulings"])
+        self.assertEqual(result["tasks"][0]["status"], "unstable")
+        self.assertEqual(result["done"], [])
+        self.assertEqual([f["task"] for f in result["openFindings"]], [1])
+        self.assertIn("final-review", [c["label"] for c in calls])
+
+    def test_a_test_only_task_the_tests_agent_could_not_get_green_is_unstable(self):
+        result, _ = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1, kind="tests"))],
+            "pack:tests": [{"status": "blocked", "summary": "Failed 2"}],
+            "agentic-sdd-flow:debugger": [None],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["status"], "unstable", result["rulings"])
+        self.assertEqual(result["done"], [])
+
+    def test_a_stop_without_questions_asks_about_its_concerns(self):
+        stopped = {**without(report("h0", "/tmp/p/r1.md"), "red", "green"), "status": "needs_context",
+                   "concerns": "test green before change", "commits": []}
+        result, _ = self.run_workflow(SDD, self.args(), {"default": [self.analysis(task(1))], "pack:impl": [stopped]})
+        self.assertEqual(result["openQuestions"], [{"task": 1, "question": "test green before change"}])
+        result, _ = self.run_workflow(SDD, self.args(), {"default": [self.analysis(task(1))], "pack:impl": [None]})
+        self.assertEqual(len(result["openQuestions"]), 1)
+        self.assertIn("no report", result["openQuestions"][0]["question"])
 
     def test_light_mode_runs_one_task_agent_and_only_the_whole_branch_review(self):
         result, calls = self.run_workflow(SDD, self.args(mode="light"), {
@@ -918,6 +963,7 @@ class ImplementerContracts(unittest.TestCase):
             with self.subTest(path):
                 self.assertIn("`git worktree add -b` it gives", text)
                 self.assertIn("the report file and the run journal it names", text)
+                self.assertIn('"passed": true', text)
 
 
 class QualityGatesSkill(unittest.TestCase):
