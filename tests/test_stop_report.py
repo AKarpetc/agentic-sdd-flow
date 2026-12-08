@@ -216,3 +216,27 @@ class SkillReportsEveryStatus(unittest.TestCase):
         self.assertIn("skipPlanReview: true", text)
         for key in ("args.answers", "args.truth", "args.resume"):
             self.assertIn(key, text)
+
+    def test_an_empty_range_keeps_the_previous_base_and_a_stopped_task_gets_its_patch(self):
+        text = self.text()
+        self.assertIn("the previous file's `base` when `range` is empty", text)
+        self.assertIn("base: state.base", text)
+        self.assertIn("patches: Object.fromEntries(state.tasks.filter(t => t.patch", text)
+
+    def test_restored_and_redo_resume_differently(self):
+        result = load("blocked-missing-commits")
+        self.assertEqual(result["tasks"][0]["status"], "approved")
+        self.assertTrue(result["tasks"][0]["missing"])
+        text = self.text()
+        self.assertIn("the task stays in `resume.approved` and its commits are checked again", text)
+        self.assertIn("resume without that task in `resume.approved`", text)
+
+    def test_parking_final_findings_ends_the_run(self):
+        row = [line for line in self.text().splitlines() if line.startswith("| `final: park`")]
+        self.assertEqual(len(row), 1)
+        self.assertIn("no resume", row[0])
+        self.assertIn("not pushed", row[0])
+
+    def test_a_contradiction_report_lists_the_other_open_questions(self):
+        section = self.text().split("### `contradiction`", 1)[1].split("### `unstable`", 1)[0]
+        self.assertIn("every other entry of `openQuestions`", section)

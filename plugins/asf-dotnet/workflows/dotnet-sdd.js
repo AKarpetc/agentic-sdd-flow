@@ -215,11 +215,17 @@ const skipPlanReview = workflowArgs.skipPlanReview === true || light
 const fixCap = light ? Math.min(2, maxFixRounds) : maxFixRounds
 const route = reviewOnly ? 'review' : light ? 'light' : 'standard'
 const rulings = [], deferred = [], done = [], openQuestions = [], minorDefects = []
-// resume: { approved: [{ id, commits }], head, base? } from the session's run-state.json. Approved tasks get no dispatch.
+// resume: { approved: [{ id, commits }], head, base?, patches? } from the session's run-state.json. Approved tasks
+// get no dispatch; a task with a patch from the stopped run applies it first.
 const resumeArgs = workflowArgs.resume && typeof workflowArgs.resume === 'object' ? workflowArgs.resume : {}
+// A commit is recorded as "<sha> <subject>"; only the sha is checked against the branch.
+const shaOf = (commit) => String(commit).trim().split(/\s+/)[0]
 const resumed = (Array.isArray(resumeArgs.approved) ? resumeArgs.approved : [])
   .filter(a => a && Number.isInteger(a.id))
-  .map(a => ({ id: a.id, commits: Array.isArray(a.commits) ? a.commits : [] }))
+  .map(a => ({ id: a.id, commits: (Array.isArray(a.commits) ? a.commits : []).map(shaOf).filter(Boolean) }))
+const resumePatches = resumeArgs.patches && typeof resumeArgs.patches === 'object' ? resumeArgs.patches : {}
+// An early stop of a resumed run still names the base the run started from.
+const stopRange = (headNow) => (resumeArgs.base && headNow ? `${resumeArgs.base}..${headNow}` : '')
 // What the session writes to run-state.json: every plan task with its status and commits, the head, what is still open.
 let planTasks = []
 const taskState = new Map()
@@ -229,7 +235,7 @@ const runState = (headNow) => ({
   route,
   tasks: planTasks.map(t => {
     const state = taskState.get(t.id) || { status: 'skipped', commits: [] }
-    return { id: t.id, status: state.status, commits: state.commits, ...(state.patch ? { patch: state.patch } : {}) }
+    return { id: t.id, status: state.status, commits: state.commits, ...(state.missing ? { missing: true } : {}), ...(state.patch ? { patch: state.patch } : {}) }
   }),
   head: headNow || '',
   openFindings: [...[...taskState.values()].flatMap(state => state.open || []),
@@ -252,7 +258,7 @@ const missingArgs = [['project', project], ['projectDir', projectDir], ...(revie
   .filter(([, value]) => !value).map(([name]) => name)
 if (missingArgs.length) {
   log(`workflow args missing: ${missingArgs.join(', ')}`)
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Workflow args missing: ${missingArgs.join(', ')} — pass args as an object with project/projectDir/plan/taskKey`], finalVerdict: null, range: '', ...runState('') }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Workflow args missing: ${missingArgs.join(', ')} — pass args as an object with project/projectDir/plan/taskKey`], finalVerdict: null, range: stopRange(resumeArgs.head), ...runState('') }
 }
 
 // Roles: core defaults, then the pack's (an alias workflow bakes them in), then args.roles from bin/resolve.py.
@@ -273,7 +279,7 @@ const TEXT = { ...DEFAULT_TEXT, ...PACK_TEXT, ...argText }
 const missingRoles = ['implementer', 'reviewer'].filter(role => !AGENT[role]).concat(AGENT.tests ? [] : ['tests or gapTests'])
 if (missingRoles.length) {
   log(`roles missing: ${missingRoles.join(', ')}`)
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Roles missing: ${missingRoles.join(', ')} — pass args.roles from bin/resolve.py or run the language pack's alias workflow`], finalVerdict: null, range: '', ...runState('') }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Roles missing: ${missingRoles.join(', ')} — pass args.roles from bin/resolve.py or run the language pack's alias workflow`], finalVerdict: null, range: stopRange(resumeArgs.head), ...runState('') }
 }
 
 // Fallback only: the SHA normally rides along on the report of the agent that just committed.
@@ -362,13 +368,13 @@ ${TEXT.contextSources.split('{project}').join(project)}
   { schema: TASKS, label: 'analyze' })
 if (!analysis) {
   log('analyze agent returned nothing')
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: ['The plan could not be analysed — check the plan path and rerun.'], finalVerdict: null, range: '', ...runState('') }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: ['The plan could not be analysed — check the plan path and rerun.'], finalVerdict: null, range: stopRange(resumeArgs.head), ...runState('') }
 }
 contextPack = analysis.contextPack || ''
 const tasks = analysis.tasks.map(t => ({ ...t, kind: ['code', 'tests', 'verify'].includes(t.kind) ? t.kind : 'code' }))
 if (!tasks.length && !reviewOnly) {
   log('no "### Task N" headings found in the plan')
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [{ task: 0, question: 'The plan has no "### Task N" headings — is the path right?' }], finalVerdict: null, range: '', ...runState(analysis.baseSha) }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [{ task: 0, question: 'The plan has no "### Task N" headings — is the path right?' }], finalVerdict: null, range: stopRange(analysis.baseSha), ...runState(analysis.baseSha) }
 }
 planTasks = tasks
 for (const a of resumed) if (tasks.some(t => t.id === a.id)) taskState.set(a.id, { status: 'approved', commits: a.commits })
@@ -377,19 +383,20 @@ const resumeMissing = (analysis.resumeMissing || []).filter(id => taskState.has(
 if (resumeMissing.length) {
   for (const id of resumeMissing) {
     const { commits } = taskState.get(id)
-    taskState.set(id, { status: 'blocked', commits })
+    taskState.set(id, { status: 'approved', commits, missing: true })
     rulings.push({ task: id, stage: 'resume', status: 'missing_commits', commits })
     openQuestions.push({ task: id, question: `Task ${id} was approved in the stopped run, but its commits (${commits.join(', ') || 'none recorded'}) are on the branch neither as commits nor by patch-id — was the branch squashed or reset? Restore them, or resume without task ${id} in resume.approved to redo it.` })
   }
   log(`resume: approved work of task(s) ${resumeMissing.join(', ')} is missing from the branch`)
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions, finalVerdict: null, range: '', ...runState(analysis.baseSha) }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions, finalVerdict: null, range: stopRange(analysis.baseSha), ...runState(analysis.baseSha) }
 }
+for (const a of resumed) if (taskState.has(a.id)) done.push({ task: a.id, rounds: 0, commits: a.commits, resumed: true })
 // A criterion without an id cannot be traced to a task or a test: the spec is numbered before any code is written.
 if (requireAc && !reviewOnly && !(analysis.acIds || []).length) {
   rulings.push({ stage: 'ac', status: 'no_ac_ids', spec })
   openQuestions.push({ task: 0, question: `The spec ${spec} has no AC- ids: number its acceptance criteria AC-1, AC-2, … in EARS form ("When <trigger>, the <system> shall <response>"), list them on the tasks' AC: lines, and rerun — or rerun with args.requireAc = false.` })
   log('spec has no AC- ids — stopping before Implement')
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions, finalVerdict: null, range: '', ...runState(analysis.baseSha) }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions, finalVerdict: null, range: stopRange(analysis.baseSha), ...runState(analysis.baseSha) }
 }
 for (const c of analysis.conflicts) rulings.push({ stage: 'preflight', note: c })
 log(`${light ? 'light' : 'standard'} mode: ${tasks.length} tasks (${tasks.filter(t => t.kind !== 'code').length} test/verify-only), ${analysis.conflicts.length} preflight conflicts`)
@@ -410,7 +417,7 @@ if (!skipPlanReview && !reviewOnly) {
   if (!planVerdict) rulings.push({ stage: 'plan-review', status: 'no_verdict' })
   if (blockingPlan.length) {
     log(`plan review: ${blockingPlan.length} blocking finding(s) — returning the plan to its author`)
-    return { status: 'plan_rejected', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: blockingPlan.map(f => ({ task: f.task || 0, question: `[${f.id}] ${f.area}: ${f.issue}` })), planVerdict, finalVerdict: null, range: '', ...runState(analysis.baseSha) }
+    return { status: 'plan_rejected', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: blockingPlan.map(f => ({ task: f.task || 0, question: `[${f.id}] ${f.area}: ${f.issue}` })), planVerdict, finalVerdict: null, range: stopRange(analysis.baseSha), ...runState(analysis.baseSha) }
   }
   if (planVerdict) deferred.push(...planVerdict.findings.filter(f => f.severity === 'minor').map(f => ({ task: f.task || 0, file: plan, severity: 'minor', kind: 'style', issue: `[plan ${f.id}] ${f.issue}` })))
 }
@@ -426,7 +433,7 @@ const TDD = 'Work test-first. Write the test the brief names (or the smallest on
 // One plan task end to end: implement test-first, review, verify, fix. `ctx` carries the working directory, the
 // head the task starts from and the reports it inherits, so the same body can run in a separate worktree.
 async function runTask(t, ctx) {
-  const { dir, inherited, branch, patch } = ctx
+  const { dir, inherited, branch, patch, resumePatch } = ctx
   // A task of a multi-task wave creates its own worktree off the wave head; everything after runs there.
   const setup = branch ? `This task runs in parallel with others, in its own git worktree. Before anything else, remove a worktree at ${dir} or a branch ${branch} left by an earlier run, then create yours from the wave head:
          EX=$(git -C ${projectDir} rev-parse --path-format=absolute --git-path info/exclude); grep -qxF '.asf/' "$EX" || echo '.asf/' >> "$EX"; git -C ${projectDir} worktree add ${dir} -b ${branch} ${ctx.head}
@@ -434,7 +441,8 @@ async function runTask(t, ctx) {
   const commitRule = branch
     ? `Commit on ${branch}, the branch of your worktree — never switch branches. Write only inside ${dir} and ${SDD_DIR}.`
     : `Commit on the branch that is already checked out — never create or switch a branch. Write only inside ${dir}.`
-  const rerunNote = patch ? `An earlier run of this task did not apply cleanly on the branch; its work is saved in ${patch}. Redo the task on the current head and use the patch as a guide to what was done.` : ''
+  const rerunNote = patch ? `An earlier run of this task did not apply cleanly on the branch; its work is saved in ${patch}. Redo the task on the current head and use the patch as a guide to what was done.`
+    : resumePatch ? `A stopped run left this task's work in ${resumePatch}. Apply it first (\`git -C ${dir} am --3way ${resumePatch}\`; if it does not apply, \`git -C ${dir} am --abort\` and use it as a guide), then finish the task from there.` : ''
   let head = ctx.head
   let taskBase = head
   let report = null
@@ -726,7 +734,7 @@ while (queue.length && !aborted) {
   if (wave.length === 1) {
     const t = wave[0]
     const prior = taskState.get(t.id)
-    const outcome = await runTask(t, { dir: projectDir, head, inherited: inheritedOf(t), patch: prior && prior.patch })
+    const outcome = await runTask(t, { dir: projectDir, head, inherited: inheritedOf(t), patch: prior && prior.patch, resumePatch: resumePatches[t.id] })
     head = outcome.head
     settleTask(t, outcome)
     if (outcome.aborted) aborted = true
@@ -734,7 +742,7 @@ while (queue.length && !aborted) {
   }
   const waveHead = head
   const outcomes = await parallel(wave.map(t => () =>
-    runTask(t, { dir: worktreeOf(t), head: waveHead, inherited: inheritedOf(t), branch: branchOf(t) })))
+    runTask(t, { dir: worktreeOf(t), head: waveHead, inherited: inheritedOf(t), branch: branchOf(t), resumePatch: resumePatches[t.id] })))
   // Finished tasks land and every worktree goes, also when a task of the wave stopped the run.
   phase('Integrate')
   const ids = wave.map(t => t.id).join(',')

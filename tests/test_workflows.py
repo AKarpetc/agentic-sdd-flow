@@ -314,7 +314,47 @@ class RunState(unittest.TestCase):
         self.assertEqual([c["label"] for c in calls], ["analyze"])
         self.assertEqual(result["openQuestions"][0]["task"], 1)
         self.assertIn("c-h1", result["openQuestions"][0]["question"])
-        self.assertEqual(result["tasks"][0]["status"], "blocked")
+        self.assertEqual(result["tasks"][0], {"id": 1, "status": "approved", "commits": ["c-h1"], "missing": True})
+        self.assertEqual(result["done"], [])
+
+    def test_an_early_stop_of_a_resumed_run_keeps_its_base(self):
+        resume = {"approved": [{"id": 1, "commits": ["c-h1"]}], "head": "h1", "base": "b0"}
+        rejected = {"approved": False, "summary": "s", "findings": [
+            {"id": "P1", "severity": "important", "area": "order", "issue": "task 2 needs a migration", "task": 2}]}
+        result, _ = self.run_workflow(SDD, self.args(resume=resume, skipPlanReview=False), {
+            "default": [{**self.analysis(*self.chain()), "baseSha": "h1", "resumeMissing": []}],
+            "agentic-sdd-flow:plan-reviewer": [rejected],
+        })
+        self.assertEqual(result["status"], "plan_rejected")
+        self.assertEqual(result["range"], "b0..h1")
+        result, _ = self.run_workflow(SDD, self.args(resume=resume), {
+            "default": [{**self.analysis(*self.chain()), "baseSha": "h1", "resumeMissing": [1]}]})
+        self.assertEqual(result["range"], "b0..h1")
+
+    def test_resumed_commits_are_checked_by_their_sha_only(self):
+        resume = {"approved": [{"id": 1, "commits": ["c1a2b3c PROJ-1: Add the order total"]}], "head": "h1"}
+        _, calls = self.run_workflow(SDD, self.args(resume=resume), {
+            "default": [{**self.analysis(*self.chain()), "baseSha": "h1", "resumeMissing": []}],
+            "pack:impl": [report("h2", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        })
+        analyze = [c["prompt"] for c in calls if c["label"] == "analyze"][0]
+        self.assertIn("task 1: c1a2b3c.", analyze)
+        self.assertNotIn("Add the order total", analyze)
+
+    def test_a_resumed_task_applies_the_patch_its_stopped_run_left(self):
+        patch = "/tmp/p/.superpowers/sdd/task-2.patch"
+        resume = {"approved": [{"id": 1, "commits": ["c-h1"]}], "head": "h1", "patches": {"2": patch}}
+        result, calls = self.run_workflow(SDD, self.args(resume=resume), {
+            "default": [{**self.analysis(*self.chain()), "baseSha": "h1", "resumeMissing": []}],
+            "pack:impl": [report("h2", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        })
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn(patch, prompts["impl#2"])
+        self.assertIn("Apply it first", prompts["impl#2"])
+        self.assertNotIn(patch, prompts["impl#3"])
+        self.assertEqual([d["task"] for d in result["done"]], [1, 2, 3])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

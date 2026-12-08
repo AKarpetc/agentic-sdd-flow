@@ -20,15 +20,16 @@
     }
   ],
   "finalVerdict": null,
-  "range": "",
+  "range": "a1b2c3d..a1b2c3d",
   "route": "standard",
   "tasks": [
     {
       "id": 1,
-      "status": "blocked",
+      "status": "approved",
       "commits": [
         "ch1"
-      ]
+      ],
+      "missing": true
     },
     {
       "id": 2,

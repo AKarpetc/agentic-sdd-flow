@@ -255,8 +255,9 @@ reviewers then review next to the pack reviewer, and their findings go through t
 
 🔴 **After every workflow return, whatever the `status`, write `<projectDir>/.superpowers/sdd/run-state.json`**
 from the result — `status`, `route`, `tasks`, `head`, `range`, `openFindings`, `openQuestions`, `waves`,
-`gates` — and the call's args — before you write the report. `--resume`, and every answer to a stopping report, starts a
-fresh run from it with `args.resume = { approved, head, base: range.split('..')[0] }`, `skipPlanReview: true`,
+`gates` — with `base` = `range.split('..')[0]` (the previous file's `base` when `range` is empty), and the call's args —
+before you write the report. `--resume`, and every answer to a stopping report, starts a
+fresh run from it with `args.resume = { approved, head, base, patches }`, `skipPlanReview: true`,
 and the answer as `args.answers` or `args.truth`; approved tasks are skipped, so editing a later task of the
 plan does not replay the earlier ones. The exact file, the args and the fallback to `resumeFromRunId` are in
 [references/stop-report.md](references/stop-report.md).

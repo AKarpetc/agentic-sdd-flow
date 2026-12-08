@@ -11,13 +11,15 @@ After **every** workflow return, whatever the `status`, write `<projectDir>/.sup
 ```json
 {
   "status": "<result.status>", "route": "<result.route>", "tasks": "<result.tasks>",
-  "head": "<result.head>", "range": "<result.range>", "openFindings": "<result.openFindings>",
+  "head": "<result.head>", "range": "<result.range>", "base": "<range.split('..')[0]; the previous file's base when range is empty>",
+  "openFindings": "<result.openFindings>",
   "openQuestions": "<result.openQuestions>", "waves": "<result.waves>", "gates": "<result.gates>",
   "call": { "name": "asf-dotnet:dotnet-sdd", "args": "<the args of this call without resume, answers and truth>" }
 }
 ```
 
-Values are the result's, unchanged; `call` lets `--resume` rebuild the run in a later session.
+Values are the result's, unchanged, except `base`: a run that stops before it knows its range returns an empty
+`range`, and `base` keeps the one recorded before. `call` lets `--resume` rebuild the run in a later session.
 
 ## Resume
 
@@ -28,9 +30,12 @@ approved tasks are not run again:
 ```
 args = { ...state.call.args,
          resume: { approved: state.tasks.filter(t => t.status === 'approved').map(({ id, commits }) => ({ id, commits })),
-                   head: state.head, base: state.range.split('..')[0] },
+                   head: state.head, base: state.base,
+                   patches: Object.fromEntries(state.tasks.filter(t => t.patch && t.status !== 'approved').map(t => [t.id, t.patch])) },
          skipPlanReview: true, answers, truth }
 ```
+
+`patches` hands a stopped task the work it left (`tasks[].patch`): the task applies it first and finishes from there.
 
 `args.answers` and `args.truth` come from the user's answer (below); leave out what is empty. Keep
 `skipPlanReview: true` unless the answer is `fix plan`. The workflow checks each approved task's commits
@@ -84,7 +89,7 @@ Two rulings stop before any task and take their own answers:
 |---|---|---|---|
 | `no_ac_ids` | the spec path: its criteria have no `AC-` ids | `number them` | you number the criteria `AC-1…` in EARS form in the spec, put an `AC:` line on each plan task, show the diff, resume |
 | | | `no AC` | `requireAc: false` |
-| `missing_commits` | the task and the commits the branch no longer has | `restored` | the user put them back: resume unchanged |
+| `missing_commits` | the task (`approved`, `missing: true`) and the commits the branch no longer has | `restored` | the user put them back: resume unchanged — the task stays in `resume.approved` and its commits are checked again |
 | | | `redo T<id>` | resume without that task in `resume.approved`, so it runs again |
 
 ### `contradiction`
@@ -92,7 +97,8 @@ Two rulings stop before any task and take their own answers:
 For each entry of `reconciled` whose `verdict` is not `brief`, or whose `confidence` is `low`, show the
 `claim` (what the brief says), the `observed` behaviour with its file and line, the `verdict` with its
 `confidence`, the `evidence` table (source · tier · supports), the `staleSources` and the reconciler's
-`questions`. The matching `openQuestions` entry names the task.
+`questions`. The matching `openQuestions` entry names the task. Then list every other entry of `openQuestions` as
+under `blocked` — a wave can stop on a contradiction in one task and a question in another — with its answer form.
 
 ```
 Decision 1 — T2: the brief and the repository disagree
@@ -124,7 +130,8 @@ Decision 1 — T2: 1 finding still open after the fix cap
 | Answer | Then |
 |---|---|
 | `T<id>: fix` (`final: fix`) | fix the listed findings in this session test-first, commit, and resume with the task approved, its commits plus yours; the final review checks them again |
-| `T<id>: park` (`final: park`) | resume with the task approved; its findings go to the report as known open findings |
+| `T<id>: park` | resume with the task approved; its findings go to the report as known open findings |
+| `final: park` | no resume: every task is approved and the final review ran, so the report lists the findings as known open findings and ends with the branch and "not pushed" |
 | `stop` | no resume: the report ends with the branch and "not pushed" |
 
 When the route was `light` and a parked finding is `critical` or `important`, offer a `standard` rerun in one
