@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Size a change from counted signals and pick its route: quick, mix, standard or deep.
+
+Signals come from the plan's Files blocks; without a plan, from repository paths named in the brief;
+without those, from the pack's brief keywords (then the result is ambiguous). Prints one JSON object.
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+
+LADDER = ("quick", "light", "mix", "standard", "deep")
+AUTO_ROUTES = ("quick", "mix", "standard", "deep")
+RISK_CLASSES = ("contract", "migration", "store", "publicEntry", "internalEntry", "infra")
+RISK_TIER = {"contract": "deep", "migration": "deep", "infra": "deep", "store": "standard",
+             "publicEntry": "mix", "internalEntry": "mix"}
+ENTRY_CLASSES = ("publicEntry", "internalEntry")
+QUICK_MAX_FILES = 2
+MIX_MAX_FILES = 5
+
+FILES_MARKER = re.compile(r"^\s*(?:#+\s*)?\**Files\**\s*:?\s*\**\s*$", re.IGNORECASE)
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:\**(?P<label>[A-Za-z ]+?)\**\s*:\s*)?(?P<rest>.+)$")
+BACKTICKED = re.compile(r"`([^`]+)`")
+BRIEF_PATH = re.compile(r"[\w.@-]*(?:/[\w.@{}-]+)+|[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{1,6}\b")
+LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
+
+
+def tier_index(route):
+    return LADDER.index(route)
+
+
+def next_auto(route):
+    position = AUTO_ROUTES.index(route)
+    return AUTO_ROUTES[min(position + 1, len(AUTO_ROUTES) - 1)]
+
+
+def higher(a, b):
+    return a if tier_index(a) >= tier_index(b) else b
+
+
+def glob_regex(pattern):
+    """A path glob where `**` spans directories and `*`/`?` stay inside one segment."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def matches_any(path, regexes):
+    return any(regex.match(path) for regex in regexes)
+
+
+def normalise(path):
+    path = LINE_SUFFIX.sub("", path.strip().strip("`").replace("\\", "/"))
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def plan_files(text):
+    """(path, label) pairs from every Files block, in plan order, first label per path."""
+    found, in_block = {}, False
+    for line in text.splitlines():
+        if FILES_MARKER.match(line):
+            in_block = True
+            continue
+        if not in_block:
+            continue
+        if not line.strip():
+            continue
+        item = LIST_ITEM.match(line)
+        if not item:
+            in_block = False
+            continue
+        label = (item.group("label") or "").strip().lower()
+        ticked = BACKTICKED.findall(item.group("rest"))
+        candidates = ticked or [item.group("rest").split()[0]]
+        for raw in candidates:
+            path = normalise(raw)
+            if path and path not in found:
+                found[path] = label
+    return list(found.items())
+
+
+def brief_paths(brief, project_dir):
+    """Paths named in the brief that exist in the repository."""
+    found = []
+    for token in BRIEF_PATH.findall(brief):
+        path = normalise(token.rstrip(".,;:)"))
+        if path and path not in found and os.path.isfile(os.path.join(project_dir, path)):
+            found.append(path)
+    return [(path, "") for path in found]
+
+
+def keyword_hits(brief, keywords):
+    hits = {}
+    lowered = brief.lower()
+    for risk in RISK_CLASSES:
+        for word in keywords.get(risk, []):
+            if re.search(r"\b" + re.escape(word.lower()) + r"(?:s|es)?\b", lowered):
+                hits.setdefault(risk, []).append(word)
+    return hits
+
+
+class ProjectIndex:
+    """Maps a file to the nearest directory holding a project marker; the repository root otherwise."""
+
+    def __init__(self, root, markers):
+        self.root = root
+        self.markers = [glob_regex(m) for m in markers]
+        self.cache = {}
+
+    def has_marker(self, rel_dir):
+        if rel_dir not in self.cache:
+            full = os.path.join(self.root, rel_dir) if rel_dir else self.root
+            names = sorted(os.listdir(full)) if os.path.isdir(full) else []
+            self.cache[rel_dir] = any(matches_any(name, self.markers) for name in names
+                                      if os.path.isfile(os.path.join(full, name)))
+        return self.cache[rel_dir]
+
+    def project_of(self, path):
+        parts = path.split("/")[:-1]
+        while parts:
+            rel_dir = "/".join(parts)
+            if self.has_marker(rel_dir):
+                return rel_dir
+            parts.pop()
+        return "."
+
+
+def is_new(path, label, project_dir):
+    if label in ("create", "new", "add"):
+        return True
+    if label:
+        return False
+    return not os.path.exists(os.path.join(project_dir, path))
+
+
+def route_for(files, projects, risk_tiers):
+    route = "quick"
+    for tier in risk_tiers:
+        route = higher(route, tier)
+    if files is not None:
+        if files > MIX_MAX_FILES:
+            route = higher(route, "standard")
+        elif files > QUICK_MAX_FILES:
+            route = higher(route, "mix")
+    if projects is not None and projects >= 2:
+        route = higher(route, "deep")
+    return route
+
+
+def clamp(route, cap):
+    return route if cap is None or tier_index(route) <= tier_index(cap) else cap
+
+
+def size(project_dir, pack, plan_text=None, brief=None, cap=None):
+    risk_globs = {risk: [glob_regex(g) for g in (pack.get("risk") or {}).get(risk, [])] for risk in RISK_CLASSES}
+    test_globs = [glob_regex(g) for g in pack.get("testGlobs") or []]
+    reasons = []
+
+    entries = plan_files(plan_text) if plan_text else []
+    source = "plan" if entries else None
+    if not entries and brief:
+        entries = brief_paths(brief, project_dir)
+        source = "brief-paths" if entries else "brief-keywords"
+    if source is None:
+        raise ValueError("no Files blocks in the plan and no brief to size from")
+
+    risk = {name: False for name in RISK_CLASSES}
+    risk_tiers = []
+    if source == "brief-keywords":
+        files = projects = None
+        for name, words in keyword_hits(brief, pack.get("riskKeywords") or {}).items():
+            risk[name] = True
+            risk_tiers.append(RISK_TIER[name])
+            reasons.append("%s keyword: %s -> %s" % (name, ", ".join(words), RISK_TIER[name]))
+        reasons.append("no repository path in the brief: signals from keywords only")
+    else:
+        production = [(p, label) for p, label in entries if label != "test" and not matches_any(p, test_globs)]
+        index = ProjectIndex(project_dir, pack.get("projectMarkers") or pack.get("detect") or [])
+        files = len(production)
+        project_set = sorted({index.project_of(p) for p, _ in production})
+        projects = len(project_set)
+        for path, label in production:
+            for name in RISK_CLASSES:
+                if not matches_any(path, risk_globs[name]):
+                    continue
+                risk[name] = True
+                if name in ENTRY_CLASSES and not is_new(path, label, project_dir):
+                    reasons.append("%s: %s (existing entry point, not raised)" % (name, path))
+                    continue
+                risk_tiers.append(RISK_TIER[name])
+                reasons.append("%s: %s -> %s" % (name, path, RISK_TIER[name]))
+        reasons.insert(0, "files: %d production file(s) from %s" % (files, source))
+        reasons.insert(1, "projects: %d (%s)" % (projects, ", ".join(project_set) or "none"))
+
+    route = route_for(files, projects, risk_tiers)
+    if source == "brief-keywords":
+        candidates = {route, next_auto(route)}
+    else:
+        candidates = {route} | {route_for(n, projects, risk_tiers) for n in (files - 1, files + 1) if n >= 0}
+    capped = clamp(route, cap)
+    candidates = sorted({clamp(c, cap) for c in candidates}, key=tier_index)
+
+    result = {"signals": {"source": source, "files": files, "projects": projects, "risk": risk}, "route": capped}
+    if capped != route:
+        result["capped_from"] = route
+        reasons.append("capped: %s -> %s" % (route, capped))
+    result["ambiguous"] = source == "brief-keywords" or len(candidates) > 1
+    if len(candidates) > 1:
+        result["candidates"] = candidates
+    result["reasons"] = reasons
+    return result
+
+
+def read_arg_text(value):
+    if value and value.startswith("@"):
+        with open(value[1:], encoding="utf-8") as handle:
+            return handle.read()
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--project-dir", default=".", help="repository root the plan's paths are relative to")
+    parser.add_argument("--pack-manifest", required=True, help="the language pack's pack.json")
+    parser.add_argument("--plan", help="plan markdown with Files blocks")
+    parser.add_argument("--brief", help="brief text, or @file")
+    parser.add_argument("--cap", choices=LADDER, help="highest route to return")
+    args = parser.parse_args(argv)
+
+    try:
+        with open(args.pack_manifest, encoding="utf-8") as handle:
+            pack = json.load(handle)
+        plan_text = None
+        if args.plan:
+            with open(args.plan, encoding="utf-8") as handle:
+                plan_text = handle.read()
+        brief = read_arg_text(args.brief)
+        result = size(os.path.abspath(args.project_dir), pack, plan_text, brief, args.cap)
+    except (OSError, ValueError) as error:
+        print("size.py: %s" % error, file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
