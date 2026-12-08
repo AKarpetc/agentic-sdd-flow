@@ -122,9 +122,13 @@ Design (approval gate) → plan → `dotnet-sdd` workflow → branch, never push
 
 ### The change is sized, and the route is proposed with its price
 
-The entry skill answers five questions from the brief ([the rubric](plugins/asf-dotnet/skills/dotnet-feature/references/sizing.md)),
-then **proposes three routes with what each costs and recommends one** — it does not silently pick. A
-headless run takes the recommendation and says so; `--tier` or one word from the user overrides it.
+The entry skill runs `bin/size.py`, which counts the planned production files, the projects and the pack's
+risk globs (contract, migration, store, entry point, infrastructure) and picks `quick`, `mix`, `standard` or
+`deep` ([the thresholds](plugins/asf-dotnet/skills/dotnet-feature/references/sizing.md)); the model judges
+only when the script returns `ambiguous`, and then only between its two `candidates`. The repository's
+`routing.maxAutoTier` caps the result. The skill then **proposes three routes with what each costs and
+recommends one** — it does not silently pick. A headless run takes the recommendation and says so; `--tier`
+or one word from the user overrides it.
 
 | Route | What runs | Measured (Opus 5, benchmark fixture) |
 |---|---|---|
@@ -172,10 +176,16 @@ file, and returns a fix brief that `dotnet-implementer` executes. The `dotnet-sd
 it on its own in two places — when a task ends without a passing green run (Debug → Fix; for a
 test-only task, Tests once more) and when a review fix round closes nothing (Debug before the next Fix).
 
-The entry skill passes the pack's traceability and gate settings to the workflow:
+The entry skill spreads `workflowArgs` from `bin/resolve.py` into every workflow call; it carries the pack's
+roles, wording, traceability and gate settings and the repository's parallelism and gate budget:
 
 | Arg | Meaning |
 |---|---|
+| `roles` | the agent per role (`implementer`, `reviewer`, `tests`, `gapTests`, …): repository extensions, then the pack, then the core fallbacks |
+| `text` | the pack's `workflowText`, the language-specific wording of the prompts |
+| `extensions` | `{ extraReviewers }` from the repository config; they review next to the pack reviewer |
+| `packMaxParallel` | the pack's `maxParallel`; independent tasks run in waves of up to `min(maxParallel ?? 3, packMaxParallel)` |
+| `maxParallel` | the repository's `maxParallel`, when set |
 | `spec` | spec with `AC-n` acceptance criteria; Analyze returns the ids, and a spec without any stops the run before Implement |
 | `requireAc` | `false` lets a spec without AC ids through (default `true` when `spec` is given) |
 | `coreRoot` | the core plugin root; the plan reviewer and the final reviewer run `bin/trace.py` from it, and without it trace is recorded as `not run` |
@@ -184,6 +194,19 @@ The entry skill passes the pack's traceability and gate settings to the workflow
 | `commands` | the pack's `coverageDiff` and `mutationDiff`; without both there is no Quality gates phase |
 | `packRoot` | fills `{packRoot}` in those commands |
 | `gateMinutes` | time budget per gate, default 15; a gate past it is `not run: budget` |
+| `resume` | `{ approved: [{ id, commits }], head, base }` from `run-state.json`: approved tasks whose commits are still on the branch are skipped |
+
+Specs written by the entry skill list `## Acceptance criteria` as `AC-1…` in EARS form, every plan task names
+its criteria on an `AC:` line, and every test for a criterion carries its id the pack's way (`[Trait("AC",
+"AC-3")]` in .NET); the `quick` route runs `bin/trace.py` before its commit.
+
+After every workflow return the entry skill writes `<projectDir>/.superpowers/sdd/run-state.json` (`status`,
+`route`, `tasks`, `head`, `range`, `openFindings`, `openQuestions`, `waves`, `gates`) and shows one stop
+report in the session: the route, status, branch, commit range, tasks, gates and deferred minors, and for
+`blocked`, `contradiction`, `unstable` and `plan_rejected` every pending decision with the exact answer that
+resumes the run (`T2: <answer>`, `T2: brief`, `T2: park`, `fix plan` …). An answer, or `--resume`, starts a
+fresh run with `args.resume`, so approved tasks are not run again even after the plan was edited. `done` ends
+with the branch name and "not pushed".
 
 After the last task the gates run on the branch diff; surviving mutants and uncovered changed lines get one
 `gapTests` wave and a rerun on those files, and what stays open reaches the final review as important findings.
