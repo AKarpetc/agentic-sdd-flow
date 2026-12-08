@@ -87,8 +87,8 @@ def _pack_priority(pack):
     return DEFAULT_PRIORITIES.get(pack.get("name", ""), 0)
 
 
-def _matches_pack(project_dir, pack):
-    patterns = pack.get("detect") or []
+def _matches_pack(project_dir, pack, key="detect"):
+    patterns = pack.get(key) or []
     if not patterns or not os.path.isdir(project_dir):
         return False
     entries = os.listdir(project_dir)
@@ -114,6 +114,8 @@ def select_pack(project_dir, packs, forced_pack=None):
         return None, f"Requested pack '{wanted}' not found (available: {available})."
 
     matched = [pack for pack in packs if _matches_pack(project_dir, pack)]
+    if not matched:  # `detectFallback` markers (a folder of bare scripts) count only when no pack claims the folder
+        matched = [pack for pack in packs if _matches_pack(project_dir, pack, "detectFallback")]
     if not matched:
         return None, f"No language pack matched project directory '{project_dir}'."
 
