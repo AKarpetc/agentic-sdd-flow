@@ -103,6 +103,7 @@ work (fix rounds).
   "headSha": "<full sha>",
   "files": ["<path>"],
   "concerns": "<one paragraph or empty>",
+  "deviations": "<plan-versus-code differences the brief or the spec settles, or empty>",
   "questions": ["<only for needs_context / blocked>"],
   "reportPath": "<path>",
   "red": { "test": "<Class.Method>", "output": "<literal tail of the failing run>", "passed": false },
@@ -118,3 +119,7 @@ retry with the same settings. `green.passed` is `true` only when that run passed
 pass reports `false` and says why in `concerns`. `blocked` means a material deviation or a missing precondition;
 `needs_context` means the brief is ambiguous or the new test passed before the change. Both carry
 `questions` or `concerns`.
+
+`concerns` is blocking: something a reviewer must look at, and it keeps the task's own review. A difference
+from the plan that the brief or the spec already settles — a behaviour change the spec requires, a file
+named differently — goes into `deviations` (what and why), never into `concerns`; the final review checks it.

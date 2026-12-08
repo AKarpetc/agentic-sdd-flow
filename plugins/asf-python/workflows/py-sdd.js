@@ -85,6 +85,7 @@ const REPORT = {
     headSha: { type: 'string' },
     files: { type: 'array', items: { type: 'string' } },
     concerns: { type: 'string' },
+    deviations: { type: 'string' },
     questions: { type: 'array', items: { type: 'string' } },
     reportPath: { type: 'string' },
     contradictions: { type: 'array', items: {
@@ -221,6 +222,8 @@ const route = reviewOnly ? 'review' : light ? 'light' : 'standard'
 const rulings = [], deferred = [], done = [], openQuestions = [], minorDefects = []
 // Findings a per-task verifier judged not real, with its evidence: the final review and its verifier see them.
 const dismissed = []
+// Plan-versus-code differences the brief or the spec already settled, per task: informational, for the final review.
+const deviations = []
 // resume: { approved: [{ id, commits }], head, base?, patches? } from the session's run-state.json. Approved tasks
 // get no dispatch; a task with a patch from the stopped run applies it first.
 const resumeArgs = workflowArgs.resume && typeof workflowArgs.resume === 'object' ? workflowArgs.resume : {}
@@ -491,7 +494,7 @@ const greenOf = (r) => Boolean(r && (r.status === 'done' || r.status === 'done_w
 const askAbout = (id, r) => (r && (r.questions || []).length ? r.questions
   : [r ? r.concerns || `Task ${id} returned ${r.status} without questions or concerns: read its report and say how to go on.` : `Task ${id}: the task agent returned no report — rerun it, or say what to change first.`])
   .map(question => ({ task: id, question }))
-const TDD = 'Work test-first. Write the test the brief names (or the smallest one that pins the behaviour it asks for), run it and watch it fail for the reason the task names: the red run. Then write the production code and run the test again: the green run. Report both as `red` and `green` ({ test, output, passed }: the test name, the literal tail of the run and whether it passed), and the acceptance-criterion ids the test covers as `acIds`, with each id and the name of the test tagged for it as `acTests` ([{ id, test }]). If the new test passes before any production change, stop and return status needs_context with concerns "test green before change": the task is already done or the test is wrong.'
+const TDD = 'Work test-first. Write the test the brief names (or the smallest one that pins the behaviour it asks for), run it and watch it fail for the reason the task names: the red run. Then write the production code and run the test again: the green run. Report both as `red` and `green` ({ test, output, passed }: the test name, the literal tail of the run and whether it passed), and the acceptance-criterion ids the test covers as `acIds`, with each id and the name of the test tagged for it as `acTests` ([{ id, test }]). If the new test passes before any production change, stop and return status needs_context with concerns "test green before change": the task is already done or the test is wrong. A difference between the plan and your code that the brief or the spec already settles goes into \`deviations\` (what and why); \`concerns\` is only for something a reviewer must look at, and it keeps the per-task review.'
 
 // One plan task end to end: implement test-first, review, verify, fix. `ctx` carries the working directory, the
 // head the task starts from and the reports it inherits, so the same body can run in a separate worktree.
@@ -585,6 +588,7 @@ async function runTask(t, ctx) {
       return settle(true)
     }
     if (report.status === 'done_with_concerns') rulings.push({ task: t.id, status: 'done_with_concerns', concerns: report.concerns })
+    if (String(report.deviations || '').trim()) deviations.push({ task: t.id, text: String(report.deviations).trim() })
     if (!ran(report.red)) rulings.push({ task: t.id, stage: 'tdd', status: 'no_red_evidence' })
     head = report.headSha || head
   } else {
@@ -860,7 +864,7 @@ while (queue.length && !aborted) {
     rerun.push([t])
     taskState.set(t.id, { status: 'rerun', commits: [], ...(patch ? { patch } : {}) })
     rulings.push({ task: t.id, stage: 'integrate', status: 'rerun', patch })
-    for (const list of [done, minorDefects, dismissed]) for (let j = list.length - 1; j >= 0; j--) if (list[j].task === t.id) list.splice(j, 1)
+    for (const list of [done, minorDefects, dismissed, deviations]) for (let j = list.length - 1; j >= 0; j--) if (list[j].task === t.id) list.splice(j, 1)
   })
   if (rerun.length) log(`integrate ${ids}: task(s) ${rerun.map(([t]) => t.id).join(', ')} rerun alone on ${head}`)
   queue.unshift(...rerun)
@@ -992,7 +996,9 @@ These tasks skipped the per-task review (small, test-first, green, a tagged test
 ${skippedReview.map(id => { const t = tasks.find(x => x.id === id); return `- task ${id}: ${t.title}; brief ${t.briefPath}; report ${reportPaths.get(id) || reportOf(id)}` }).join('\n')}` : ''}${tracing ? `
 Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\`. Every line it prints (such as "AC-3 has no test") is a finding of severity important and kind defect, file ${spec}, with the printed line as the issue: the fix wave adds that test, tagged with the criterion id. ${TRACE_EXIT}` : ''}${gateFindings.length ? `
 The quality gates left these gaps open after a gap-tests wave; return each as an important finding with the id given, unless the branch head already closes it:
-${gateFindings.map(describe).join('\n')}` : ''}${dismissed.length ? `
+${gateFindings.map(describe).join('\n')}` : ''}${deviations.length ? `
+The task agents recorded these differences from the plan as settled by the brief or the spec; check that each one holds:
+${deviations.map(d => `- task ${d.task}: ${d.text}`).join('\n')}` : ''}${dismissed.length ? `
 Per-task verifiers judged these findings not real. Do not raise one again unless you have evidence its verifier did not see; then return it with the id given and that evidence in the issue:
 ${dismissed.map(d => `${describe(d)} · verifier: ${d.evidence}`).join('\n')}` : ''}`),
     { schema: VERDICT, label: 'final-review' })

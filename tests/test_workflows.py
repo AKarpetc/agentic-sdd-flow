@@ -477,6 +477,27 @@ class ReviewSkip(unittest.TestCase):
         _, calls = self.run_one(ac_ids=("AC-1", "AC-9"))
         self.assertIn("review#1.0", [c["label"] for c in calls])
 
+    def test_a_report_with_only_deviations_skips_and_the_final_review_lists_them(self):
+        deviation = "the spec requires 409 for a shipped order where the plan said 400; followed the spec"
+        result, calls = self.run_one(impl=[{**tagged_report("h1", "/tmp/p/r1.md"), "deviations": deviation}])
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "final-review"])
+        self.assertEqual(result["status"], "done", result["rulings"])
+        final = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
+        self.assertIn("task 1: " + deviation, final)
+        self.assertIn("deviations", [c["prompt"] for c in calls if c["label"] == "impl#1"][0])
+
+    def test_a_reviewed_task_hands_its_deviations_to_the_final_review_too(self):
+        deviation = "kept the old route name the consumer note pins"
+        _, calls = self.run_one(files=["src/Controllers/OrdersController.cs"],
+                                impl=[{**tagged_report("h1", "/tmp/p/r1.md"), "deviations": deviation}])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+        self.assertIn("task 1: " + deviation, [c["prompt"] for c in calls if c["label"] == "final-review"][0])
+
+    def test_a_report_with_concerns_and_deviations_keeps_the_review(self):
+        _, calls = self.run_one(impl=[{**tagged_report("h1", "/tmp/p/r1.md"), "deviations": "renamed a helper",
+                                       "concerns": "the retry window is untested"}])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
     def test_a_report_with_concerns_keeps_the_review(self):
         _, calls = self.run_one(impl=[{**tagged_report("h1", "/tmp/p/r1.md"), "concerns": "the fixture is shared"}])
         self.assertIn("review#1.0", [c["label"] for c in calls])
@@ -1351,6 +1372,8 @@ class ImplementerContracts(unittest.TestCase):
                 self.assertIn("`git worktree add -b` it gives", text)
                 self.assertIn("the report file and the run journal it names", text)
                 self.assertIn('"passed": true', text)
+                self.assertIn('"deviations":', text)
+                self.assertIn("`concerns` is blocking", text)
 
 
 class QualityGatesSkill(unittest.TestCase):
