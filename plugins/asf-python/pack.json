@@ -1,0 +1,67 @@
+{
+  "name": "asf-python",
+  "version": "0.1.0",
+  "language": "python",
+  "detect": ["pyproject.toml", "requirements*.txt", "setup.py", "setup.cfg", "Pipfile", "tox.ini", "pytest.ini"],
+  "detectFallback": ["*.py"],
+  "projectMarkers": ["pyproject.toml", "setup.py", "setup.cfg", "requirements*.txt"],
+  "priority": 20,
+  "entrySkill": "asf-python:py-feature",
+  "workflow": "asf-python:py-sdd",
+  "roles": {
+    "implementer": "agentic-sdd-flow:implementer",
+    "reviewer": "asf-python:py-reviewer",
+    "tests": "asf-python:py-tests-writer",
+    "gapTests": "asf-python:py-tests-writer"
+  },
+  "sourceGlobs": ["**/*.py", "**/*.pyi"],
+  "excludeGlobs": ["**/.venv/**", "**/venv/**", "**/site-packages/**", "**/__pycache__/**", "**/build/**",
+                   "**/dist/**", "**/.tox/**", "**/.pytest_cache/**", "**/.mypy_cache/**", "**/*.egg-info/**"],
+  "commands": {
+    "build": "python3 {packRoot}/scripts/pyrun.py build",
+    "test": "python3 {packRoot}/scripts/pyrun.py test",
+    "testOne": "python3 {packRoot}/scripts/pyrun.py test {file}",
+    "lint": "python3 {packRoot}/scripts/pyrun.py lint",
+    "typecheck": "python3 {packRoot}/scripts/pyrun.py typecheck",
+    "coverageDiff": "python3 {packRoot}/scripts/pyrun.py coverage-diff --base {base} --out {out}",
+    "mutationDiff": "python3 {packRoot}/scripts/pyrun.py mutation-diff --base {base} --out {out}"
+  },
+  "maxParallel": 3,
+  "risk": {
+    "contract": ["**/openapi*.json", "**/openapi*.yaml", "**/openapi*.yml", "**/schemas.py", "**/api/models/**",
+                 "**/py.typed", "**/*.proto"],
+    "migration": ["**/alembic/**", "**/migrations/**", "**/*.sql"],
+    "store": ["**/schema.py", "**/store.py", "**/models.py", "**/db.py"],
+    "publicEntry": ["**/__main__.py", "**/cli.py", "**/routes/**", "**/api.py", "**/server.py", "**/main.py",
+                    "**/app.py"],
+    "internalEntry": ["**/jobs/**", "**/handlers/**", "**/tasks/**", "**/worker*.py", "**/consumers/**"],
+    "infra": ["**/Dockerfile*", "**/*.plist", "**/.gitlab-ci.yml", ".github/workflows/**", "**/serverless.yml",
+              "**/function.json", "**/template.yaml", "**/deploy.sh"]
+  },
+  "riskKeywords": {
+    "contract": ["openapi", "contract", "public api", "webhook", "output format", "json output", "cli flag"],
+    "migration": ["migration", "alembic", "backfill", "existing rows", "alter table"],
+    "store": ["new table", "new column", "create table", "sqlite", "database", "state file"],
+    "publicEntry": ["endpoint", "route", "subcommand", "command line"],
+    "internalEntry": ["handler", "worker", "cron", "consumer", "background job", "scheduled"],
+    "infra": ["dockerfile", "launchd", "pipeline", "deploy", "secret", "environment variable", "new dependency"]
+  },
+  "testGlobs": ["**/test_*.py", "**/*_test.py", "**/tests/**", "**/conftest.py"],
+  "acTag": { "pattern": "(?:@pytest\\.mark\\.ac\\(\\s*[\"']|\\bdef\\s+test_)(AC-\\d+|ac\\d+)(?=[\"'_])" },
+  "gate": {
+    "mode": "advisory",
+    "budgetSeconds": 3,
+    "targetVersion": "py39",
+    "block": ["E9", "F", "B", "E722", "S110", "S112", "S602", "ASF100"],
+    "report": ["BLE", "DTZ", "UP", "ASF101"]
+  },
+  "navigation": "lsp",
+  "workflowText": {
+    "review": "Then review the printed diff file per your review instructions (the py-reviewer checklist), using the LSP tool (definitions, references, hover, diagnostics) before grep.",
+    "scopedReview": "Do not re-read the full py-reviewer checklist",
+    "contextSources": "   - **Project layout**: `pyproject.toml` (`requires-python`, `[project]` dependencies, `[tool.pytest.ini_options]`, `[tool.ruff]`) or `requirements*.txt`, the package directories, the entry modules (`__main__.py`, `cli.py`) and the virtualenv the project uses (`.venv/bin/python` when present).\n   - **Packages that decide conventions**: the test runner (pytest or stdlib `unittest`) and how tests are discovered, the HTTP client, pydantic or dataclasses, the project's ruff config if any.\n   - **Entry points**: the `main(argv)` functions and their argparse subcommands, the route modules, the jobs, for the modules the plan touches.",
+    "testRun": "Run the touched test files first with the project's runner (`python3 -m pytest -q <file>` where pytest is configured, else `python3 -m unittest <module>`), then the whole suite once with the project's test command; use the project's `.venv/bin/python` when it exists and install nothing new.",
+    "contextTools": "Use the LSP tool (document symbols, references, definitions) and read pyproject.toml or requirements*.txt of {solution} before grep: the packages, the entry modules, the dependencies",
+    "entryPoints": "the LSP tool and the entry modules (__main__.py, cli.py, the routes)"
+  }
+}
