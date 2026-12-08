@@ -17,7 +17,7 @@
     "build": "dotnet build",
     "test": "dotnet test",
     "qualityGates": "/asf-dotnet:dotnet-quality-gates",
-    "coverageDiff": "dotnet test --collect:\"XPlat Code Coverage\" --results-directory {out}/cov && python3 -I {packRoot}/skills/dotnet-quality-gates/scripts/crap.py \"{out}/cov/*/coverage.cobertura.xml\" --repo {repo} --base {base}",
+    "coverageDiff": "dotnet test --collect:\"XPlat Code Coverage\" --results-directory {out}/cov -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.ExcludeByAttribute=GeneratedCodeAttribute && python3 -I {packRoot}/skills/dotnet-quality-gates/scripts/crap.py \"{out}/cov/*/coverage.cobertura.xml\" --repo {repo} --base {base}",
     "mutationDiff": "Gate 2 of /asf-dotnet:dotnet-quality-gates (Stryker per changed project into {out}/stryker-<Project>), then python3 -I {packRoot}/skills/dotnet-quality-gates/scripts/survivors.py \"{out}/stryker-*/reports/mutation-report.json\" --repo {repo}"
   },
   "maxParallel": 3,

@@ -2,6 +2,8 @@
 
 CRAP = complexity^2 * (1 - coverage)^3 + complexity, coverage = covered lines / coverable lines.
 Exit code 1 when a method over the threshold is new, or has a changed line no test runs.
+Members the compiler writes are left out: unspeakable names such as a record's `<Clone>$`, and any method whose
+every line is the type's declaration line (a record's copy constructor, `PrintMembers`, equality members).
 """
 
 import argparse
@@ -16,6 +18,9 @@ from collections import defaultdict
 STATE_MACHINE = re.compile(r"/<(?P<name>[^<>]+)>d__\d+$")
 NESTED_CLOSURE = re.compile(r"/<.*$")
 LOCAL_FUNCTION = re.compile(r"^<(?P<outer>[^<>]+)>g__(?P<name>[^|]+)\|")
+# Names only the compiler can give a method, such as a record's `<Clone>$`.
+UNSPEAKABLE = re.compile(r"^<[^<>]+>\$$")
+MODIFIERS = r"(?:(?:public|internal|private|protected|sealed|abstract|static|partial|readonly|file|unsafe|new|ref)\s+)*"
 
 
 def parse_args():
@@ -54,6 +59,26 @@ def method_key(class_name, method_name):
     return NESTED_CLOSURE.sub("", class_name) + "." + method_name
 
 
+def declaration_lines(path, class_name):
+    """Line numbers that declare the type, where a record's synthesized members get their sequence points."""
+    simple = re.sub(r"`\d+$", "", re.split(r"[./]", class_name)[-1])
+    pattern = re.compile(r"^\s*(?:\[.*\]\s*)*" + MODIFIERS + r"(?:record(?:\s+(?:class|struct))?|class|struct)\s+"
+                         + re.escape(simple) + r"\b")
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            return {number for number, text in enumerate(handle, 1) if pattern.match(text)}
+    except OSError:
+        return set()
+
+
+def compiler_generated(method, declaration):
+    """A member the compiler wrote: an unspeakable name, or every line on the type's declaration line."""
+    if UNSPEAKABLE.match(method.get("name", "")):
+        return True
+    lines = {int(line.get("number")) for line in method.iter("line")}
+    return bool(lines) and lines <= declaration
+
+
 def load(report_paths, repo):
     methods = {}
     for path in report_paths:
@@ -65,7 +90,10 @@ def load(report_paths, repo):
                 continue
             absolute = file_name if os.path.isabs(file_name) else os.path.join(sources[0] if sources else "", file_name)
             relative = os.path.relpath(absolute, repo)
+            declaration = declaration_lines(absolute, NESTED_CLOSURE.sub("", cls.get("name")))
             for method in cls.iter("method"):
+                if compiler_generated(method, declaration):
+                    continue
                 key = method_key(cls.get("name"), method.get("name"))
                 entry = methods.setdefault(key, {"file": relative, "complexity": 0, "hits": {}})
                 entry["complexity"] = max(entry["complexity"], int(method.get("complexity", "1")))

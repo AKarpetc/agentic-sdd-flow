@@ -28,11 +28,12 @@ Never add the tool to the repository's `.config/dotnet-tools.json`; every report
 ## Gate 1 — CRAP
 
 ```bash
-dotnet test "$REPO/<Solution>.sln" --collect:"XPlat Code Coverage" --results-directory $OUT/cov
+dotnet test "$REPO/<Solution>.sln" --collect:"XPlat Code Coverage" --results-directory $OUT/cov \
+  -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.ExcludeByAttribute=GeneratedCodeAttribute
 python3 -I ${CLAUDE_PLUGIN_ROOT}/skills/dotnet-quality-gates/scripts/crap.py "$OUT/cov/*/coverage.cobertura.xml" --repo "$REPO" --base $BASE
 ```
 
-Needs `coverlet.collector` in the test projects; without it, report gate 1 as not run — adding the package is a repository change the user approves. If some test projects need Docker, run each Docker-free test project instead of the solution; the script merges every report the glob matches.
+Needs `coverlet.collector` in the test projects; without it, report gate 1 as not run — adding the package is a repository change the user approves. If some test projects need Docker, run each Docker-free test project instead of the solution; the script merges every report the glob matches. Keep `CompilerGeneratedAttribute` out of `ExcludeByAttribute`: it drops async methods, lambdas and auto-properties from the report; `crap.py` leaves out the members the compiler writes on a record's declaration line itself.
 
 ## Gate 2 — mutations
 

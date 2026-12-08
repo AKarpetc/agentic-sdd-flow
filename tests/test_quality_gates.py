@@ -26,8 +26,85 @@ COBERTURA = """<?xml version="1.0"?>
 """
 
 
+RECORD_SOURCE = ["namespace Shop;", "", "/// <summary>Body of a request.</summary>",
+                 "internal sealed record TransitionRequest", "{", "    public string? To { get; init; }", "",
+                 "    public string? RequestId { get; init; }", "", "    public bool Equals(TransitionRequest? other)",
+                 "    {", "        return other is not null && To == other.To;", "    }", "",
+                 "    public override int GetHashCode() => To?.GetHashCode() ?? 0;", "}"]
+RECORD_COBERTURA = """<?xml version="1.0"?>
+<coverage><sources><source>{root}/</source></sources><packages><package><classes>
+  <class name="Shop.TransitionRequest" filename="TransitionRequest.cs">
+    <methods>
+      <method name="get_To" signature="()" complexity="1"><lines><line number="6" hits="5"/></lines></method>
+      <method name="get_RequestId" signature="()" complexity="1"><lines><line number="8" hits="0"/></lines></method>
+      <method name=".ctor" signature="(Shop.TransitionRequest)" complexity="1"><lines>
+        <line number="4" hits="0"/></lines></method>
+      <method name="&lt;Clone&gt;$" signature="()" complexity="1"><lines><line number="4" hits="0"/></lines></method>
+      <method name="PrintMembers" signature="(System.Text.StringBuilder)" complexity="2"><lines>
+        <line number="4" hits="0"/></lines></method>
+      <method name="get_EqualityContract" signature="()" complexity="1"><lines><line number="4" hits="0"/></lines></method>
+      <method name="ToString" signature="()" complexity="1"><lines><line number="4" hits="0"/></lines></method>
+      <method name="op_Equality" signature="(Shop.TransitionRequest,Shop.TransitionRequest)" complexity="2"><lines>
+        <line number="4" hits="0"/></lines></method>
+      <method name="Equals" signature="(Shop.TransitionRequest)" complexity="2"><lines>
+        <line number="11" hits="0"/><line number="12" hits="0"/><line number="13" hits="0"/></lines></method>
+      <method name="GetHashCode" signature="()" complexity="2"><lines><line number="15" hits="0"/></lines></method>
+    </methods>
+  </class>
+  <class name="Shop.Pricing" filename="Pricing.cs">
+    <methods>
+      <method name=".ctor" signature="(Shop.Pricing)" complexity="1"><lines><line number="2" hits="0"/></lines></method>
+    </methods>
+  </class>
+</classes></package></packages></coverage>
+"""
+
+
 def git(root, *args):
     subprocess.run(["git", "-C", root, *args], check=True, capture_output=True)
+
+
+class CompilerGenerated(unittest.TestCase):
+    """Members the compiler writes on a record's declaration line are not the branch's code."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = os.path.realpath(self._tmp.name)
+        with open(os.path.join(self.root, "TransitionRequest.cs"), "w", encoding="utf-8") as handle:
+            handle.write("\n".join(RECORD_SOURCE) + "\n")
+        with open(os.path.join(self.root, "Pricing.cs"), "w", encoding="utf-8") as handle:
+            handle.write("class Pricing {\n  public Pricing(Pricing other) { }\n}\n")
+        self.report = os.path.join(self.root, "coverage.cobertura.xml")
+        with open(self.report, "w", encoding="utf-8") as handle:
+            handle.write(RECORD_COBERTURA.format(root=self.root))
+
+    def test_record_members_on_the_declaration_line_are_left_out(self):
+        methods = crap.load([self.report], self.root)
+        self.assertEqual(sorted(k for k in methods if k.startswith("Shop.TransitionRequest.")), [
+            "Shop.TransitionRequest.Equals", "Shop.TransitionRequest.GetHashCode",
+            "Shop.TransitionRequest.get_RequestId", "Shop.TransitionRequest.get_To"])
+
+    def test_hand_written_members_keep_their_lines(self):
+        methods = crap.load([self.report], self.root)
+        self.assertEqual(sorted(methods["Shop.TransitionRequest.Equals"]["hits"]), [11, 12, 13])
+        self.assertIn("Shop.Pricing..ctor", methods)
+
+    def test_an_unreadable_source_still_drops_the_unspeakable_clone(self):
+        os.remove(os.path.join(self.root, "TransitionRequest.cs"))
+        methods = crap.load([self.report], self.root)
+        self.assertNotIn("Shop.TransitionRequest.<Clone>$", methods)
+        self.assertIn("Shop.TransitionRequest..ctor", methods)
+
+
+class CoverageCommand(unittest.TestCase):
+    def test_tool_generated_code_is_excluded_but_compiler_generated_is_kept(self):
+        with open(os.path.join(_paths.DOTNET_ROOT, "pack.json"), encoding="utf-8") as handle:
+            command = json.load(handle)["commands"]["coverageDiff"]
+        self.assertIn("DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.ExcludeByAttribute="
+                      "GeneratedCodeAttribute", command)
+        self.assertNotIn("CompilerGenerated", command)
+        self.assertLess(command.index("ExcludeByAttribute"), command.index("&&"))
 
 
 class Formula(unittest.TestCase):
