@@ -584,6 +584,10 @@ def main():
         import acceptance_python
         print(json.dumps(acceptance_python.check(args.task, meta, fixture, args.workspace, HERE, git_hygiene), indent=2))
         return
+    if fixture.get("kind") == "swift":
+        import acceptance_swift
+        print(json.dumps(acceptance_swift.check(args.task, meta, fixture, args.workspace, HERE, git_hygiene), indent=2))
+        return
     entry = fixture.get("entry") or fixture["services"][0]["name"]
     multi = len(fixture["services"]) > 1
     key = meta["key"]

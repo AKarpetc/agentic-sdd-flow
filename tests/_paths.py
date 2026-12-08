@@ -37,3 +37,6 @@ def hook_env(**extra):
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_DATA")}
     env.update(extra)
     return env
+
+SWIFT_ROOT = os.path.join(REPO_ROOT, "plugins", "asf-swift")
+SWIFT_SCRIPTS = os.path.join(SWIFT_ROOT, "scripts")

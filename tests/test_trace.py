@@ -137,3 +137,19 @@ class PlanMode(TraceCase):
     def test_a_plan_covering_every_criterion_passes(self):
         proc = self.trace("spec-table.md", "--plan", os.path.join(FIXTURES, "plan.md"), tests=None)
         self.assertEqual((proc.returncode, proc.stdout), (0, ""))
+
+
+class SwiftTags(TraceCase):
+    """asf-swift test names carry `AC3` (XCTest) or `AC-3` (Swift Testing); both count as `AC-3`."""
+
+    def test_xctest_names_and_swift_testing_titles_cover_the_criteria(self):
+        with open(os.path.join(_paths.SWIFT_ROOT, "pack.json"), encoding="utf-8") as handle:
+            swift = json.load(handle)
+        head = self.commit({"OrdersTests/CancelTests.swift":
+                            "final class CancelTests: XCTestCase {\n"
+                            "    func test_AC1_cancelsAPendingOrder() {}\n"
+                            "    func testAC2RefusesAShippedOrder() {}\n}\n",
+                            "Tests/CoreTests/RefundTests.swift": '@Test("AC-3: refunds the total") func ac3() {}\n'})
+        proc = self.trace("spec-list.md", "--diff", "%s..%s" % (self.base, head), "--pattern",
+                          swift["acTag"]["pattern"], tests=swift["testGlobs"])
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)

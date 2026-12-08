@@ -102,6 +102,22 @@ runs both. Until asf-typescript is installed from the marketplace, run the plugi
 
 | Task | Key | Feature | Planted bug the criteria expose |
 |---|---|---|---|
+| T14 | PAN-7 | **Swift, medium** — expiry status, labels and an "Expiring soon" section in an XcodeGen iOS app (`project.yml`, an app, a unit-test and a UI-test target) | `DayMath.calendarDays` divides seconds by 86 400 instead of counting calendar days, so 23:00 to 01:00 the next day is 0 days |
+| T15 | BIL-4 | **Swift, simple** — equal and weighted bill splits to the minor unit in a SwiftPM library | `Money.description` always prints two decimals: `¥10.00` for 1000 yen instead of `¥1000` |
+
+T14 and T15 run on Swift fixtures under `evals/fixtures/swift/<name>/`: `project/` is what the session gets,
+`brief.md` is the task, and `acceptance/` holds one XCTest class the session never sees; each test method is one
+check (9 for T14, 8 for T15). The checker (`acceptance_swift.py`) builds a package with `swift build --build-tests`
+and copies the hidden class into its test target for one `swift test --filter` run. The app's build is
+`xcodegen generate` + `xcodebuild build-for-testing` for the iOS simulator; its unit-level checks, and its own unit
+tests, run on macOS in a scratch SwiftPM package made of `Pantry/Core` and the test folder, because a simulator test
+run started from a headless session can hang on the simulator's test services. UI tests are not scored. The
+convention count is the asf-swift gate rules over the final tree. The plugin arm's entry point is
+`/asf-swift:swift-feature`; run it from the checkout with
+`--plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-swift`.
+
+| Task | Key | Feature | Planted bug the criteria expose |
+|---|---|---|---|
 | T16 | LOG-7 | **Python, medium** — a `report` subcommand on a stdlib CLI (`logstats`, pytest): per-path counts, 5xx errors, p50/p95, `--json`, `--min-count`, malformed lines and exit codes | `percentile` floors the nearest rank instead of ceiling it: p50 of `[10, 20, 30, 40]` is 30, not 20 |
 | T17 | LED-4 | **Python, simple** — a monthly summary, a summary CSV and row validation on a statement importer (`ledger`, stdlib `unittest`) | `parse_amount` ignores a leading minus: `-12.30` reads as `-11.70`, `-0.05` as `0.05` |
 
@@ -194,6 +210,10 @@ python3 evals/benchmark/run.py --language typescript --out results/bench-ts \
 # the Python tasks, plugin arm from the checkout
 python3 evals/benchmark/run.py --language python --out results/bench-py \
   --plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-python
+
+# the Swift tasks, plugin arm from the checkout
+python3 evals/benchmark/run.py --language swift --out results/bench-swift \
+  --plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-swift
 
 # a dry run: every cell's workspace, prompt (<cell>.prompt.md) and argv (<cell>.dry-run.json), no session;
 # --score-untouched also runs the checker on the untouched workspace

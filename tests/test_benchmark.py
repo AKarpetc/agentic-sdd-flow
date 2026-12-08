@@ -138,7 +138,8 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(set(arms), {"baseline", "plugin"})
         self.assertEqual(arms["baseline"]["settings"], {"enabledPlugins": {"agentic-sdd-flow@agentic-sdd-flow": False, "asf-dotnet@agentic-sdd-flow": False,
                                                                            "asf-typescript@agentic-sdd-flow": False,
-                                                                           "asf-python@agentic-sdd-flow": False}})
+                                                                           "asf-python@agentic-sdd-flow": False,
+                                                                           "asf-swift@agentic-sdd-flow": False}})
         self.assertIsNone(arms["plugin"]["settings"])
         self.assertIn("superpowers:", arms["baseline"]["instruction"])
         self.assertIn("/asf-dotnet:dotnet-feature", arms["plugin"]["instruction"])
@@ -206,7 +207,7 @@ class Benchmark(unittest.TestCase):
 
     def test_checker_covers_every_task(self):
         acceptance = load("acceptance")
-        dotnet = {t for t in MANIFEST if acceptance.fixture_for(t).get("kind") not in ("node", "python")}
+        dotnet = {t for t in MANIFEST if acceptance.fixture_for(t).get("kind") not in ("node", "python", "swift")}
         self.assertEqual(set(acceptance.ACCEPTANCE), dotnet)
         self.assertEqual(set(acceptance.PLANTED), dotnet)
         for task, fn in acceptance.ACCEPTANCE.items():
@@ -392,6 +393,97 @@ class PythonFixtures(unittest.TestCase):
                         self.assertTrue(outcome["untouched"]["tests"]["ok"], "the fixture's own tests pass untouched")
                         workspace = outcome["cwd"]
                         self.assertFalse(os.path.exists(os.path.join(workspace, "acceptance_hidden")))
+
+
+SWIFT_TASKS = {t: m for t, m in MANIFEST.items() if m.get("language") == "swift"}
+
+
+class SwiftFixtures(unittest.TestCase):
+    """The Swift fixtures: a hidden XCTest class per task, wired so both arms start on a Swift project."""
+
+    def test_each_swift_task_has_a_fixture_with_a_hidden_class_outside_the_project(self):
+        run, acceptance_swift = load("run"), load("acceptance_swift")
+        self.assertEqual(set(SWIFT_TASKS), {"T14", "T15"})
+        layouts = set()
+        for task, meta in SWIFT_TASKS.items():
+            fixture = run.fixture_for(task)
+            with self.subTest(task=task):
+                self.assertEqual(fixture["kind"], "swift")
+                self.assertEqual(fixture["entrySkill"], "/asf-swift:swift-feature")
+                layouts.add(fixture["layout"])
+                project = os.path.join(BENCH, fixture["path"])
+                hidden = os.path.join(BENCH, fixture["acceptance"])
+                self.assertFalse(os.path.commonpath([project, hidden]) == project, "the session must not see the hidden suite")
+                self.assertTrue(os.path.isdir(os.path.join(project, fixture["unitTests"])))
+                klass, methods, _ = acceptance_swift.hidden_names(hidden)
+                self.assertTrue(klass.endswith("AcceptanceTests"))
+                self.assertGreaterEqual(len(methods), 8)
+                self.assertEqual(len(methods), len(set(methods)), "a test name is a check name and must be unique")
+                self.assertIn(meta["planted"], methods)
+        self.assertEqual(layouts, {"xcodegen", "package"})
+
+    def test_the_app_fixture_ships_its_generated_project_with_unit_and_ui_test_targets(self):
+        run = load("run")
+        project = os.path.join(BENCH, run.fixture_for("T14")["path"])
+        spec = open(os.path.join(project, "project.yml"), encoding="utf-8").read()
+        for kind in ("type: application", "type: bundle.unit-test", "type: bundle.ui-testing"):
+            self.assertIn(kind, spec)
+        self.assertTrue(os.path.isfile(os.path.join(project, "Pantry.xcodeproj", "project.pbxproj")))
+        self.assertTrue(os.path.isfile(os.path.join(project, "Package.swift")) is False)
+
+    def test_the_planted_bugs_are_in_the_fixtures(self):
+        run = load("run")
+        days = open(os.path.join(BENCH, run.fixture_for("T14")["path"], "Pantry", "Core", "DayMath.swift"), encoding="utf-8").read()
+        self.assertIn("timeIntervalSince(from) / 86_400", days, "T14 planted bug: seconds, not calendar days")
+        money = open(os.path.join(BENCH, run.fixture_for("T15")["path"], "Sources", "BillSplit", "Money.swift"), encoding="utf-8").read()
+        self.assertIn("magnitude / 100", money, "T15 planted bug: two decimals for every currency")
+
+    def test_prompts_name_the_swift_entry_point_and_the_brief(self):
+        run = load("run")
+        arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
+        prompt = run.prompt_for("T15", arms["plugin"])
+        self.assertIn("/asf-swift:swift-feature BIL-4 Split a bill between people", prompt)
+        self.assertNotIn("dotnet", prompt.lower())
+        self.assertIn("`xcodebuild` at a time", prompt)
+        self.assertIn("superpowers:brainstorming", run.prompt_for("T14", arms["baseline"]))
+
+    def test_a_dry_run_writes_the_prompt_and_argv_of_both_arms_without_a_session(self):
+        import subprocess
+        import tempfile
+        from unittest import mock
+        run = load("run")
+        arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
+
+        def fake_workspace(root, name, task, overlay=None):
+            workspace = os.path.join(root, name)
+            shutil.copytree(os.path.join(BENCH, run.fixture_for(task)["path"]), workspace)
+            subprocess.run(["git", "init", "-q", workspace], check=True)
+            return workspace
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "prepare_workspace", fake_workspace), \
+                mock.patch.object(run, "run_session", side_effect=AssertionError("no session in a dry run")):
+            for task in SWIFT_TASKS:
+                for arm in ("baseline", "plugin"):
+                    outcome = run.dry_run(task, arm, arms[arm], tmp, None)
+                    self.assertTrue(os.path.isfile(os.path.join(tmp, "%s-%s.prompt.md" % (task, arm))))
+                    self.assertEqual(outcome["argv"][:2], ["claude", "-p"])
+                self.assertTrue(outcome["ready"]["entrySkillExists"])
+                self.assertTrue(outcome["ready"]["entryInPrompt"])
+
+    @unittest.skipUnless(shutil.which("swift"), "a Swift toolchain is needed")
+    def test_the_untouched_package_fails_every_hidden_check_and_keeps_no_hidden_file(self):
+        import tempfile
+        run, acceptance_swift = load("run"), load("acceptance_swift")
+        fixture = run.fixture_for("T15")
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = os.path.join(tmp, "ws")
+            shutil.copytree(os.path.join(BENCH, fixture["path"]), workspace)
+            result, checks, _ = acceptance_swift.check_package(workspace, fixture, os.path.join(BENCH, fixture["acceptance"]))
+            self.assertTrue(result["build"]["ok"])
+            self.assertTrue(result["tests"]["ok"])
+            self.assertEqual(len(checks), 8)
+            self.assertFalse(any(c["ok"] for c in checks))
+            self.assertEqual(sorted(os.listdir(os.path.join(workspace, fixture["unitTests"]))), ["MoneyTests.swift"])
 
 
 if __name__ == "__main__":

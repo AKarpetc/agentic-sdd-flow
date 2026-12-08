@@ -1,0 +1,64 @@
+{
+  "name": "asf-swift",
+  "version": "0.1.0",
+  "language": "swift",
+  "detect": ["project.yml", "Package.swift", "*.xcodeproj", "*.xcworkspace"],
+  "projectMarkers": ["project.yml", "Package.swift", "*.xcodeproj"],
+  "priority": 30,
+  "entrySkill": "asf-swift:swift-feature",
+  "workflow": "asf-swift:swift-sdd",
+  "roles": {
+    "implementer": "agentic-sdd-flow:implementer",
+    "reviewer": "asf-swift:swift-reviewer",
+    "tests": "asf-swift:swift-tests-writer",
+    "gapTests": "asf-swift:swift-tests-writer"
+  },
+  "sourceGlobs": ["**/*.swift"],
+  "excludeGlobs": ["**/build/**", "**/.build/**", "**/DerivedData/**", "**/Pods/**", "**/Carthage/**",
+                   "**/.swiftpm/**", "**/*.generated.swift"],
+  "commands": {
+    "generate": "xcodegen generate",
+    "build": "bash {packRoot}/scripts/swift-cmd.sh build {projectDir}",
+    "test": "bash {packRoot}/scripts/swift-cmd.sh test {projectDir}",
+    "testOne": "bash {packRoot}/scripts/swift-cmd.sh test {projectDir} {selection}",
+    "testUI": "bash {packRoot}/scripts/swift-cmd.sh test {projectDir} ui",
+    "lint": "bash {packRoot}/scripts/swift-cmd.sh lint {projectDir}",
+    "format": "xcrun swift format format --in-place {files}",
+    "coverageDiff": "bash {packRoot}/scripts/swift-cmd.sh coverage {projectDir} --base {base} --out {out}",
+    "mutationDiff": "bash {packRoot}/scripts/swift-cmd.sh mutation {projectDir} --base {base} --out {out}"
+  },
+  "maxParallel": 1,
+  "risk": {
+    "contract": ["**/Sources/**/Public/**", "**/*API*.swift", "**/*Client*.swift", "**/*DTO*.swift",
+                 "**/Networking/**"],
+    "migration": ["**/*.xcdatamodeld/**", "**/*Migration*.swift", "**/*Schema*.swift"],
+    "store": ["**/*Store.swift", "**/Model/**/*.swift", "**/Persistence/**", "**/*Container*.swift"],
+    "publicEntry": ["**/*App.swift", "**/*Intent*.swift", "**/*Widget*/**", "**/*Delegate*.swift",
+                    "**/Shared/**"],
+    "internalEntry": ["**/*ViewModel*.swift", "**/*Service*.swift", "**/*Coordinator*.swift"],
+    "infra": ["**/project.yml", "**/*.entitlements", "**/Info.plist", "**/*.xcconfig", "**/*.xcprivacy",
+              "**/Package.swift", "**/Package.resolved", ".gitlab-ci.yml", ".github/workflows/**",
+              "**/fastlane/**", "**/scripts/*.sh"]
+  },
+  "riskKeywords": {
+    "contract": ["public api", "codable", "codingkeys", "json format", "wire format", "url scheme", "deep link"],
+    "migration": ["migration", "versionedschema", "schemamigrationplan", "existing data", "rename a property"],
+    "store": ["swiftdata", "@model", "core data", "userdefaults", "keychain", "new property", "app group"],
+    "publicEntry": ["screen", "widget", "app intent", "notification", "deep link", "share extension"],
+    "internalEntry": ["view model", "service", "background task", "coordinator"],
+    "infra": ["project.yml", "entitlement", "signing", "info.plist", "new target", "deployment target",
+              "strict concurrency", "pipeline"]
+  },
+  "testGlobs": ["**/*Tests/**", "**/Tests/**", "**/UITests/**", "**/*Tests.swift"],
+  "acTag": { "pattern": "(?:\\bfunc\\s+test_?|@Test\\(\\s*\")(AC[-_]?\\d+)(?![0-9])" },
+  "gate": { "mode": "advisory", "budgetSeconds": 3 },
+  "navigation": "lsp",
+  "workflowText": {
+    "review": "Then review the printed diff file per your review instructions (the swift-reviewer checklist), using the LSP tool (definitions, references, hover, diagnostics from sourcekit-lsp) before grep.",
+    "scopedReview": "Do not re-read the full swift-reviewer checklist",
+    "contextSources": "   - **Project layout**: `project.yml` (XcodeGen targets, deployment target, `SWIFT_VERSION`, `SWIFT_STRICT_CONCURRENCY`), the generated `.xcodeproj` and its schemes, or `Package.swift` (products, targets, test targets, tools version); local packages the app depends on.\n   - **Frameworks that decide conventions**: SwiftUI or UIKit, Observation or `ObservableObject`, SwiftData or Core Data, Swift Testing (`@Test`, `#expect`) or XCTest for units, XCUITest for UI tests, the scheme's test targets.\n   - **Entry points**: the `@main` App type, the root views and their navigation, App Intents, widgets and extensions, for the modules the plan touches.",
+    "testRun": "Tests run one `xcodebuild` at a time on one simulator: run the touched test class (`swift-cmd.sh test <projectDir> unit:<Class>`, or `swift test --filter <Suite>` in a package), then the unit target once; regenerate with `xcodegen generate` only when a file was added, removed or `project.yml` changed.",
+    "contextTools": "Use the LSP tool (document symbols, references, definitions from sourcekit-lsp) and read project.yml or Package.swift of {solution} before grep: the targets, the schemes, the module graph",
+    "entryPoints": "the LSP tool, project.yml or Package.swift, and the @main App type"
+  }
+}

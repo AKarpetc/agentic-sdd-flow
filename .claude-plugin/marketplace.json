@@ -40,6 +40,15 @@
       "author": {
         "name": "Artyom Karpets"
       }
+    },
+    {
+      "name": "asf-swift",
+      "description": "Swift language pack for agentic-sdd-flow",
+      "version": "0.1.0",
+      "source": "./plugins/asf-swift",
+      "author": {
+        "name": "Artyom Karpets"
+      }
     }
   ]
 }
