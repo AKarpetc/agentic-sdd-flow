@@ -242,7 +242,32 @@ def report(name, introduced, settings):
     return 0
 
 
+def scan(root, seconds_per_file=10):
+    """Every violation in the Swift files under `root`, each with its repository-relative `file`."""
+    result = []
+    for directory, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in ("build", "DerivedData", "Pods"))
+        for name in sorted(filenames):
+            path = os.path.join(directory, name)
+            rel = os.path.relpath(path, root)
+            if not is_source(rel):
+                continue
+            try:
+                with open(path, encoding="utf-8-sig") as handle:
+                    text = handle.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            for item in findings(text, path, is_test(rel), time.monotonic() + seconds_per_file):
+                result.append(dict(item, file=rel))
+    return result
+
+
 def main():
+    if sys.argv[1:2] == ["--scan"]:
+        items = scan(os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "."))
+        for item in items:
+            print("%s:%s [%s] %s" % (item["file"], item["line"], item["rule"], item["message"]))
+        return 1 if items else 0
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):

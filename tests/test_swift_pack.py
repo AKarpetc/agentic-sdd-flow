@@ -65,6 +65,13 @@ class Manifests(unittest.TestCase):
         self.assertLess(swift, load_json(DOTNET, "pack.json")["priority"])
         self.assertGreater(swift, load_json(TS, "pack.json")["priority"])
 
+    def test_commands_reach_scripts_the_pack_ships(self):
+        commands = load_json(SWIFT, "pack.json")["commands"]
+        for name, command in commands.items():
+            for rel in re.findall(r"\{packRoot\}/([^\s\"']+)", command):
+                with self.subTest(command=name):
+                    self.assertTrue(os.path.isfile(os.path.join(SWIFT, rel)), rel)
+
     def test_roles_use_the_core_implementer_and_the_pack_reviewer_and_tests_writer(self):
         roles = load_json(SWIFT, "pack.json")["roles"]
         self.assertEqual(roles["implementer"], "agentic-sdd-flow:implementer")
