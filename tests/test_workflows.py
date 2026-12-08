@@ -681,5 +681,29 @@ class QualityGates(unittest.TestCase):
         self.assertEqual(result["gates"]["coverage"], "not run")
 
 
+class QualityGatesSkill(unittest.TestCase):
+    """The core skill the gate agent follows matches what the workflow fills in and reads back."""
+
+    def setUp(self):
+        with open(os.path.join(_paths.CORE_ROOT, "skills", "quality-gates", "SKILL.md"), encoding="utf-8") as handle:
+            self.text = handle.read()
+
+    def test_it_names_every_placeholder_the_workflow_fills(self):
+        for placeholder in ("{packRoot}", "{repo}", "{base}", "{out}", "coverageDiff", "mutationDiff"):
+            self.assertIn(placeholder, self.text)
+
+    def test_it_returns_the_gate_json_the_workflow_reads(self):
+        for key in ("coverage", "mutation", "crap", "reason", "survivors", "uncovered", "mutator", "not run"):
+            self.assertIn(key, self.text)
+        for reason in ("no mutation tool", "budget"):
+            self.assertIn(reason, self.text)
+        self.assertIn("gateMinutes", self.text)
+
+    def test_it_points_at_the_pack_implementation_and_stays_language_neutral(self):
+        self.assertIn("asf-dotnet:dotnet-quality-gates", self.text)
+        body = self.text.replace("asf-dotnet:dotnet-quality-gates", "")
+        self.assertEqual(re.findall(r"dotnet|stryker|coverlet|roslyn|nuget|csproj|xunit", body, re.IGNORECASE), [])
+
+
 if __name__ == "__main__":
     unittest.main()
