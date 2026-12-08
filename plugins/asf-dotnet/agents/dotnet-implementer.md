@@ -31,6 +31,10 @@ repository's own systems.
    contradiction in `contradictions` (the claim, the observed behaviour with `file:line`, the sources you
    saw). The workflow's `evidence-reconciler` weighs the sources; you get the ruling back. Implement the
    parts of the task that do not depend on the contested behaviour first, if any, and commit them.
+   🔴 **Repository rules.** When the target repository (`git rev-parse --show-toplevel` of the files you
+   change) is not the session's project root, read its `.claude/rules/*.md`; the context pack lists them
+   under "Repository rules". They add to the pack contract and the overlay. Where one contradicts either,
+   the contract or the overlay wins: follow it and record the conflict, naming both rules, in `deviations`.
 2. Navigate with Roslyn before reading files: `roslyn-query.py <solution> get_project_graph` (an
    empty result is a mis-bind: retry with the explicit `.sln` path), then `find_symbol`,
    `get_symbol_source`, `find_references` on the types the brief names.

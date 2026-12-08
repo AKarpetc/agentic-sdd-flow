@@ -117,6 +117,7 @@ If the user already supplied these (project + diff/branches, and optionally a do
   - [references/rule-compliance-checklist.md](references/rule-compliance-checklist.md) — the per-clause enumeration used in Step 5.5
 
   Read them fresh every review; do not rely on remembered contents, and treat the rule files as authoritative wherever the checklist disagrees. Also locate the **nearest `.editorconfig`** for the changed files (closest wins unless `root = true`) — it is part of the rule set, not a suggestion.
+- 🔴 **Load the repository's own rules** — when the repository under review (`git -C <project-path> rev-parse --show-toplevel`) is not the session's project root, read its `.claude/rules/*.md` too. They add to the pack contract and the overlay: a breach is a `convention` finding that names the rule file. Where one contradicts the pack contract or the overlay, the contract or the overlay wins — report the conflict once as a `minor` `convention` finding naming both rules instead of flagging the code.
 - **Base branch fallback**: if `master` does not exist in the resolved repo, fall back to `main`, then to the repo's default branch — and say which you used.
 - **Docs path → review inputs**: if a docs path was given, read the docs/spec/requirements before Step 6 and use them as the source of truth when cross-referencing behavior (criterion 1 and *Verify against requirements*). If the default (no docs) was chosen, skip this and state in the High-Level Feedback that the review is code-only with no requirements to cross-reference against.
 - **Compute the diff scope**:
@@ -269,10 +270,12 @@ releases, and they need the reading to start over with that frame. So:
   slot and reads as padding.
 - **On a diff worth it — a migration, a cache path, a contract change, or more than ~10 changed files —
   run the pass in its own context.** Dispatch `asf-dotnet:code-reviewer` (or, in a workflow, a
-  general-purpose agent) with: the diff refs, the D-sections in scope, the deep-analysis checklist, and
-  the explicit instruction that the convention review is already done and must not be repeated. Merge its
+  general-purpose agent) with: the diff refs, the D-sections in scope, the deep-analysis checklist, the
+  repository rule files from Step 0, and the explicit instruction that the convention review is already done and must not be repeated. Merge its
   findings into the sections below. A fresh context is what makes the pass second rather than continued;
   it is also the single biggest difference between this review and the one CI runs.
+- **Apply the repository rules the checklist lacks.** A rule in the repository's `.claude/rules/*.md`
+  (Step 0) that no D-section covers is walked in this pass; its finding names the rule file as the source.
 - **An empty deep pass is a legitimate result** — but only after the D-sections were actually walked.
   Say which ones, so "nothing found" is a claim with evidence behind it, and never manufacture a marginal
   finding to fill the section.
@@ -338,6 +341,8 @@ When a caller asks for findings with a `severity` field (the `dotnet-sdd` and `a
 | 🧪 Tests & Docs Feedback | `important` when a required test or contract doc is missing; otherwise `minor` |
 | ⚠️ Refactoring Suggestions | `minor` (promote to `important` only when the pattern violation will break under a stated requirement) |
 | 💡 Minor Tweaks / Nitpicks | `minor` |
+
+A repository rule that conflicts with the pack contract or the overlay (Step 0) is reported once as a `minor` `convention` finding naming both rules.
 
 | `kind` | What it is |
 |---|---|

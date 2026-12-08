@@ -31,6 +31,10 @@ commands come from the context pack, or from the brief when there is none.
    contradiction in `contradictions` (the claim, the observed behaviour with `file:line`, the sources you
    saw). The workflow's `evidence-reconciler` weighs the sources; you get the ruling back. Implement the
    parts of the task that do not depend on the contested behaviour first, if any, and commit them.
+   🔴 **Repository rules.** When the target repository (`git rev-parse --show-toplevel` of the files you
+   change) is not the session's project root, read its `.claude/rules/*.md`; the context pack lists them
+   under "Repository rules". They add to the pack contract and the overlay. Where one contradicts either,
+   the contract or the overlay wins: follow it and record the conflict, naming both rules, in `deviations`.
 2. Navigate with the code navigation tools your context names (a language server, the pack's query
    script) before reading whole files; fall back to Grep and Read when there are none.
 3. **Red.** Write the test the brief names, or the smallest test that pins the behaviour the brief asks

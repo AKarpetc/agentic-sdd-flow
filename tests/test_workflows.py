@@ -1343,6 +1343,42 @@ class Models(unittest.TestCase):
                          {"plan-review": None, "reconcile#1": None})
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class RepositoryRules(unittest.TestCase):
+    """The context pack lists the target repository's rule files and every agent that changes or reviews code reads them."""
+
+    run_workflow = ReviewMode.run_workflow
+    analysis = PlanMode.analysis
+    POINTER = 'read every file listed under "Repository rules" in the context pack'
+
+    def test_the_pack_lists_the_rule_files_and_the_code_agents_are_pointed_at_them(self):
+        result, calls = self.run_workflow(SDD, PlanMode.args(self, skipPlanReview=False), {
+            "default": [self.analysis(task(1))],
+            "agentic-sdd-flow:plan-reviewer": [{"approved": True, "summary": "ok", "findings": []}],
+            "pack:impl": [report("h1", "/tmp/p/r1.md"), report("h2", "/tmp/p/r1.md")],
+            "agentic-sdd-flow:findings-verifier": [{"real": True, "confidence": "high", "evidence": "seen"}],
+        }, by_label={
+            "review#1.0": [{"approved": False, "findings": [finding("F1")], "addressed": []}],
+            "review#1.1": [{"approved": True, "findings": [], "addressed": [{"id": "F1", "addressed": True}]}],
+            "final-review": [APPROVED],
+        })
+        self.assertEqual(result["status"], "done", result["rulings"])
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("**Repository rules**", prompts["analyze"])
+        self.assertIn("`.claude/rules/*.md`", prompts["analyze"])
+        self.assertIn("rev-parse --show-toplevel", prompts["analyze"])
+        for label in ("plan-review", "impl#1", "review#1.0", "fix#1.1", "review#1.1", "final-review"):
+            with self.subTest(label):
+                self.assertIn(self.POINTER, prompts[label])
+                self.assertIn("the contract or the overlay wins", prompts[label])
+                self.assertIn("minor `convention` finding naming both rules", prompts[label])
+
+    def test_the_pointer_names_no_language(self):
+        with open(SDD, encoding="utf-8") as handle:
+            line = [l for l in handle if l.startswith("const REPO_RULES")][0]
+        self.assertEqual(re.findall(r"dotnet|c#|typescript|swift|python|roslyn", line, re.IGNORECASE), [])
+
+
 class PlanReviewTrace(unittest.TestCase):
     """The plan reviewer traces the criteria also when the entry skill dispatches it outside the workflow."""
 

@@ -22,15 +22,20 @@ The project's own style comes first where it has one.
    changed file in full, not only the hunks. Note the shape from the files: `project.yml` → XcodeGen app (check that
    added or moved files and the regenerated `.xcodeproj` are both in the diff), `Package.swift` → package, the Swift
    language mode and `SWIFT_STRICT_CONCURRENCY` from the build settings.
-2. **Navigate semantically.** For each changed declaration, use the LSP tool: references (who calls it and how),
+2. **Repository rules.** When the repository under review (`git rev-parse --show-toplevel` of the changed files)
+   is not the session's project root, read its `.claude/rules/*.md`. They add to the pack contract and the overlay:
+   a breach is a `convention` finding that names the rule file. Where one contradicts the pack contract or the
+   overlay, the contract or the overlay wins — report the conflict once as a `minor` `convention` finding naming
+   both rules instead of flagging the code.
+3. **Navigate semantically.** For each changed declaration, use the LSP tool: references (who calls it and how),
    definition (what a called helper really does), hover (the inferred type and isolation at a boundary). Grep only
    for what the language server cannot answer (string keys, launch arguments, `project.yml` entries).
-3. **Run what is cheap, one build at a time.** A package: `swift build` and `swift test --filter <touched suites>`. An
+4. **Run what is cheap, one build at a time.** A package: `swift build` and `swift test --filter <touched suites>`. An
    app: `bash <asf-swift root>/scripts/swift-cmd.sh test <projectDir> unit:<TouchedClass>` (the plugin root is named in
    your injected context), through Bash with `timeout: 600000`. A red build or a failing test is a `defect`. Never
    start a second xcodebuild while one runs.
-4. **Walk the checklist** below over every changed line.
-5. **Report** in the shape the caller asks for (the workflow passes a JSON schema); otherwise use the format at the end.
+5. **Walk the checklist** below over every changed line.
+6. **Report** in the shape the caller asks for (the workflow passes a JSON schema); otherwise use the format at the end.
 
 ## Checklist
 
@@ -71,7 +76,8 @@ commented-out code; `print` left in.
 
 `kind`: `defect` (a reproducible wrong result, crash, race, data loss or security hole in changed code), `convention`
 (a rules-contract breach), `style` (taste). A defect is never below `important` unless it cannot be reached; a
-convention breach is at least `important`; `minor` is for style only. Every finding names the file and line, what is
+convention breach is at least `important`; `minor` is for style
+only and for the repository-rule conflict of step 2. Every finding names the file and line, what is
 wrong, why it matters and the fix.
 
 ## Report (when no schema is given)

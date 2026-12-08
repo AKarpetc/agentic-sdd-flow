@@ -309,9 +309,11 @@ const JOURNAL = `${SDD_DIR}/journal.md`
 // the pack (orientation, written once) and the journal (an append-only line per agent — what it did and
 // what it learned that the pack could not predict). Together they are this run's State object; the prompt
 // is the only channel through which a fresh agent can be pointed at them.
-const PACK = (dir = projectDir) => (contextPack ? `Context pack (produced this run; authoritative for the solution layout, packages, endpoints, DI, the test project and the build/test commands): ${contextPack}. Read it before you touch the repository and do not re-derive what it states — a hook refuses those calls anyway. Report any line of it you find to be wrong.\n` : '')
+const PACK = (dir = projectDir) => (contextPack ? `Context pack (produced this run; authoritative for the solution layout, packages, endpoints, DI, the test project and the build/test commands): ${contextPack}. Read it before you touch the repository and do not re-derive what it states — a hook refuses those calls anyway. Report any line of it you find to be wrong.\n` + REPO_RULES : '')
   + `Run journal: ${JOURNAL} — read it (it is short) before your first tool call; it is what the agents before you learned the hard way. When you finish, append exactly one line to it with Bash:\n  printf '%s\\n' "<agent> · <task or scope> · <what you changed or decided> · <what surprised you, or none>" >> ${JOURNAL}\nOne line, no re-writing of other lines, and only something the next agent would otherwise rediscover.\n`
   + worktreeNote(dir)
+// The target repository's own rule files, which a session started from a parent workspace never loads.
+const REPO_RULES = 'Repository rules: before you change or review code, read every file listed under "Repository rules" in the context pack; they add to the rules contract and the overlay, and where one contradicts either, the contract or the overlay wins and the reviewer reports the conflict once as a minor `convention` finding naming both rules.\n'
 // The pack and the journal describe the main checkout; an agent in a task's worktree reads them through this mapping.
 const worktreeNote = (dir) => (dir === projectDir ? '' : `You work in the git worktree ${dir}, not in the main checkout: every path and command under ${projectDir} in the context pack and the journal maps to ${dir} — the solution or project path you give the build and the code navigation tools too. The run files under ${SDD_DIR} (reports, journal, diagnoses, patches) stay where they are.\n`)
 // Extra reviewers from the repository's extensions review next to the pack reviewer; their findings carry an
@@ -371,6 +373,7 @@ ${TEXT.contextSources.split('{project}').join(project)}
    - **Build & test commands** that work in this repository, verified once by running them: the build command, the full test command, and the narrow-filter form for a single class.
    - **The plan's Global Constraints** section, copied verbatim.
    - **Files the plan touches**, one line each: path → which task, and whether it exists today.
+   - **Repository rules**: the paths of the \`.claude/rules/*.md\` files at \`git -C ${projectDir} rev-parse --show-toplevel\`, one per line, or "none".
    Keep it under 200 lines and mark anything you could not determine as \`unknown\` rather than guessing.
    Finally create the run journal ${projectDir}/.superpowers/sdd/journal.md with a one-line header
    (\`# Run journal — <task key> — one line per agent: agent · scope · what changed · what surprised me\`) and one line of your own.
@@ -746,7 +749,7 @@ async function runTask(t, ctx) {
     const escalate = rounds >= 4
     const riders = taskMinorDefects
     const fix = await agent(
-      `${RULES_PREAMBLE}${worktreeNote(dir)}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
+      `${RULES_PREAMBLE}${contextPack ? REPO_RULES : ''}${worktreeNote(dir)}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
        Fix round ${rounds}. Read your report file ${report.reportPath} first, then address exactly these findings:\n${blocking.map(describe).join('\n')}
        ${riders.length ? `Also fix these minor defects in the same pass — they do not get a round of their own:\n${riders.map(describe).join('\n')}` : ''}
        ${diagnosisNote}
@@ -1022,7 +1025,7 @@ ${dismissed.map(d => `${describe(d)} · verifier: ${d.evidence}`).join('\n')}` :
     if (wave.length) {
       phase('Fix')
       const fix = await agent(
-        `${RULES_PREAMBLE}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Final fix wave: address exactly these findings, re-run the covering tests, commit as "${taskKey}: Address final review findings". Stay on the checked-out branch.\n${wave.map(describe).join('\n')}`,
+        `${RULES_PREAMBLE}${contextPack ? REPO_RULES : ''}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Final fix wave: address exactly these findings, re-run the covering tests, commit as "${taskKey}: Address final review findings". Stay on the checked-out branch.\n${wave.map(describe).join('\n')}`,
         { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: 'final-fix' })
       if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
         rulings.push({ stage: 'final', status: fix ? fix.status : 'no_report', concerns: fix ? fix.concerns : '' })

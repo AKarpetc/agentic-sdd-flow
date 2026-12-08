@@ -21,14 +21,19 @@ overlay. The project's own style comes first where it has one.
 1. **Scope.** Take the diff you are given (`git diff <base>..<head>`, or the file the workflow printed). Read
    every changed file in full, not only the hunks. Note the platform from the files: `wrangler.*` → Worker,
    `manifest.yml` → Forge, `.tsx`/`.jsx` with React imports → React, `tsconfig.json` absent → JavaScript-only.
-2. **Navigate semantically.** For each changed export, use the LSP tool: references (who calls it and with what),
+2. **Repository rules.** When the repository under review (`git rev-parse --show-toplevel` of the changed files)
+   is not the session's project root, read its `.claude/rules/*.md`. They add to the pack contract and the overlay:
+   a breach is a `convention` finding that names the rule file. Where one contradicts the pack contract or the
+   overlay, the contract or the overlay wins — report the conflict once as a `minor` `convention` finding naming
+   both rules instead of flagging the code.
+3. **Navigate semantically.** For each changed export, use the LSP tool: references (who calls it and with what),
    definition (what a called helper really does), hover (the inferred type at a boundary). Grep only for what
    the language server cannot answer (config keys, strings, routes in `manifest.yml`).
-3. **Run what is cheap.** `npm run typecheck --if-present` and the touched test files (`npx vitest run <files>`),
+4. **Run what is cheap.** `npm run typecheck --if-present` and the touched test files (`npx vitest run <files>`),
    each through Bash with `timeout: 120000`. A red typecheck or a failing test is a `defect`. Do not install
    dependencies unless `node_modules` is missing; then `npm ci` once.
-4. **Walk the checklist** below over every changed line.
-5. **Report** in the shape the caller asks for (the workflow passes a JSON schema); otherwise use the format at
+5. **Walk the checklist** below over every changed line.
+6. **Report** in the shape the caller asks for (the workflow passes a JSON schema); otherwise use the format at
    the end.
 
 ## Checklist
@@ -69,7 +74,8 @@ ticket; commented-out code; new dependencies the task did not need.
 
 `kind`: `defect` (a reproducible wrong result, crash, leak, race or security hole in changed code), `convention`
 (a rules-contract breach), `style` (taste). A defect is never below `important` unless it cannot be reached;
-a convention breach is at least `important`; `minor` is for style only. Every finding names the file and line,
+a convention breach is at least `important`; `minor` is for style
+only and for the repository-rule conflict of step 2. Every finding names the file and line,
 what is wrong, why it matters and the fix.
 
 ## Report (when no schema is given)

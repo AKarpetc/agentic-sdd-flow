@@ -11,6 +11,12 @@ A consuming repository may add an **overlay contract** (`.claude/rules/OVERLAY-C
 path configurable in `.claude/agentic-sdd-flow.json`) with its own systems, services and
 infrastructure facts. The overlay extends these rules; it never relaxes them.
 
+🔴 **Repository rules.** Before changing or reviewing code in a repository that is not the session's
+project root, read that repository's own `.claude/rules/*.md` (at the git top-level of the files in
+scope). They add to the pack contract and the overlay. Where one contradicts the pack contract or the
+overlay, the contract or the overlay wins, and the reviewer reports the conflict once as a `minor`
+finding of kind `convention` naming both rules instead of flagging the code.
+
 ## Service first, minimal diff
 
 - 🔴 **The service's own style comes first.** Read the neighbouring code and follow its patterns
