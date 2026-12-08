@@ -43,5 +43,5 @@ When the change is shipped, `$OS archive <name>` merges its spec deltas into `op
 - Hovering a node lights its edges and neighbours. A node, edge or sequence message with a `drill` entry shows its hint, drills into a child diagram or opens a side panel with tabs — from 900px up it covers the right 40% of the diagram, which keeps its size and zoom; crumbs, ←, browser back and the hash `#drill=<id>/<id>&step=<n>` keep the level; going back to a level brings back its open panel and tab, step, pan and zoom. Diagrams with `steps` get ◀ ▶ and a step caption; Esc closes the panel, then leaves steps or fullscreen.
 - Element kinds get one palette in both themes and a legend under the diagram.
 - Task lists (`- [ ]`, `- [x]`) render as checkboxes.
-- `.md` links become `.html`. Links to files outside the build roots open in VS Code (`vscode://file/…`; `#L98` becomes the line).
+- `.md` links become `.html`. Web links (`http`, `https`) open in a new tab. Links to files outside the build roots open in VS Code (`vscode://file/…`; `#L98` becomes the line).
 - Fenced ` ```chart ` takes Chart.js JSON; invalid JSON gives a WARN and an inline error box. Annotation, value-label and zoom plugins load when the config uses them; a `drill` key opens rows on click.

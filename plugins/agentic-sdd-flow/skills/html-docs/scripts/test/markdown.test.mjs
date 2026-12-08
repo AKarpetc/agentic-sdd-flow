@@ -113,7 +113,14 @@ test('links go through rewriteHref and images through inlineImage', () => {
 test('file names in prose are not turned into links', () => {
   const r = renderMarkdown('See CLAUDE.md and https://example.com\n', ctx);
   assert.ok(!r.html.includes('http://CLAUDE.md'));
-  assert.match(r.html, /<a href="https:\/\/example\.com">/);
+  assert.match(r.html, /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer">/);
+});
+
+test('web links open in a new tab, links to other docs and to the editor stay in place', () => {
+  const r = renderMarkdown('[web](http://example.com/x#L4) [doc](b.md) [here](#part)\n', ctx);
+  assert.match(r.html, /<a href="http:\/\/example\.com\/x#L4" target="_blank" rel="noopener noreferrer">web<\/a>/);
+  assert.match(r.html, /<a href="b\.html">doc<\/a>/);
+  assert.match(r.html, /<a href="#part">here<\/a>/);
 });
 
 test('task list items render disabled checkboxes', () => {

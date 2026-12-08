@@ -108,12 +108,18 @@ function chartPoints(drill, config, line, errors) {
   return points;
 }
 
+const WEB_LINK = /^https?:\/\//i;
+
 const defaultLinkOpen = md.renderer.rules.link_open ?? ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
 md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
   const { href, warning } = rewriteHref(token.attrGet('href'), env.ctx);
   if (warning) env.warnings.push(warning);
   token.attrSet('href', href);
+  if (WEB_LINK.test(href)) {
+    token.attrSet('target', '_blank');
+    token.attrSet('rel', 'noopener noreferrer');
+  }
   return defaultLinkOpen(tokens, idx, options, env, self);
 };
 
