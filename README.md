@@ -4,7 +4,7 @@ Spec-driven agentic development flow as a Claude Code marketplace of two plugins
 
 | Plugin | What it ships |
 |---|---|
-| `agentic-sdd-flow` (core, `plugins/agentic-sdd-flow/`) | the deterministic implement → test → review → verify → fix workflow (`sdd`), the design pipeline (`architecture-design`), finding verification, debugging, plan and design review, the core contract, the overlay and routing injection, project extensions, `html-docs`, `bin/resolve.py` |
+| `agentic-sdd-flow` (core, `plugins/agentic-sdd-flow/`) | the deterministic test-first implement → review → verify → fix workflow (`sdd`), the design pipeline (`architecture-design`), finding verification, debugging, plan and design review, the core contract, the overlay and routing injection, project extensions, `html-docs`, `bin/resolve.py` |
 | `asf-dotnet` (.NET pack, `plugins/asf-dotnet/`) | opinionated C# conventions with a write gate, Roslyn-first specialist agents, the .NET skills, the `dotnet-feature` entry point and the `dotnet-sdd` alias of the core workflow |
 
 The pack depends on the core: installing `asf-dotnet` installs both.
@@ -169,8 +169,12 @@ reruns with `resumeFromRunId`); `code-reviewer` reviews every task and the whole
 When something does not work, the `debugger` agent runs before anyone changes code: it reproduces
 the symptom, tests one hypothesis at a time with Roslyn, writes a regression test and a diagnosis
 file, and returns a fix brief that `dotnet-implementer` executes. The `dotnet-sdd` workflow dispatches
-it on its own in two places — when `tests-writer` cannot get the tests green (Debug → Fix → Tests
-once more) and when a review fix round closes nothing (Debug before the next Fix).
+it on its own in two places — when a task ends without a passing green run (Debug → Fix; for a
+test-only task, Tests once more) and when a review fix round closes nothing (Debug before the next Fix).
+
+`dotnet-implementer` works test-first: it writes the failing test, reports the red run, writes the code
+and reports the green run. A code task gets no separate `tests-writer` run; `tests-writer` takes
+test-only and verification-only tasks and the `gapTests` role.
 
 Plugin agents and workflows register at session start: restart Claude Code after installing or
 updating the plugin.
@@ -179,7 +183,7 @@ updating the plugin.
 
 Workflow agents: `dotnet-implementer`, `findings-verifier`, `code-reviewer`, `plan-reviewer`, `design-reviewer`, `tests-writer`, `debugger`, `evidence-reconciler`, `design-simplicity`, `design-scalability`, `design-boundaries`, `design-judge`.
 Specialists: `dotnet-architect`, `api-designer`, `grpc-contracts`, `ef-core-specialist`, `postgres-specialist`, `tsql-specialist`, `migration-reviewer`, `security-auditor`, `performance-analyst`, `concurrency-specialist`, `devops-engineer`, `build-error-resolver`, `refactor-cleaner`, `test-quality-auditor`, `docs-sync`.
-The core ships `findings-verifier`, `plan-reviewer`, `design-reviewer`, `debugger`, `evidence-reconciler`, the four `design-*` lenses and judge, `docs-sync`, `migration-reviewer` and `postgres-specialist` as `agentic-sdd-flow:<name>`; every other agent is in the .NET pack as `asf-dotnet:<name>`. None can dispatch other agents. Specialists end with a Hand-offs section using the keys listed under *Company overlay*; workflow agents return JSON instead.
+The core ships `implementer` (the language-neutral test-first fallback for the implementer role), `findings-verifier`, `plan-reviewer`, `design-reviewer`, `debugger`, `evidence-reconciler`, the four `design-*` lenses and judge, `docs-sync`, `migration-reviewer` and `postgres-specialist` as `agentic-sdd-flow:<name>`; every other agent is in the .NET pack as `asf-dotnet:<name>`. None can dispatch other agents. Specialists end with a Hand-offs section using the keys listed under *Company overlay*; workflow agents return JSON instead.
 
 ## What the plugin enforces
 
