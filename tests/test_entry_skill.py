@@ -1,5 +1,6 @@
 """The entry skills size with size.py, write numbered criteria, and pass the resolved workflow args on."""
 
+import json
 import os
 import re
 import unittest
@@ -119,3 +120,56 @@ class RouteSteps(unittest.TestCase):
         self.assertEqual(text.count("--tier quick|light|mix|standard|deep"), 2)
         self.assertNotIn("--tier quick|light|standard|deep", text)
 
+
+PACK_ROOTS = (_paths.DOTNET_ROOT, _paths.TS_ROOT, _paths.PY_ROOT, _paths.SWIFT_ROOT)
+SHARED_REFERENCES = ("sizing.md", "acceptance-criteria.md", "stop-report.md")
+
+
+def entry_skill(pack_root):
+    """The pack's entry skill and its alias workflow, both named in pack.json."""
+    with open(os.path.join(pack_root, "pack.json"), encoding="utf-8") as handle:
+        pack = json.load(handle)
+    name = pack["entrySkill"].split(":", 1)[1]
+    return name, pack["workflow"], read(os.path.join(pack_root, "skills", name, "SKILL.md"))
+
+
+class SharedReferences(unittest.TestCase):
+    """Every pack's entry skill follows the core's sizing, criteria and stop-report references instead of a copy."""
+
+    def test_the_core_ships_the_shared_references_without_language_wording(self):
+        for name in SHARED_REFERENCES:
+            with self.subTest(name):
+                text = read(os.path.join(CORE_REFS, name))
+                self.assertEqual(re.findall(r"dotnet|roslyn|nuget|\.slnx?\b|csproj|xunit|\bnpm\b|pytest|xcode|\.cs\b",
+                                            text, re.IGNORECASE), [])
+
+    def test_every_entry_skill_points_at_the_core_references(self):
+        for root in PACK_ROOTS:
+            name, _, text = entry_skill(root)
+            with self.subTest(name):
+                for ref in SHARED_REFERENCES:
+                    self.assertIn("<coreRoot>/skills/feature/references/" + ref, text)
+                self.assertFalse(os.path.exists(os.path.join(root, "skills", name, "references", "stop-report.md")),
+                                 "the stop report lives in the core only")
+
+    def test_every_entry_skill_spreads_workflow_args_into_each_alias_call(self):
+        for root in PACK_ROOTS:
+            name, workflow, text = entry_skill(root)
+            with self.subTest(name):
+                calls = re.findall(r"Workflow\(\{ name: '%s', args: \{[^}]*\} \}\)" % re.escape(workflow), text)
+                self.assertEqual(len(calls), 3, "the mix, light and standard routes")
+                self.assertTrue(all(call.count("...workflowArgs") == 1 for call in calls), calls)
+                self.assertIn("mode: 'review'", text)
+                self.assertIn("mode: 'light'", text)
+
+    def test_every_entry_skill_sizes_traces_and_resumes_the_same_way(self):
+        for root in PACK_ROOTS:
+            name, workflow, text = entry_skill(root)
+            with self.subTest(name):
+                for needle in ("bin/resolve.py", "bin/size.py", "--pack-manifest <pack.manifest>", "bin/trace.py --spec",
+                               "--resume", ".superpowers/sdd/run-state.json", "--tier quick|light|mix|standard|deep",
+                               "## 4. Run state and resume", "evidence-reconciler"):
+                    self.assertIn(needle, text)
+                quick = text.split("## 3q.", 1)[1].split("## 3m.", 1)[0]
+                self.assertLess(quick.index("trace.py"), quick.index("Commit as"))
+                self.assertIn("`call.name` = `%s`" % workflow, text)

@@ -217,8 +217,8 @@ class AgentsAndSkills(unittest.TestCase):
         text = read(os.path.join(PY, "skills", "py-feature", "SKILL.md"))
         self.assertIn("bin/size.py", text)
         calls = re.findall(r"Workflow\(\{ name: 'asf-python:py-sdd', args: \{[^}]*\} \}\)", text)
-        self.assertEqual(len(calls), 2)
-        self.assertTrue(all("extensions" in call and "roles" in call for call in calls), calls)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(call.count("...workflowArgs") == 1 for call in calls), calls)
         self.assertIn("evidence-reconciler", text)
         self.assertNotRegex(text, r"npm|asf-typescript|ts-sdd")
 
