@@ -135,6 +135,80 @@ class Alias(unittest.TestCase):
         self.assertEqual(re.findall(r"dotnet|roslyn|nuget|csproj|xunit", text, re.IGNORECASE), [])
 
 
+def frontmatter(path):
+    text = read(path)
+    if not text.startswith("---\n"):
+        return None
+    block = text[4:text.find("\n---\n", 4)]
+    fields = {}
+    for match in re.finditer(r"^([A-Za-z_-]+):[ \t]*(.*)$", block, re.MULTILINE):
+        key, value = match.group(1), match.group(2).strip()
+        if value in (">", ">-", "|", "|-", ""):
+            tail = block[match.end():]
+            value = " ".join(line.strip() for line in tail.splitlines() if line.startswith((" ", "\t")))
+        fields[key] = value
+    return fields
+
+
+class AgentsAndSkills(unittest.TestCase):
+    def test_pack_roles_and_the_entry_skill_exist(self):
+        pack = load_json(TS, "pack.json")
+        for role, agent in pack["roles"].items():
+            plugin, name = agent.split(":", 1)
+            if plugin != "asf-typescript":
+                continue
+            with self.subTest(role=role):
+                self.assertTrue(os.path.isfile(os.path.join(TS, "agents", name + ".md")), agent)
+        plugin, skill = pack["entrySkill"].split(":", 1)
+        self.assertEqual(plugin, "asf-typescript")
+        self.assertTrue(os.path.isfile(os.path.join(TS, "skills", skill, "SKILL.md")))
+
+    def test_the_core_implementer_exists_once_the_core_ships_it(self):
+        core_agent = os.path.join(_paths.CORE_ROOT, "agents", "implementer.md")
+        if not os.path.isfile(core_agent):
+            self.skipTest("the core TDD implementer is not on this branch yet")
+        self.assertEqual(frontmatter(core_agent)["name"], "implementer")
+
+    def test_agents_are_named_after_their_files_and_cannot_dispatch(self):
+        agents = sorted(os.listdir(os.path.join(TS, "agents")))
+        self.assertEqual(agents, ["ts-reviewer.md", "ts-tests-writer.md"])
+        for name in agents:
+            fields = frontmatter(os.path.join(TS, "agents", name))
+            with self.subTest(agent=name):
+                self.assertEqual(fields["name"], name[:-3])
+                self.assertTrue(fields["description"])
+                tools = {tool.strip() for tool in fields["tools"].split(",")}
+                self.assertIn("LSP", tools)
+                self.assertFalse(tools & {"Agent", "Task", "Workflow"})
+        reviewer = frontmatter(os.path.join(TS, "agents", "ts-reviewer.md"))
+        self.assertNotIn("Write", reviewer["tools"])
+
+    def test_skills_are_named_after_their_directories(self):
+        skills = sorted(os.listdir(os.path.join(TS, "skills")))
+        self.assertEqual(skills, ["cloudflare-workers", "forge", "react", "ts-feature"])
+        for name in skills:
+            fields = frontmatter(os.path.join(TS, "skills", name, "SKILL.md"))
+            with self.subTest(skill=name):
+                self.assertEqual(fields["name"], name)
+                self.assertTrue(fields["description"])
+
+    def test_no_name_is_shipped_by_two_plugins(self):
+        def names(plugin, sub):
+            folder = os.path.join(plugin, sub)
+            return {e.split(".")[0] for e in os.listdir(folder)} if os.path.isdir(folder) else set()
+        for sub in ("agents", "skills", "workflows"):
+            with self.subTest(kind=sub):
+                self.assertEqual(names(TS, sub) & (names(DOTNET, sub) | names(_paths.CORE_ROOT, sub)), set())
+
+    def test_entry_skill_sizes_with_the_core_script_and_calls_the_alias(self):
+        text = read(os.path.join(TS, "skills", "ts-feature", "SKILL.md"))
+        self.assertIn("bin/size.py", text)
+        calls = re.findall(r"Workflow\(\{ name: 'asf-typescript:ts-sdd', args: \{[^}]*\} \}\)", text)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all("extensions" in call and "roles" in call for call in calls), calls)
+        self.assertIn("evidence-reconciler", text)
+
+
 inject = _paths.load_module("ts_inject_pack", os.path.join(_paths.TS_SCRIPTS, "inject-pack.py"))
 
 
