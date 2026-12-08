@@ -122,7 +122,7 @@ class RouteSteps(unittest.TestCase):
 
 
 PACK_ROOTS = (_paths.DOTNET_ROOT, _paths.TS_ROOT, _paths.PY_ROOT, _paths.SWIFT_ROOT)
-SHARED_REFERENCES = ("sizing.md", "acceptance-criteria.md", "stop-report.md")
+SHARED_REFERENCES = ("sizing.md", "acceptance-criteria.md", "stop-report.md", "standard-route.md")
 
 
 def entry_skill(pack_root):
@@ -173,3 +173,41 @@ class SharedReferences(unittest.TestCase):
                 quick = text.split("## 3q.", 1)[1].split("## 3m.", 1)[0]
                 self.assertLess(quick.index("trace.py"), quick.index("Commit as"))
                 self.assertIn("`call.name` = `%s`" % workflow, text)
+
+
+class StandardRoute(unittest.TestCase):
+    """The standard route writes spec and plan directly from a complete brief and reviews the plan once."""
+
+    def setUp(self):
+        self.text = " ".join(read(os.path.join(CORE_REFS, "standard-route.md")).split())
+
+    def test_a_complete_brief_skips_the_brainstorm_questions(self):
+        self.assertIn("states the behaviour completely", self.text)
+        self.assertIn("skip the `superpowers:brainstorming` questions", self.text)
+        self.assertIn("## Acceptance criteria", self.text)
+
+    def test_tasks_are_not_split_for_size_below_the_threshold(self):
+        self.assertIn("150 changed production lines", self.text)
+        self.assertIn("more than 12 files", self.text)
+
+    def test_one_plan_review_and_a_second_only_for_blocking_findings_from_a_fresh_agent(self):
+        self.assertIn("a second only for critical or important findings", self.text)
+        self.assertIn("fresh `agentic-sdd-flow:plan-reviewer`", self.text)
+        self.assertIn("prior verdict", self.text)
+        self.assertIn("Never `SendMessage`", self.text)
+
+    def test_every_standard_section_follows_the_reference(self):
+        for root in PACK_ROOTS:
+            name, _, text = entry_skill(root)
+            with self.subTest(name):
+                section = text.split("## 3s.", 1)[1].split("## 3d.", 1)[0]
+                self.assertIn("<coreRoot>/skills/feature/references/standard-route.md", section)
+                self.assertNotIn("dispatch the reviewer once more", section)
+
+    def test_the_plan_reviewer_rates_size_below_the_threshold_minor_at_most(self):
+        text = read(os.path.join(_paths.CORE_ROOT, "agents", "plan-reviewer.md"))
+        size = next(line for line in text.splitlines() if line.startswith("| Size |"))
+        self.assertIn("150 changed production lines", size)
+        self.assertIn("12 files", size)
+        self.assertIn("minor", size)
+        self.assertNotIn("≤ ~6 files", size)

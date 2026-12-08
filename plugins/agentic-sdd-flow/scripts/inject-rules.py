@@ -74,7 +74,7 @@ ROUTE_MEANING = {
     "quick": "the superpowers flow in this session (brainstorming → test-driven-development), no plugin agent",
     "mix": "superpowers writes it, then the pack's `sdd` workflow (`dotnet-sdd`) in `mode: 'review'` gates the branch",
     "light": "a short plan, then the pack's `sdd` workflow in `mode: 'light'`",
-    "standard": "brainstorm → plan → one plan review → the pack's `sdd` workflow",
+    "standard": "spec (brainstorm only when the brief leaves the behaviour open) → plan → one plan review → the pack's `sdd` workflow",
     "deep": "`architecture-design` first, then `standard`",
 }
 

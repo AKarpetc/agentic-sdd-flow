@@ -32,7 +32,7 @@ description: >
    route, the run state and the stop report.
 4. Print the resolve `warnings` (for example a top-level `handoffs` map that belongs under `extensions`) once, at the start.
 
-Every pack's entry skill follows the same three references in this skill's folder, read at
+Every pack's entry skill follows the same four references in this skill's folder, read at
 `<coreRoot>/skills/feature/references/<file>`; the pack skill adds only its language's commands, navigation,
 test idioms and AC tag form:
 
@@ -40,4 +40,6 @@ test idioms and AC tag form:
 - [acceptance-criteria.md](references/acceptance-criteria.md) — EARS criteria, plan `AC:` lines and the
   `bin/trace.py` check;
 - [stop-report.md](references/stop-report.md) — `run-state.json` after every workflow return, `--resume`, and the
-  report for every `status`.
+  report for every `status`;
+- [standard-route.md](references/standard-route.md) — the `standard` route's spec, plan sizing and plan review
+  before the workflow call.

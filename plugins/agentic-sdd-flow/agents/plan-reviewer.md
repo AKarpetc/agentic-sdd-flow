@@ -37,7 +37,7 @@ criterion has a task; exit code 2 is bad input (a spec without `AC-` ids, a wron
 |---|---|---|
 | Coverage | every spec requirement / acceptance criterion appears in at least one task; nothing in the plan is outside the spec | critical |
 | Order | a task never touches a file or symbol that a later task creates; dependencies are explicit | critical |
-| Size | one task = one implementer run: ≤ ~6 files, one commit, one verification | important |
+| Size | one task = one implementer run: one commit, one verification. Do not ask to split a task below ~150 changed production lines unless it touches more than 12 files | important above that size; "task too big" below it is at most minor |
 | Files | each task names the files it creates or modifies, with paths that exist (Glob) or are created by an earlier task | important |
 | Verification | each task says how it is proven (a test task or a named test run); a task adding behaviour without a test task is a gap | important |
 | Conventions | snippets and instructions obey the injected contract: DI constructor style matches the service, no `IOptions<T>`, NSubstitute + FluentAssertions 7, one type per file, no inline comments, `Result<T>` at the edge, Mediator vs MediatR per the service (check `get_nuget_packages`) | important (a plan that tells the implementer to violate the contract will be rejected at write time) |

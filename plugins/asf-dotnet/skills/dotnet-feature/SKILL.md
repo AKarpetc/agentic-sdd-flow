@@ -81,7 +81,7 @@ carries its id as `[Trait("AC", "AC-1")]` on the test method.
 | A `superpowers` (= `quick`) | 3q | the superpowers flow in this session, no plugin agent |
 | B `mix` | 3m | 3q, then `dotnet-sdd` in `mode: 'review'` on the branch |
 | C `agentic` — `light` | 3l | short plan → `dotnet-sdd` `mode: 'light'` |
-| C `agentic` — `standard` | 3s | brainstorm → plan → one plan review → `dotnet-sdd` |
+| C `agentic` — `standard` | 3s | spec (brainstorm only when the brief is open) → plan → one plan review → `dotnet-sdd` |
 | C `agentic` — `deep` | 3d | `architecture-design` first, then `standard` |
 
 ## 3q. `quick` — the superpowers flow, no plugin agents
@@ -116,7 +116,8 @@ The fastest writer and the gate the writer does not have. Nothing else.
 3. Gate it, with the design file as `spec` so the final review traces the criteria:
    `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { ...workflowArgs, project, projectDir, taskKey, mode: 'review', base, spec } })`.
    Review mode has no plan and no tasks: it reviews the whole branch once at full effort, sends every
-   critical or important defect through `findings-verifier`, runs one fix wave and a scoped re-review, and returns the same result shape as any other run.
+   critical or important defect through `findings-verifier`, runs one fix wave and a scoped re-review, and
+   returns the same result shape as any other run.
 4. Continue at step 4 (run state and resume).
 
 Use it when the change lives in one service but somebody else's code depends on its behaviour — the
@@ -134,27 +135,24 @@ a finished branch instead of three per plan task.
    fix wave — there is no per-task review loop and no plan review.
 3. Continue at step 4 (run state and resume).
 
-## 3s. `standard` — brainstorm, plan, full workflow
+## 3s. `standard` — spec, plan, one plan review, full workflow
 
-1. **Design** — invoke `superpowers:brainstorming` with the description and keep its approval gate. Its own
-   steps 4–5 (propose 2–3 approaches, present the design) carry the design and its `## Acceptance criteria`;
-   the design pipeline is for `deep`. If brainstorming itself concludes **spike** or **bounded**, drop to
-   `quick` and finish in this session.
-2. **Plan** — invoke `superpowers:writing-plans`, with an `AC:` line on every task. Save the plan as
-   `<plansDir>/<YYYY-MM-DD>-<TASK-KEY>.md` (`plansDir` from config, default `temp/plans/`, resolved from the
-   repository root — never inside the target project's tracked tree). When the skill offers its
-   **Execution Handoff** menu, do not show it.
-3. **Plan review — at most twice, and the second one is the last.** Dispatch
+🔴 Read `<coreRoot>/skills/feature/references/standard-route.md` and follow it for steps 1–3.
+
+1. **Design** — when the ticket already states the behaviour completely (endpoints, statuses, rules), skip
+   the brainstorming questions and write the spec with its `## Acceptance criteria` yourself. Otherwise invoke
+   `superpowers:brainstorming` with the description and keep its approval gate; the design pipeline is for
+   `deep`. If brainstorming concludes **spike** or **bounded**, drop to `quick` and finish in this session.
+2. **Plan** — invoke `superpowers:writing-plans`, with an `AC:` line on every task and tasks sized as the
+   reference sets out. Save the plan as `<plansDir>/<YYYY-MM-DD>-<TASK-KEY>.md` (`plansDir` from config,
+   default `temp/plans/`, resolved from the repository root — never inside the target project's tracked tree).
+   When the skill offers its **Execution Handoff** menu, do not show it.
+3. **Plan review — one round, a second only for critical or important findings.** Dispatch
    `agentic-sdd-flow:plan-reviewer` with the plan path, the spec path and `coreRoot`, and tell it to run
    `python3 <coreRoot>/bin/trace.py --spec <spec> --plan <plan>`: on exit code 1 each printed line is an important
-   finding of area `traceability`. Apply every critical and important
-   finding to the plan yourself and dispatch the reviewer once more (it verdicts the prior ids first).
-   🔴 **Do not dispatch a third time.** If the second pass still returns findings, apply them and execute —
-   only an unresolved `critical` (a task that cannot be implemented as written) buys one more round, and
-   then you say so in one line. A third round bought nothing measurable and cost 20 minutes of reviewer time
-   on the 2026-09-08 deep run, on a plan whose implementation was then cut short by the budget.
-   When it approves, pass `skipPlanReview: true` to the workflow — the workflow's own Plan review phase
-   would otherwise review the same plan a second time.
+   finding of area `traceability`. A second round goes to a fresh `plan-reviewer` with the prior verdict in its
+   prompt, never through `SendMessage` to the first one. When the plan is approved, pass `skipPlanReview: true`
+   to the workflow.
 4. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { ...workflowArgs, project, projectDir, plan, taskKey, spec, skipPlanReview: true } })`.
    (This skill's instructions are the user's opt-in for the Workflow tool.) If the runtime reports the name
    as unknown, the plugin was installed during this session — ask the user to restart Claude Code, then retry.

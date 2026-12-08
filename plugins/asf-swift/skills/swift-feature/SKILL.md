@@ -102,15 +102,19 @@ If a third production file opens, or brainstorming concludes the change is not b
    — each task test-first, then one whole-branch review with one fix wave.
 3. Continue at step 4 (run state and resume).
 
-## 3s. `standard` — brainstorm, plan, full workflow
+## 3s. `standard` — spec, plan, one plan review, full workflow
 
-1. `superpowers:brainstorming` with its approval gate; the spec ends in `## Acceptance criteria`. If it
-   concludes spike or bounded, drop to `quick`.
-2. `superpowers:writing-plans`, with an `AC:` line on every task; save the plan as
-   `<plansDir>/<YYYY-MM-DD>-<TASK-KEY>.md` and do not show its Execution Handoff menu.
-3. Plan review, at most twice: dispatch `agentic-sdd-flow:plan-reviewer` with the plan, the spec and `coreRoot`,
-   and tell it to run `python3 <coreRoot>/bin/trace.py --spec <spec> --plan <plan>`; apply its critical and
-   important findings yourself. When it approves, pass `skipPlanReview: true`.
+Steps 1–3 follow `<coreRoot>/skills/feature/references/standard-route.md`.
+
+1. A brief that states the behaviour completely (endpoints, statuses, rules) gets its spec with
+   `## Acceptance criteria` written directly, without the brainstorming questions; otherwise
+   `superpowers:brainstorming` with its approval gate. If it concludes spike or bounded, drop to `quick`.
+2. `superpowers:writing-plans`, with an `AC:` line on every task and tasks sized as the reference sets out; save
+   the plan as `<plansDir>/<YYYY-MM-DD>-<TASK-KEY>.md` and do not show its Execution Handoff menu.
+3. One plan review: dispatch `agentic-sdd-flow:plan-reviewer` with the plan, the spec and `coreRoot`, and tell it
+   to run `python3 <coreRoot>/bin/trace.py --spec <spec> --plan <plan>`. A second round only for critical or
+   important findings, from a fresh `plan-reviewer` with the prior verdict in its prompt. When it approves, pass
+   `skipPlanReview: true`.
 4. `Workflow({ name: 'asf-swift:swift-sdd', args: { ...workflowArgs, project, projectDir, plan, taskKey, spec, skipPlanReview: true } })`.
    `maxParallel` is 1: one simulator, one DerivedData. If the runtime does not know the name, the pack was
    installed during this session: ask the user to restart Claude Code. Continue at step 4 (run state and resume).
