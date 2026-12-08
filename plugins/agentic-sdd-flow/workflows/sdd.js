@@ -267,6 +267,16 @@ const DEFAULT_TEXT = {
 }
 const argText = workflowArgs.text && typeof workflowArgs.text === 'object' ? workflowArgs.text : {}
 const TEXT = { ...DEFAULT_TEXT, ...PACK_TEXT, ...argText }
+// Model per role or phase: writers and judges inherit the session model, mechanical and narrow stages run on
+// Sonnet. args.models = { <role or phase>: 'sonnet' | 'opus' | 'inherit' } overrides; the first key given wins, then the defaults.
+const DEFAULT_MODELS = { analyze: 'sonnet', integrate: 'sonnet', gates: 'sonnet', 'final-rereview': 'sonnet', 'verifier.narrow': 'sonnet' }
+const modelArgs = workflowArgs.models && typeof workflowArgs.models === 'object' ? workflowArgs.models : {}
+const modelOf = (...keys) => {
+  const chosen = keys.map(k => modelArgs[k]).find(v => typeof v === 'string' && v) || keys.map(k => DEFAULT_MODELS[k]).find(Boolean)
+  return chosen && chosen !== 'inherit' ? { model: chosen } : {}
+}
+// A minor finding or a convention/style one is a narrow lookup; a serious defect gets the session model.
+const verifierModel = (f) => modelOf('verifier', f.severity === 'minor' || f.kind === 'style' || f.kind === 'convention' ? 'verifier.narrow' : 'verifier.defect')
 const missingRoles = ['implementer', 'reviewer'].filter(role => !AGENT[role]).concat(AGENT.tests ? [] : ['tests or gapTests'])
 if (missingRoles.length) {
   log(`roles missing: ${missingRoles.join(', ')}`)
@@ -317,6 +327,7 @@ const mergeVerdicts = (verdicts) => {
            addressed: [...addressed].map(([id, ok]) => ({ id, addressed: ok })) }
 }
 const review = async (prompt, opts) => {
+  opts = { ...modelOf('reviewer'), ...opts }
   if (!EXTRA_REVIEWERS.length) return agent(prompt, { ...opts, agentType: AGENT.reviewer })
   const verdicts = await parallel([AGENT.reviewer, ...EXTRA_REVIEWERS].map((type, i) => () =>
     agent(prompt, { ...opts, agentType: type, label: i ? `${opts.label}+x${i}` : opts.label })))
@@ -359,7 +370,7 @@ ${TEXT.contextSources.split('{project}').join(project)}
    \`code\` when it changes production code, \`tests\` when the task only adds or repairs tests, \`verify\` when it only runs
    or inspects something already built (a smoke run, a coverage check, a documentation sweep with no code change).
    Report conflicts between tasks (same file, contradictory instructions) as strings.${acRequest}${resumeCheck}`,
-  { schema: TASKS, label: 'analyze' })
+  { schema: TASKS, label: 'analyze', ...modelOf('analyze') })
 if (!analysis) {
   log('analyze agent returned nothing')
   return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: ['The plan could not be analysed — check the plan path and rerun.'], finalVerdict: null, range: stopRange(resumeArgs.head), ...runState('') }
@@ -408,7 +419,7 @@ if (!skipPlanReview && !reviewOnly) {
     `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Plan: ${plan}. ${spec ? 'Spec: ' + spec + '.' : 'No spec file was given: review against the plan\'s own Goal/Context sections.'}
      Review the plan per your agent instructions and return the JSON verdict.${tracing ? `
      Acceptance traceability: run in Bash \`${tracePlan()}\`. Every line it prints (such as "AC-4 is not referenced by any task") is a blocking finding: return it with severity important, area traceability and the printed line as the issue, and approved=false. ${TRACE_EXIT}` : ''}`,
-    { agentType: AGENT.planReviewer, schema: PLAN_VERDICT, label: 'plan-review' })
+    { agentType: AGENT.planReviewer, ...modelOf('planReviewer'), schema: PLAN_VERDICT, label: 'plan-review' })
   const blockingPlan = planVerdict ? planVerdict.findings.filter(f => f.severity !== 'minor') : []
   if (!planVerdict) rulings.push({ stage: 'plan-review', status: 'no_verdict' })
   if (blockingPlan.length) {
@@ -496,7 +507,7 @@ async function runTask(t, ctx) {
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.
          ${answers[t.id] ? 'Answers to your earlier open questions: ' + JSON.stringify(answers[t.id]) : ''}
          ${previous && previous.status === 'escalate_model' ? 'A prior run returned escalate_model; this run has higher effort — read the report file first.' : ''}`,
-        { agentType: AGENT.implementer, schema: REPORT, label: `impl#${t.id}`, effort: previous && previous.status === 'escalate_model' ? 'high' : undefined })
+        { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: `impl#${t.id}`, effort: previous && previous.status === 'escalate_model' ? 'high' : undefined })
       if (r && r.status === 'escalate_model' && attempt === 0) { log(`task ${t.id}: escalate_model → retry with effort high`); previous = r; continue }
       report = r
     }
@@ -512,7 +523,7 @@ async function runTask(t, ctx) {
          Observed (what the code does): ${c.observed}
          Sources already noticed: ${(c.sources || []).join('; ') || 'none'}
          Reconcile per your agent instructions and return the JSON.`,
-        { agentType: AGENT.reconciler, schema: RECONCILIATION, label: `reconcile#${t.id}` })))
+        { agentType: AGENT.reconciler, ...modelOf('reconciler'), schema: RECONCILIATION, label: `reconcile#${t.id}` })))
       const rulingsForTask = contradictions.map((c, i) => ({ task: t.id, claim: c.claim, observed: c.observed, verdict: verdicts[i] ? verdicts[i].verdict : 'undecided', confidence: verdicts[i] ? verdicts[i].confidence : 'low', evidence: verdicts[i] ? verdicts[i].evidence : [], rationale: verdicts[i] ? verdicts[i].rationale : 'reconciler returned nothing', action: verdicts[i] ? verdicts[i].action : '', staleSources: verdicts[i] ? verdicts[i].staleSources : [], questions: verdicts[i] ? (verdicts[i].questions || []) : [] }))
       reconciled.push(...rulingsForTask)
       const forced = truth[t.id]
@@ -536,7 +547,7 @@ async function runTask(t, ctx) {
          Evidence: ${JSON.stringify(rulingsForTask.map(r => ({ verdict: r.verdict, rationale: r.rationale, action: r.action })))}
          ${TDD}
          ${commitRule}`,
-        { agentType: AGENT.implementer, schema: REPORT, label: `impl#${t.id}.reconciled` })
+        { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: `impl#${t.id}.reconciled` })
       if (redo) { report = { ...redo, red: redo.red || report.red, commits: [...(report.commits || []), ...(redo.commits || [])], contradictions: [] } }
     }
     if (!report || report.status === 'blocked' || report.status === 'needs_context' || report.status === 'escalate_model') {
@@ -570,7 +581,7 @@ async function runTask(t, ctx) {
      Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${dir} rev-parse HEAD\`). ${extra}`
   if (!code) {
     phase('Tests')
-    tests = await agent(testsPrompt('', true), { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
+    tests = await agent(testsPrompt('', true), { agentType: AGENT.tests, ...modelOf('tests'), schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
     head = (tests && tests.headSha) || head
     testsGreen = Boolean(tests && tests.status === 'done')
   }
@@ -583,7 +594,7 @@ async function runTask(t, ctx) {
     const diagnosis = await agent(
       `${RULES_PREAMBLE}${PACK(dir)}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
        ${symptom} Diagnose to root cause per your agent instructions, write ${SDD_DIR}/task-${t.id}-diagnosis.md and return the DIAGNOSIS JSON.`,
-      { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}` })
+      { agentType: AGENT.debugger, ...modelOf('debugger'), schema: DIAGNOSIS, label: `debug#${t.id}` })
     if (diagnosis && diagnosis.confidence !== 'low') {
       phase('Fix')
       const repair = await agent(
@@ -591,7 +602,7 @@ async function runTask(t, ctx) {
          Repair after diagnosis. Root cause: ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Files: ${diagnosis.files.join(', ')}. Verify with: ${diagnosis.verification}${diagnosis.reproduction ? ' (reproduction test: ' + diagnosis.reproduction + ' — keep it, it must pass)' : ''}.
          ${code ? "Run the task's tests after the repair and report the run as `green` ({ test, output, passed })." : ''}
          Commit as "${taskKey}: Fix ${t.title} after diagnosis". ${commitRule}`,
-        { agentType: AGENT.implementer, schema: REPORT, label: `repair#${t.id}` })
+        { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: `repair#${t.id}` })
       if (repair && repair.commits) report.commits.push(...repair.commits)
       if (repair && repair.headSha) head = repair.headSha
       if (code) {
@@ -600,7 +611,7 @@ async function runTask(t, ctx) {
       } else {
         phase('Tests')
         tests = await agent(testsPrompt(`A diagnosis-driven repair was just committed (${diagnosis.fixBrief}); re-run the suite and fill remaining gaps.`),
-          { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}.retry` })
+          { agentType: AGENT.tests, ...modelOf('tests'), schema: TESTS_DONE, label: `tests#${t.id}.retry` })
         head = (tests && tests.headSha) || head
         testsGreen = Boolean(tests && tests.status === 'done')
       }
@@ -668,7 +679,7 @@ async function runTask(t, ctx) {
     const votes = await parallel(candidates.map(f => () => agent(
       `${RULES_PREAMBLE}${PACK(dir)}Working directory: ${dir}. Diff range ${taskBase}..${head}. Verify this finding: ${JSON.stringify(f)}
        If it is real, also return severityAdjustment: the severity it deserves once you have seen the code (\`none\` to keep the reviewer's).`,
-      { agentType: AGENT.verifier, schema: VERIFY, label: `verify#${t.id}.${round}`, effort: 'low' })))
+      { agentType: AGENT.verifier, schema: VERIFY, label: `verify#${t.id}.${round}`, effort: 'low', ...verifierModel(f) })))
     const real = candidates.map((f, i) => {
       const vote = votes[i]
       if (!vote || !vote.real) { rulings.push({ task: t.id, stage: 'verify', noise: f, evidence: vote ? vote.evidence : 'verifier returned nothing' }); return null }
@@ -701,7 +712,7 @@ async function runTask(t, ctx) {
         `${RULES_PREAMBLE}${PACK(dir)}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
          The last fix round closed none of these review findings:\n${blocking.map(describe).join('\n')}
          Find out why (wrong root cause, wrong file, a test pinning the old behaviour, a finding that is not real) per your agent instructions, write ${SDD_DIR}/task-${t.id}-r${round}-diagnosis.md and return the DIAGNOSIS JSON.`,
-        { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}.${round}` })
+        { agentType: AGENT.debugger, ...modelOf('debugger'), schema: DIAGNOSIS, label: `debug#${t.id}.${round}` })
       if (diagnosis) {
         diagnosisNote = `Diagnosis (${diagnosis.confidence}): ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Verify with: ${diagnosis.verification}.`
         rulings.push({ task: t.id, stage: 'debug', round, rootCause: diagnosis.rootCause, confidence: diagnosis.confidence })
@@ -720,7 +731,7 @@ async function runTask(t, ctx) {
        For a defect, first write a failing test that reproduces it, then fix it, and report both runs as \`red\` and \`green\`.
        Re-run the tests that cover the changed files. Commit as "${taskKey}: Address review findings for ${t.title}". ${commitRule}
        ${escalate ? 'Previous rounds did not close these findings; read what was tried in the report and take a different approach.' : ''}`,
-      { agentType: AGENT.implementer, schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
+      { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
     if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
       rulings.push({ task: t.id, stage: 'fix', status: fix ? fix.status : 'no_report', concerns: fix ? fix.concerns : '' })
       openQuestions.push(...askAbout(t.id, fix))
@@ -793,7 +804,7 @@ while (queue.length && !aborted) {
   // Finished tasks land and every worktree goes, also when a task of the wave stopped the run.
   phase('Integrate')
   const ids = wave.map(t => t.id).join(',')
-  const integration = await agent(integratePrompt(wave, outcomes, waveHead), { schema: INTEGRATION, label: `integrate#${ids}`, effort: 'low' })
+  const integration = await agent(integratePrompt(wave, outcomes, waveHead), { schema: INTEGRATION, label: `integrate#${ids}`, effort: 'low', ...modelOf('integrate') })
   if (!integration) {
     rulings.push({ stage: 'integrate', status: 'no_report', tasks: wave.map(t => t.id) })
     openQuestions.push({ task: wave[0].id, question: `Integrating tasks ${ids} returned nothing: check the branch and ${projectDir}/.asf/wt/ by hand, then resume.` })
@@ -890,7 +901,7 @@ if (!aborted && noGateCommands) {
   gates = { coverage: 'not run', mutation: 'not run', reason: presetReasons.join('; '), survivors: [], uncovered: [], findings: [] }
 } else if (!aborted) {
   phase('Quality gates')
-  const first = settleGates(await agent(gatePrompt(runBase, finalHead), { schema: GATES, label: 'gates' }))
+  const first = settleGates(await agent(gatePrompt(runBase, finalHead), { schema: GATES, label: 'gates', ...modelOf('gates') }))
   let measured = first
   if (first.survivors.length || first.uncovered.length) {
     phase('Gap tests')
@@ -903,14 +914,14 @@ if (!aborted && noGateCommands) {
        Close them with tests only; do not change production code. An equivalent mutant (same observable behaviour) gets no test: name it in summary.
        ${TEXT.testRun}
        Commit as "${taskKey}: Add tests for quality gate gaps" on the checked-out branch. Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${projectDir} rev-parse HEAD\`).`,
-      { agentType: AGENT.gapTests, schema: TESTS_DONE, label: 'gap-tests' })
+      { agentType: AGENT.gapTests, ...modelOf('gapTests'), schema: TESTS_DONE, label: 'gap-tests' })
     if (!gap || gap.status === 'blocked') {
       rulings.push({ stage: 'gates', status: gap ? 'gap_tests_blocked' : 'gap_tests_no_report', note: gap ? gap.summary : 'gap-tests agent returned nothing' })
     } else {
       finalHead = gap.headSha || await sha('gap-head')
       phase('Quality gates')
       const files = [...new Set([...first.survivors, ...first.uncovered].map(g => g.file))]
-      const rerun = await agent(gatePrompt(runBase, finalHead, files), { schema: GATES, label: 'gates.rerun' })
+      const rerun = await agent(gatePrompt(runBase, finalHead, files), { schema: GATES, label: 'gates.rerun', ...modelOf('gates.rerun', 'gates') })
       measured = rerun ? mergeGates(first, settleGates(rerun)) : { ...first, reason: [first.reason, 'the gate rerun returned nothing'].filter(Boolean).join('; ') }
     }
   }
@@ -944,7 +955,7 @@ ${gateFindings.map(describe).join('\n')}` : ''}`),
     const votes = await parallel(candidates.map(f => () => agent(
       `${RULES_PREAMBLE}Working directory: ${projectDir}. Diff range ${runBase}..${finalHead}. Verify this finding: ${JSON.stringify(f)}
        If it is real, also return severityAdjustment: the severity it deserves once you have seen the code (\`none\` to keep the reviewer's).`,
-      { agentType: AGENT.verifier, schema: VERIFY, label: 'verify#final', effort: 'low' })))
+      { agentType: AGENT.verifier, schema: VERIFY, label: 'verify#final', effort: 'low', ...verifierModel(f) })))
     const kept = candidates.map((f, i) => {
       const vote = votes[i]
       if (!vote || !vote.real) { rulings.push({ stage: 'verify', noise: f, evidence: vote ? vote.evidence : 'verifier returned nothing' }); return null }
@@ -967,7 +978,7 @@ ${gateFindings.map(describe).join('\n')}` : ''}`),
       phase('Fix')
       const fix = await agent(
         `${RULES_PREAMBLE}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Final fix wave: address exactly these findings, re-run the covering tests, commit as "${taskKey}: Address final review findings". Stay on the checked-out branch.\n${wave.map(describe).join('\n')}`,
-        { agentType: AGENT.implementer, schema: REPORT, label: 'final-fix' })
+        { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: 'final-fix' })
       if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
         rulings.push({ stage: 'final', status: fix ? fix.status : 'no_report', concerns: fix ? fix.concerns : '' })
       }
@@ -978,7 +989,7 @@ ${gateFindings.map(describe).join('\n')}` : ''}`),
         reviewPrompt(runBase, finalHead, blocking.length
           ? `Scoped re-review: verdict each of these as addressed true/false, then review the fix diff only:\n${wave.map(describe).join('\n')}`
           : `Scoped check only — no new review. Verdict each of these minor defects as addressed true/false against the fix diff and return no new findings unless the fix broke something:\n${wave.map(describe).join('\n')}`, true),
-        { schema: VERDICT, label: 'final-rereview', effort: 'low' })
+        { schema: VERDICT, label: 'final-rereview', effort: 'low', ...modelOf('final-rereview', 'reviewer') })
       if (!recheck) {
         rulings.push({ stage: 'final', status: 'no_verdict' })
       } else {

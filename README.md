@@ -192,6 +192,7 @@ roles, wording, traceability and gate settings and the repository's parallelism 
 | `acTag` | the pack's `acTag.pattern`, the regex that finds a criterion id in a test |
 | `testGlobs` | the pack's test-file globs for `trace.py --tests` |
 | `risk` | the pack's risk globs; in `standard` mode a code task with red and passing green runs on its first report, at most 5 files and none under `contract`, `migration`, `store` or `infra` skips the per-task review (ruling `stage: 'review', status: 'skipped'`) and the final review covers it; without `risk` every task is reviewed |
+| `models` | `{ <role or phase>: 'sonnet' \| 'opus' \| 'inherit' }`. Defaults: `implementer`, `reviewer`, `tests`, `gapTests`, `debugger`, `reconciler`, `planReviewer` inherit the session model; `analyze`, `integrate`, `gates` (and `gates.rerun`, which follows `gates`) and `final-rereview` run on `sonnet`; the verifier runs on `sonnet` for a minor or convention/style finding (`verifier.narrow`) and inherits for a critical or important defect (`verifier.defect`); `verifier` overrides both |
 | `taskReview` | `'always'` reviews every code task; default `'auto'` applies the skip above |
 | `commands` | the pack's `coverageDiff` and `mutationDiff`; without both there is no Quality gates phase |
 | `packRoot` | fills `{packRoot}` in those commands |

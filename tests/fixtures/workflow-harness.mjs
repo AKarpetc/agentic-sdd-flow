@@ -12,7 +12,7 @@ const labelQueues = copy(scenario.byLabel)
 const agent = async (prompt, opts = {}) => {
   const key = opts.agentType || 'default'
   const label = opts.label || ''
-  calls.push({ agentType: key, label, prompt })
+  calls.push({ agentType: key, label, prompt, model: opts.model ?? null, effort: opts.effort ?? null })
   const queue = labelQueues[label] || queues[key] || []
   return queue.length > 1 ? queue.shift() : (queue[0] ?? null)
 }

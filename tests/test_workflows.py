@@ -1054,6 +1054,83 @@ class QualityGates(unittest.TestCase):
         self.assertEqual(result["gates"]["coverage"], "not run")
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Models(unittest.TestCase):
+    """Writers and judges inherit the session model; mechanical and narrow stages run on Sonnet."""
+
+    run_workflow = ReviewMode.run_workflow
+    analysis = PlanMode.analysis
+
+    def args(self, **extra):
+        roles = {**ROLES, "gapTests": "pack:gap"}
+        return {**PlanMode.args(self), "roles": roles, "commands": COMMANDS, "packRoot": "/pack", **extra}
+
+    def run_full(self, **extra):
+        task_findings = [finding("F1"), finding("F2", file="src/B.cs", severity="minor"),
+                         finding("F3", file="src/C.cs", issue="naming", kind="convention")]
+        survivor = {**GATE_PASS, "mutation": "fail", "survivors": [{"file": "src/A.cs", "line": 12}]}
+        return self.run_workflow(SDD, self.args(**extra), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "agentic-sdd-flow:findings-verifier": [{"real": True, "confidence": "high", "evidence": "seen"}],
+        }, by_label={
+            "review#1.0": [{"approved": False, "findings": task_findings, "addressed": []}],
+            "review#1.1": [{"approved": True, "findings": [], "addressed": [
+                {"id": "F1", "addressed": True}, {"id": "F2", "addressed": True}, {"id": "F3", "addressed": True}]}],
+            "gates": [survivor], "gap-tests": [{"status": "done", "summary": "Passed 5", "headSha": "h3"}],
+            "gates.rerun": [GATE_PASS],
+            "final-review": [{"approved": False, "addressed": [], "findings": [finding("F9", file="src/D.cs")]}],
+            "final-rereview": [{"approved": True, "findings": [], "addressed": [{"id": "F9", "addressed": True}]}],
+        })
+
+    def models(self, calls):
+        return [(c["label"], c["model"]) for c in calls]
+
+    def test_the_default_models_per_role_and_phase(self):
+        result, calls = self.run_full()
+        self.assertEqual(result["status"], "done", result["rulings"])
+        by_label = {}
+        for c in calls:
+            by_label.setdefault(c["label"], set()).add(c["model"])
+        self.assertEqual(by_label["analyze"], {"sonnet"})
+        for label in ("impl#1", "review#1.0", "fix#1.1", "review#1.1", "gap-tests", "final-review", "final-fix"):
+            self.assertEqual(by_label[label], {None}, label)
+        for label in ("gates", "gates.rerun", "final-rereview"):
+            self.assertEqual(by_label[label], {"sonnet"}, label)
+        verifies = {json.loads(re.search(r"Verify this finding: (\{.*?\})\n", c["prompt"]).group(1))["id"]: c["model"]
+                    for c in calls if c["label"] == "verify#1.0"}
+        self.assertEqual(verifies, {"F1": None, "F2": "sonnet", "F3": "sonnet"})
+        self.assertEqual([c["model"] for c in calls if c["label"] == "verify#final"], [None])
+
+    def test_args_models_override_a_role_or_a_phase(self):
+        _, calls = self.run_full(models={"analyze": "inherit", "implementer": "sonnet", "verifier": "opus",
+                                         "gates": "opus", "final-rereview": "inherit"})
+        by_label = {}
+        for c in calls:
+            by_label.setdefault(c["label"], set()).add(c["model"])
+        self.assertEqual(by_label["analyze"], {None})
+        self.assertEqual(by_label["impl#1"], {"sonnet"})
+        self.assertEqual(by_label["fix#1.1"], {"sonnet"})
+        self.assertEqual(by_label["verify#1.0"], {"opus"})
+        self.assertEqual(by_label["gates"], {"opus"})
+        self.assertEqual(by_label["gates.rerun"], {"opus"}, "the rerun follows its gate")
+        self.assertEqual(by_label["final-rereview"], {None})
+        self.assertEqual(by_label["review#1.0"], {None})
+
+    def test_the_debugger_reconciler_and_plan_reviewer_inherit(self):
+        contradiction = {**report("h0", "/tmp/p/r1.md"), "status": "needs_context",
+                         "contradictions": [{"claim": "returns 404", "observed": "returns 200 at A.cs:3"}]}
+        _, calls = self.run_workflow(SDD, self.args(skipPlanReview=False, commands={}), {
+            "default": [self.analysis(task(1))],
+            "agentic-sdd-flow:plan-reviewer": [{"approved": True, "findings": [], "summary": "ok"}],
+            "agentic-sdd-flow:evidence-reconciler": [{"verdict": "code", "confidence": "high", "evidence": [],
+                                                      "rationale": "r", "action": "a", "staleSources": []}],
+            "pack:impl": [contradiction],
+        })
+        self.assertEqual({c["label"]: c["model"] for c in calls if c["label"] in ("plan-review", "reconcile#1")},
+                         {"plan-review": None, "reconcile#1": None})
+
+
 class PlanReviewTrace(unittest.TestCase):
     """The plan reviewer traces the criteria also when the entry skill dispatches it outside the workflow."""
 
