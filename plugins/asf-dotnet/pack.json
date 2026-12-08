@@ -3,6 +3,7 @@
   "version": "0.3.2",
   "language": "dotnet",
   "detect": ["*.sln", "*.slnx", "*.csproj", "global.json", "Directory.Build.props"],
+  "projectMarkers": ["*.sln", "*.slnx"],
   "priority": 40,
   "entrySkill": "asf-dotnet:dotnet-feature",
   "workflow": "asf-dotnet:dotnet-sdd",
@@ -15,8 +16,29 @@
   "commands": {
     "build": "dotnet build",
     "test": "dotnet test",
-    "qualityGates": "/asf-dotnet:dotnet-quality-gates"
+    "qualityGates": "/asf-dotnet:dotnet-quality-gates",
+    "coverageDiff": "dotnet test --collect:\"XPlat Code Coverage\" --results-directory {out}/cov && python3 -I {packRoot}/skills/dotnet-quality-gates/scripts/crap.py \"{out}/cov/*/coverage.cobertura.xml\" --repo {repo} --base {base}",
+    "mutationDiff": "Gate 2 of /asf-dotnet:dotnet-quality-gates (Stryker per changed project into {out}/stryker-<Project>), then python3 -I {packRoot}/skills/dotnet-quality-gates/scripts/survivors.py \"{out}/stryker-*/reports/mutation-report.json\" --repo {repo}"
   },
+  "maxParallel": 3,
+  "risk": {
+    "contract": ["**/*.proto", "**/*Contracts*/**", "**/*.Contracts.csproj"],
+    "migration": ["**/Migrations/**", "**/*.sql"],
+    "store": ["**/*DbContext*.cs", "**/Entities/**"],
+    "publicEntry": ["**/Controllers/**", "**/*Endpoints*.cs"],
+    "internalEntry": ["**/*Handler*.cs", "**/*Consumer*.cs"],
+    "infra": ["**/Dockerfile", "**/.helm/**", "**/*.gitlab-ci.yml", "**/werf.yaml"]
+  },
+  "riskKeywords": {
+    "contract": ["grpc", "proto", "protobuf", "contract", "published event", "wire format", "nuget package"],
+    "migration": ["migration", "backfill", "alter table", "existing rows"],
+    "store": ["dbcontext", "new table", "new column", "stored procedure", "entity"],
+    "publicEntry": ["endpoint", "controller", "route"],
+    "internalEntry": ["handler", "consumer", "subscriber", "background job"],
+    "infra": ["dockerfile", "helm", "queue", "pipeline", "new service", "werf"]
+  },
+  "testGlobs": ["**/*Tests/**", "**/*.Tests/**", "**/*Test*.cs"],
+  "acTag": { "pattern": "\\[Trait\\(\"AC\",\\s*\"(AC-\\d+)\"\\)\\]" },
   "workflowText": {
     "review": "Then review the printed diff file per the dotnet-code-review skill (Roslyn first via roslyn-query.py).",
     "scopedReview": "Do not read the full dotnet-code-review SKILL.md or the rule-compliance checklist",
