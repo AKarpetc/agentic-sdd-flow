@@ -148,7 +148,7 @@ class PlanMode(unittest.TestCase):
         stopped = {**without(report("h0", "/tmp/p/r1.md"), "red", "green"), "status": "needs_context",
                    "concerns": "test green before change", "commits": []}
         result, calls = self.run_workflow(SDD, self.args(), {
-            "default": [self.analysis(task(1), task(2))],
+            "default": [self.analysis(task(1), task(2, depends=[1]))],
             "pack:impl": [stopped],
         })
         self.assertEqual(result["status"], "blocked")
@@ -209,7 +209,7 @@ class PlanMode(unittest.TestCase):
 
     def test_a_blocked_task_stops_the_run_before_the_next_task(self):
         result, calls = self.run_workflow(SDD, self.args(), {
-            "default": [self.analysis(task(1), task(2))],
+            "default": [self.analysis(task(1), task(2, depends=[1]))],
             "pack:impl": [{**report("h1", "/tmp/p/r1.md"), "status": "blocked", "questions": ["which table?"]}],
         })
         self.assertEqual(result["status"], "blocked")
@@ -247,6 +247,7 @@ class PlanMode(unittest.TestCase):
         prompts = {c["label"]: c["prompt"] for c in calls}
         self.assertIn("/tmp/p/.superpowers/sdd/task-1-report.md", prompts["impl#1"])
         self.assertIn("/tmp/p/.superpowers/sdd/task-1-diagnosis.md", prompts["debug#1"])
+
 
 def labels_of(calls, tid):
     """Labels of the dispatches made for one task: impl#1, review#1.0, verify#1.0, fix#1.1, …"""
@@ -315,6 +316,121 @@ class RunState(unittest.TestCase):
         self.assertIn("c-h1", result["openQuestions"][0]["question"])
         self.assertEqual(result["tasks"][0]["status"], "blocked")
 
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Waves(unittest.TestCase):
+    """Independent tasks run together, each in its own worktree, and land on the branch in plan order."""
+
+    run_workflow = ReviewMode.run_workflow
+    args = PlanMode.args
+    analysis = PlanMode.analysis
+
+    def integration(self, head, integrated, rerun=(), patches=None, commits=None):
+        return {"head": head, "integrated": list(integrated), "rerun": list(rerun), "patches": patches or {},
+                "commits": commits or {}}
+
+    def test_tasks_sharing_a_file_run_in_different_waves(self):
+        tasks = [task(1, files=["src/Order.cs"]), task(2), task(3, files=["src/Order.cs"])]
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(*tasks)],
+            "pack:rev": [APPROVED],
+        }, by_label={
+            "impl#1": [report("w1", "/tmp/p/.superpowers/sdd/task-1-report.md")],
+            "impl#2": [report("w2", "/tmp/p/.superpowers/sdd/task-2-report.md")],
+            "integrate#1,2": [self.integration("h2", [1, 2], commits={"1": ["i1"], "2": ["i2"]})],
+            "impl#3": [report("h3", "/tmp/p/.superpowers/sdd/task-3-report.md")],
+        })
+        self.assertEqual(result["waves"], [[1, 2], [3]])
+        self.assertEqual(result["status"], "done", result["rulings"])
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("git -C /tmp/p worktree add /tmp/p/.asf/wt/t1 -b asf/PROJ-1/t1 b0", prompts["impl#1"])
+        self.assertIn("info/exclude", prompts["impl#1"])
+        self.assertIn("Working directory: /tmp/p/.asf/wt/t2", prompts["impl#2"])
+        self.assertIn("/tmp/p/.superpowers/sdd/task-2-report.md", prompts["impl#2"])
+        self.assertIn("/tmp/p/.asf/wt/t1", prompts["review#1.0"])
+        integrate = prompts["integrate#1,2"]
+        self.assertLess(integrate.index("asf/PROJ-1/t1"), integrate.index("asf/PROJ-1/t2"))
+        self.assertIn("cherry-pick", integrate)
+        self.assertIn("worktree remove", integrate)
+        self.assertNotIn("worktree", prompts["impl#3"])
+        self.assertIn("Working directory: /tmp/p.", prompts["impl#3"])
+        labels = [c["label"] for c in calls]
+        self.assertLess(labels.index("integrate#1,2"), labels.index("impl#3"))
+        self.assertEqual([t["commits"] for t in result["tasks"]], [["i1"], ["i2"], ["c-h3"]])
+        self.assertEqual(result["range"], "b0..h3")
+
+    def test_a_dependency_moves_a_task_to_a_later_wave(self):
+        tasks = [task(1), task(2, depends=[1]), task(3)]
+        result, _ = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(*tasks)],
+            "pack:impl": [report("h1", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        }, by_label={"integrate#2,3": [self.integration("h3", [2, 3])]})
+        self.assertEqual(result["waves"], [[1], [2, 3]])
+
+    def test_the_wave_size_is_the_smaller_of_the_run_and_the_pack_limit(self):
+        result, _ = self.run_workflow(SDD, self.args(maxParallel=3, packMaxParallel=2), {
+            "default": [self.analysis(task(1), task(2), task(3))],
+            "pack:impl": [report("h1", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        }, by_label={"integrate#1,2": [self.integration("h2", [1, 2])]})
+        self.assertEqual(result["waves"], [[1, 2], [3]])
+
+    def test_a_task_that_does_not_integrate_reruns_alone_on_the_new_head(self):
+        patch = "/tmp/p/.superpowers/sdd/task-2.patch"
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2))],
+            "pack:rev": [APPROVED],
+        }, by_label={
+            "impl#1": [report("w1", "/tmp/p/r1.md")],
+            "impl#2": [report("w2", "/tmp/p/r2.md"), report("h2", "/tmp/p/r2.md")],
+            "integrate#1,2": [self.integration("h1", [1], rerun=[2], patches={"2": patch}, commits={"1": ["i1"]})],
+        })
+        self.assertEqual(result["waves"], [[1, 2], [2]])
+        self.assertEqual(result["status"], "done", result["rulings"])
+        self.assertIn({"task": 2, "stage": "integrate", "status": "rerun", "patch": patch}, result["rulings"])
+        impl2 = [c["prompt"] for c in calls if c["label"] == "impl#2"]
+        self.assertEqual(len(impl2), 2)
+        self.assertIn(patch, impl2[1])
+        self.assertIn("Working directory: /tmp/p.", impl2[1])
+        self.assertEqual(result["tasks"][1], {"id": 2, "status": "approved", "commits": ["c-h2"], "patch": patch})
+        self.assertEqual([d["task"] for d in result["done"]], [1, 2])
+        self.assertEqual(result["range"], "b0..h2")
+
+    def test_a_run_that_stops_mid_wave_still_integrates_and_removes_the_worktrees(self):
+        patch = "/tmp/p/.superpowers/sdd/task-2.patch"
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2), task(3, depends=[2]))],
+            "pack:rev": [APPROVED],
+        }, by_label={
+            "impl#1": [report("w1", "/tmp/p/r1.md")],
+            "impl#2": [{**report("w2", "/tmp/p/r2.md"), "status": "blocked", "questions": ["which table?"]}],
+            "integrate#1,2": [self.integration("h1", [1], patches={"2": patch}, commits={"1": ["i1"]})],
+        })
+        labels = [c["label"] for c in calls]
+        self.assertIn("integrate#1,2", labels)
+        self.assertNotIn("impl#3", labels)
+        self.assertNotIn("final-review", labels)
+        integrate = [c["prompt"] for c in calls if c["label"] == "integrate#1,2"][0]
+        self.assertIn("worktree remove", integrate)
+        self.assertIn("format-patch", integrate)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["tasks"], [
+            {"id": 1, "status": "approved", "commits": ["i1"]},
+            {"id": 2, "status": "blocked", "commits": [], "patch": patch},
+            {"id": 3, "status": "skipped", "commits": []},
+        ])
+        self.assertEqual(result["head"], "h1")
+
+    def test_one_task_waves_never_mention_worktrees(self):
+        result, calls = self.run_workflow(SDD, self.args(maxParallel=1), {
+            "default": [self.analysis(task(1), task(2))],
+            "pack:impl": [report("h1", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["waves"], [[1], [2]])
+        self.assertFalse([c["label"] for c in calls if "worktree" in c["prompt"].lower()])
+        self.assertFalse([c["label"] for c in calls if c["label"].startswith("integrate")])
 
 
 if __name__ == "__main__":

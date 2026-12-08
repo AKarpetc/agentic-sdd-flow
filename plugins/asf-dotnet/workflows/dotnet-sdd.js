@@ -1,7 +1,7 @@
 export const meta = {
   name: 'dotnet-sdd',
   description: 'Execute an implementation plan: test-first implementation, review, verify findings, bounded fix loop, final review',
-  whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill, which passes roles from bin/resolve.py; a pack alias (<pack>:<language>-sdd) carries the pack\'s roles and wording itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature.',
+  whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill, which passes roles from bin/resolve.py; a pack alias (<pack>:<language>-sdd) carries the pack\'s roles and wording itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature. Independent plan tasks run in waves of up to min(args.maxParallel ?? 3, args.packMaxParallel), each in its own worktree; args.resume = { approved: [{ id, commits }], head, base? } skips tasks a stopped run already approved.',
   phases: [
     { title: 'Analyze', detail: 'split the plan into task briefs' },
     { title: 'Plan review', detail: 'plan-reviewer gates the plan against the spec and the conventions' },
@@ -12,6 +12,7 @@ export const meta = {
     { title: 'Review' },
     { title: 'Verify', detail: 'findings-verifier filters noise' },
     { title: 'Fix' },
+    { title: 'Integrate', detail: 'land a parallel wave on the branch in plan order and remove its worktrees' },
     { title: 'Final review' },
   ],
 }
@@ -134,6 +135,17 @@ const VERIFY = {
   },
 }
 const SHA = { type: 'object', required: ['sha'], properties: { sha: { type: 'string' } } }
+// Keys of patches and commits are task ids; commits are the SHAs a task got on the feature branch.
+const INTEGRATION = {
+  type: 'object', required: ['head', 'integrated', 'rerun', 'patches'],
+  properties: {
+    head: { type: 'string' },
+    integrated: { type: 'array', items: { type: 'integer' } },
+    rerun: { type: 'array', items: { type: 'integer' } },
+    patches: { type: 'object', additionalProperties: { type: 'string' } },
+    commits: { type: 'object', additionalProperties: { type: 'array', items: { type: 'string' } } },
+  },
+}
 const PLAN_VERDICT = {
   type: 'object', required: ['approved', 'findings', 'summary'],
   properties: {
@@ -371,7 +383,15 @@ const TDD = 'Work test-first. Write the test the brief names (or the smallest on
 // One plan task end to end: implement test-first, review, verify, fix. `ctx` carries the working directory, the
 // head the task starts from and the reports it inherits, so the same body can run in a separate worktree.
 async function runTask(t, ctx) {
-  const { dir, inherited } = ctx
+  const { dir, inherited, branch, patch } = ctx
+  // A task of a multi-task wave creates its own worktree off the wave head; everything after runs there.
+  const setup = branch ? `This task runs in parallel with others, in its own git worktree. Before anything else, remove a worktree at ${dir} or a branch ${branch} left by an earlier run, then create yours from the wave head:
+         EX=$(git -C ${projectDir} rev-parse --path-format=absolute --git-path info/exclude); grep -qxF '.asf/' "$EX" || echo '.asf/' >> "$EX"; git -C ${projectDir} worktree add ${dir} -b ${branch} ${ctx.head}
+         ` : ''
+  const commitRule = branch
+    ? `Commit on ${branch}, the branch of your worktree — never switch branches. Write only inside ${dir} and ${SDD_DIR}.`
+    : `Commit on the branch that is already checked out — never create or switch a branch. Write only inside ${dir}.`
+  const rerunNote = patch ? `An earlier run of this task did not apply cleanly on the branch; its work is saved in ${patch}. Redo the task on the current head and use the patch as a guide to what was done.` : ''
   let head = ctx.head
   let taskBase = head
   let report = null
@@ -387,11 +407,12 @@ async function runTask(t, ctx) {
     phase('Implement')
     for (let attempt = 0; attempt < 2 && !report; attempt++) {
       const r = await agent(
-        `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
+        `${RULES_PREAMBLE}${PACK()}${attempt ? '' : setup}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
          Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${reportOf(t.id)}.
          ${inherited.length ? `This task depends on ${(t.dependsOn || []).join(', ')}; read their reports before you start rather than reading their code: ${inherited.join(', ')}.` : ''}
+         ${rerunNote}
          ${TDD}
-         Commit on the branch that is already checked out — never create or switch a branch. Write only inside ${dir}.
+         ${commitRule}
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.
          ${answers[t.id] ? 'Answers to your earlier open questions: ' + JSON.stringify(answers[t.id]) : ''}
          ${attempt ? 'A prior run returned escalate_model; this run has higher effort — read the report file first.' : ''}`,
@@ -434,7 +455,7 @@ async function runTask(t, ctx) {
          ${instruction}${rulingsForTask.flatMap(r => r.staleSources).join('; ') || 'none named'}.
          Evidence: ${JSON.stringify(rulingsForTask.map(r => ({ verdict: r.verdict, rationale: r.rationale, action: r.action })))}
          ${TDD}
-         Commit on the branch that is already checked out. Write only inside ${dir}.`,
+         ${commitRule}`,
         { agentType: AGENT.implementer, schema: REPORT, label: `impl#${t.id}.reconciled` })
       if (redo) { report = { ...redo, red: redo.red || report.red, commits: [...(report.commits || []), ...(redo.commits || [])], contradictions: [] } }
     }
@@ -461,14 +482,14 @@ async function runTask(t, ctx) {
   const scope = t.kind === 'verify'
     ? `Do not add tests. Run the existing suite, confirm what task ${t.id} (${t.title}) asks to verify, and report the literal Passed/Failed/Skipped line.`
     : `Cover the changes of task ${t.id} (${t.title}; files: ${t.files.join(', ')}) with tests per the test conventions, run them, and commit as "${taskKey}: Add tests for ${t.title}".`
-  const testsPrompt = (extra) => `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. ${scope}
+  const testsPrompt = (extra, first) => `${RULES_PREAMBLE}${PACK()}${first ? setup : ''}Working directory: ${dir}. Project: ${project}. ${scope}
      What the implementer just did, in its own words — read it instead of reconstructing the change from the diff: ${report.reportPath}.
      Test only the behaviour this task changed. Do not write tests for untouched members, for record/DTO equality, for DI registration, or for framework binding — the auditors count those as padding. One strong test per branch beats three duplicated happy paths; cover the endpoint or entry point of the change at least once.
      ${TEXT.testRun}
      Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${dir} rev-parse HEAD\`). ${extra}`
   if (!code) {
     phase('Tests')
-    tests = await agent(testsPrompt(''), { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
+    tests = await agent(testsPrompt('', true), { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
     head = (tests && tests.headSha) || head
     testsGreen = Boolean(tests && tests.status === 'done')
   }
@@ -627,16 +648,76 @@ async function runTask(t, ctx) {
 // implementer reads what its predecessor decided instead of re-deriving it from the diff.
 const reportPaths = new Map([...taskState.keys()].map(id => [id, reportOf(id)]))
 const inheritedOf = (t) => (t.dependsOn || []).map(id => reportPaths.get(id)).filter(Boolean)
-const settleTask = (t, outcome) => {
-  taskState.set(t.id, { status: outcome.status, commits: outcome.commits, open: outcome.open })
+const settleTask = (t, outcome, patch) => {
+  const prior = taskState.get(t.id) || {}
+  const kept = patch || prior.patch
+  taskState.set(t.id, { status: outcome.status, commits: outcome.commits, open: outcome.open, ...(kept ? { patch: kept } : {}) })
   if (outcome.reportPath) reportPaths.set(t.id, outcome.reportPath)
 }
-for (const t of tasks.filter(t => !taskState.has(t.id))) {
-  waves.push([t.id])
-  const outcome = await runTask(t, { dir: projectDir, head, inherited: inheritedOf(t) })
-  head = outcome.head
-  settleTask(t, outcome)
-  if (outcome.aborted) { aborted = true; break }
+
+// Waves keep plan order: a task joins the current wave only when it needs no task in it and shares no file with it.
+const maxParallel = Math.max(1, Math.min(Number(workflowArgs.maxParallel ?? 3) || 1, Number(workflowArgs.packMaxParallel ?? Infinity) || 1))
+const planWaves = (list) => list.reduce((acc, t) => {
+  const current = acc[acc.length - 1]
+  const fits = current && current.length < maxParallel
+    && !(t.dependsOn || []).some(id => current.some(c => c.id === id))
+    && !(t.files || []).some(f => current.some(c => (c.files || []).includes(f)))
+  if (fits) current.push(t)
+  else acc.push([t])
+  return acc
+}, [])
+const worktreeOf = (t) => `${projectDir}/.asf/wt/t${t.id}`
+const branchOf = (t) => `asf/${taskKey}/t${t.id}`
+const integratePrompt = (wave, outcomes, waveHead) => `Working directory: ${projectDir}; the feature branch is checked out there. These tasks ran in parallel, each in its own worktree branched from ${waveHead}. Handle them one at a time, in this order:
+${wave.map((t, i) => `- task ${t.id} · ${outcomes[i].aborted ? 'discard' : 'land'} · branch ${branchOf(t)} · worktree ${worktreeOf(t)}`).join('\n')}
+land: \`git -C ${projectDir} cherry-pick ${waveHead}..<branch>\`. If it does not apply cleanly, run \`git -C ${projectDir} cherry-pick --abort\`, save the task's work with \`git -C ${projectDir} format-patch --stdout ${waveHead}..<branch> > ${SDD_DIR}/task-<id>.patch\` and list the task in rerun. Otherwise list it in integrated and its new commits (\`git -C ${projectDir} rev-list --reverse <head before>..HEAD\`) under commits["<id>"].
+discard (the task stopped): commit whatever is uncommitted in its worktree as "${taskKey}: WIP task <id>", save the patch the same way, and do not cherry-pick it.
+Put every patch you save under patches["<id>"]. Then, whatever happened above, remove every worktree and branch of this wave that exists: \`git -C ${projectDir} worktree remove --force <worktree>\` and \`git -C ${projectDir} branch -D <branch>\`, then \`git -C ${projectDir} worktree prune\`.
+Return head (\`git -C ${projectDir} rev-parse HEAD\`), integrated, rerun, patches and commits.`
+
+const queue = planWaves(tasks.filter(t => !taskState.has(t.id)))
+while (queue.length && !aborted) {
+  const wave = queue.shift()
+  waves.push(wave.map(t => t.id))
+  if (wave.length === 1) {
+    const t = wave[0]
+    const prior = taskState.get(t.id)
+    const outcome = await runTask(t, { dir: projectDir, head, inherited: inheritedOf(t), patch: prior && prior.patch })
+    head = outcome.head
+    settleTask(t, outcome)
+    if (outcome.aborted) aborted = true
+    continue
+  }
+  const waveHead = head
+  const outcomes = await parallel(wave.map(t => () =>
+    runTask(t, { dir: worktreeOf(t), head: waveHead, inherited: inheritedOf(t), branch: branchOf(t) })))
+  // Finished tasks land and every worktree goes, also when a task of the wave stopped the run.
+  phase('Integrate')
+  const ids = wave.map(t => t.id).join(',')
+  const integration = await agent(integratePrompt(wave, outcomes, waveHead), { schema: INTEGRATION, label: `integrate#${ids}`, effort: 'low' })
+  if (!integration) {
+    rulings.push({ stage: 'integrate', status: 'no_report', tasks: wave.map(t => t.id) })
+    openQuestions.push({ task: wave[0].id, question: `Integrating tasks ${ids} returned nothing: check the branch and ${projectDir}/.asf/wt/ by hand, then resume.` })
+    wave.forEach((t, i) => settleTask(t, { ...outcomes[i], status: 'blocked', commits: [] }))
+    aborted = true
+    break
+  }
+  head = integration.head || head
+  const patches = integration.patches || {}, landed = integration.commits || {}
+  const rerun = []
+  wave.forEach((t, i) => {
+    const outcome = outcomes[i]
+    const patch = patches[String(t.id)]
+    if (outcome.aborted) { settleTask(t, { ...outcome, commits: [] }, patch); aborted = true; return }
+    if ((integration.integrated || []).includes(t.id)) { settleTask(t, { ...outcome, commits: landed[String(t.id)] || outcome.commits }, patch); return }
+    // A task that did not land runs again alone on the integrated head; its first attempt no longer counts.
+    rerun.push([t])
+    taskState.set(t.id, { status: 'rerun', commits: [], ...(patch ? { patch } : {}) })
+    rulings.push({ task: t.id, stage: 'integrate', status: 'rerun', patch })
+    for (const list of [done, minorDefects]) for (let j = list.length - 1; j >= 0; j--) if (list[j].task === t.id) list.splice(j, 1)
+  })
+  if (rerun.length) log(`integrate ${ids}: task(s) ${rerun.map(([t]) => t.id).join(', ')} rerun alone on ${head}`)
+  queue.unshift(...rerun)
 }
 
 const unique = (list) => list.filter((d, i) => list.findIndex(x => x.file === d.file && x.issue === d.issue) === i)

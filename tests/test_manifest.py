@@ -391,7 +391,7 @@ class WorkDistribution(unittest.TestCase):
         "sdd.js": {
             "Analyze": set(), "Plan review": {"planReviewer"}, "Implement": {"implementer"}, "Reconcile": {"reconciler"},
             "Tests": {"tests"}, "Debug": {"debugger"}, "Review": {"reviewer"}, "Verify": {"verifier"}, "Fix": {"implementer"},
-            "Final review": {"reviewer"},
+            "Integrate": set(), "Final review": {"reviewer"},
         },
         "architecture-design.js": {
             "Drivers": set(), "Context": set(), "Proposals": {"simplicity", "scalability", "boundaries"},
