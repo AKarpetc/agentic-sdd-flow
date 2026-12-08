@@ -96,6 +96,7 @@ Concerns · Open questions · What was tried and did not work (fix rounds).
   "red": { "test": "<test name>", "output": "<literal tail of the failing run>", "passed": false },
   "green": { "test": "<test name>", "output": "<literal tail of the passing run>", "passed": true },
   "acIds": ["<AC-n the test covers, if the spec has them>"],
+  "acTests": [{ "id": "<AC-n>", "test": "<the test tagged with it>" }],
   "contradictions": [{ "claim": "<what the brief says>", "observed": "<what the code does, file:line>", "sources": ["<doc / ADR / CI / comment / consumer note that takes a side>"] }]
 }
 ```

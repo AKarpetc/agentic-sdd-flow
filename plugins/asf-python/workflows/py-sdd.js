@@ -1,7 +1,7 @@
 export const meta = {
   name: 'py-sdd',
   description: 'Execute an implementation plan: test-first implementation, review, verify findings, bounded fix loop, final review',
-  whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill, which passes roles from bin/resolve.py; a pack alias (<pack>:<language>-sdd) carries the pack\'s roles and wording itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature. Independent plan tasks run in waves of up to min(args.maxParallel ?? 3, args.packMaxParallel), each in its own worktree, when the plan has six tasks or more (args.waves = "always" | "never" overrides); args.resume = { approved: [{ id, commits }], head, base?, patches? } skips tasks a stopped run already approved and hands a stopped task its patch. With args.spec, Analyze returns the AC- ids and the run stops before Implement when the spec has none (args.requireAc = false lets it through); args.coreRoot (this plugin\'s root) lets the plan and final reviewers run bin/trace.py with args.acTag (the pack\'s tag pattern) and args.testGlobs. args.commands.coverageDiff / mutationDiff run as the Quality gates phase after the last task, with {packRoot} = args.packRoot, within args.gateMinutes (default 15) per gate; the result carries gates. In standard mode a small code task, test-first and green on its first report, with no path under args.risk contract/migration/store/infra globs, skips its per-task review (args.taskReview = "always" keeps it).',
+  whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill, which passes roles from bin/resolve.py; a pack alias (<pack>:<language>-sdd) carries the pack\'s roles and wording itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature. Independent plan tasks run in waves of up to min(args.maxParallel ?? 3, args.packMaxParallel), each in its own worktree, when the plan has six tasks or more (args.waves = "always" | "never" overrides); args.resume = { approved: [{ id, commits }], head, base?, patches? } skips tasks a stopped run already approved and hands a stopped task its patch. With args.spec, Analyze returns the AC- ids and the run stops before Implement when the spec has none (args.requireAc = false lets it through); args.coreRoot (this plugin\'s root) lets the plan and final reviewers run bin/trace.py with args.acTag (the pack\'s tag pattern) and args.testGlobs. args.commands.coverageDiff / mutationDiff run as the Quality gates phase after the last task, with {packRoot} = args.packRoot, within args.gateMinutes (default 15) per gate; the result carries gates. In standard mode a small code task, test-first and green on its first report without concerns, with a tagged test per AC id and no path under the args.risk contract/migration/store/infra/publicEntry globs, skips its per-task review and the final review covers it (args.taskReview = "always" keeps it).',
   phases: [
     { title: 'Analyze', detail: 'split the plan into task briefs' },
     { title: 'Plan review', detail: 'plan-reviewer gates the plan against the spec and the conventions' },
@@ -92,6 +92,8 @@ const REPORT = {
     red: RUN,
     green: RUN,
     acIds: { type: 'array', items: { type: 'string' } },
+    acTests: { type: 'array', items: { type: 'object', required: ['id', 'test'],
+      properties: { id: { type: 'string' }, test: { type: 'string' } } } },
   },
 }
 const RECONCILIATION = {
@@ -289,7 +291,8 @@ const modelOf = (...keys) => {
   return chosen && chosen !== 'inherit' ? { model: chosen } : {}
 }
 // A minor finding or a convention/style one is a narrow lookup; a serious defect gets the session model.
-const verifierModel = (f) => modelOf('verifier', f.severity === 'minor' || f.kind === 'style' || f.kind === 'convention' ? 'verifier.narrow' : 'verifier.defect')
+// args.models.verifier moves only the narrow ones; a critical or important defect stays on the session model.
+const verifierModel = (f) => (f.severity === 'minor' || f.kind === 'style' || f.kind === 'convention' ? modelOf('verifier.narrow', 'verifier') : {})
 const missingRoles = ['implementer', 'reviewer'].filter(role => !AGENT[role]).concat(AGENT.tests ? [] : ['tests or gapTests'])
 if (missingRoles.length) {
   log(`roles missing: ${missingRoles.join(', ')}`)
@@ -340,7 +343,6 @@ const mergeVerdicts = (verdicts) => {
            addressed: [...addressed].map(([id, ok]) => ({ id, addressed: ok })) }
 }
 const review = async (prompt, opts) => {
-  opts = { ...modelOf('reviewer'), ...opts }
   if (!EXTRA_REVIEWERS.length) return agent(prompt, { ...opts, agentType: AGENT.reviewer })
   const verdicts = await parallel([AGENT.reviewer, ...EXTRA_REVIEWERS].map((type, i) => () =>
     agent(prompt, { ...opts, agentType: type, label: i ? `${opts.label}+x${i}` : opts.label })))
@@ -449,10 +451,11 @@ let aborted = false
 // A reported run counts when it names the test or carries its output; a green run also needs the agent's word
 // that it passed, on a report that finished.
 const ran = (run) => Boolean(run && (run.test || run.output))
-// Per-task review skip: a small test-first task that went green on its first report and touches no path of the
-// pack's riskier classes is reviewed by the whole-branch review only. args.taskReview = 'always' turns it off.
+// Per-task review skip: a small test-first task, green on its first report without concerns, with a tagged test
+// for each of its AC ids and no path of the pack's risk classes below, is reviewed by the whole-branch review only.
+// args.taskReview = 'always' turns it off.
 const taskReview = String(workflowArgs.taskReview || 'auto').toLowerCase()
-const SKIP_RISKS = ['contract', 'migration', 'store', 'infra']
+const SKIP_RISKS = ['contract', 'migration', 'store', 'infra', 'publicEntry']
 const SKIP_MAX_FILES = 5
 // A path glob where `**` spans directories and `*`/`?` stay inside one segment, as in bin/size.py.
 const globRegex = (glob) => new RegExp('^' + String(glob).replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (m) =>
@@ -467,18 +470,22 @@ const riskyPath = (path) => {
   return parts.some((_, i) => riskRegexes.some(r => r.test(parts.slice(i).join('/'))))
 }
 const skippedReview = []
+// Every AC id of the task, from the plan or the report, needs a named test in the report's acTests.
+const acTagged = (t, report) => [...new Set([...(t.acIds || []), ...(report.acIds || [])])]
+  .every(id => (report.acTests || []).some(a => a && a.id === id && String(a.test || '').trim()))
 const reviewSkipReason = (t, report, firstGreen) => {
   if (light || taskReview === 'always' || !riskArg || !firstGreen || report.status !== 'done' || !ran(report.red)) return ''
+  if (String(report.concerns || '').trim() || !acTagged(t, report)) return ''
   const files = [...new Set([...(t.files || []), ...(report.files || [])].map(normalisePath).filter(Boolean))]
   if (files.length > SKIP_MAX_FILES || files.some(riskyPath)) return ''
-  return `${files.length} file(s), red and green runs on the first report, no ${SKIP_RISKS.join('/')} path: the final review covers it`
+  return `${files.length} file(s), red and green runs on the first report, a tagged test per AC id, no concerns, no ${SKIP_RISKS.join('/')} path: the final review covers it`
 }
 const greenOf = (r) => Boolean(r && (r.status === 'done' || r.status === 'done_with_concerns') && ran(r.green) && r.green.passed === true)
 // A stop without questions still needs an answer: its concerns are the question.
 const askAbout = (id, r) => (r && (r.questions || []).length ? r.questions
   : [r ? r.concerns || `Task ${id} returned ${r.status} without questions or concerns: read its report and say how to go on.` : `Task ${id}: the task agent returned no report — rerun it, or say what to change first.`])
   .map(question => ({ task: id, question }))
-const TDD = 'Work test-first. Write the test the brief names (or the smallest one that pins the behaviour it asks for), run it and watch it fail for the reason the task names: the red run. Then write the production code and run the test again: the green run. Report both as `red` and `green` ({ test, output, passed }: the test name, the literal tail of the run and whether it passed), and the acceptance-criterion ids the test covers as `acIds`. If the new test passes before any production change, stop and return status needs_context with concerns "test green before change": the task is already done or the test is wrong.'
+const TDD = 'Work test-first. Write the test the brief names (or the smallest one that pins the behaviour it asks for), run it and watch it fail for the reason the task names: the red run. Then write the production code and run the test again: the green run. Report both as `red` and `green` ({ test, output, passed }: the test name, the literal tail of the run and whether it passed), and the acceptance-criterion ids the test covers as `acIds`, with each id and the name of the test tagged for it as `acTests` ([{ id, test }]). If the new test passes before any production change, stop and return status needs_context with concerns "test green before change": the task is already done or the test is wrong.'
 
 // One plan task end to end: implement test-first, review, verify, fix. `ctx` carries the working directory, the
 // head the task starts from and the reports it inherits, so the same body can run in a separate worktree.
@@ -671,7 +678,7 @@ async function runTask(t, ctx) {
       reviewPrompt(taskBase, head, round
         ? `This is a scoped re-review of a fix round. Prior findings:\n${feedback.map(describe).join('\n')}\nFirst verdict each prior finding as addressed true/false, then review only the fix diff.`
         : `Review against the brief ${t.briefPath}. ${tddEvidence}`, Boolean(round), dir),
-      { schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined })
+      { schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined, ...modelOf('reviewer') })
     if (!verdict) {
       rulings.push({ task: t.id, stage: 'review', status: 'no_verdict', round })
       log(`task ${t.id}: reviewer returned nothing, treating as unstable`)
@@ -960,7 +967,8 @@ if (!aborted) {
   phase('Final review')
   finalVerdict = await review(
     reviewPrompt(runBase, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.${skippedReview.length ? `
-${skippedReview.length > 1 ? 'Tasks' : 'Task'} ${skippedReview.join(', ')} skipped the per-task review (small, test-first, green, no risky path): this review is their only one, so review their changes as closely as a per-task review would, including the red and green runs in ${skippedReview.map(id => reportPaths.get(id) || reportOf(id)).join(', ')}.` : ''}${tracing ? `
+These tasks skipped the per-task review (small, test-first, green, a tagged test per AC id, no risky path); this review is their only one, so review each against its brief as closely as a per-task review would, red and green runs in its report included:
+${skippedReview.map(id => { const t = tasks.find(x => x.id === id); return `- task ${id}: ${t.title}; brief ${t.briefPath}; report ${reportPaths.get(id) || reportOf(id)}` }).join('\n')}` : ''}${tracing ? `
 Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\`. Every line it prints (such as "AC-3 has no test") is a finding of severity important and kind defect, file ${spec}, with the printed line as the issue: the fix wave adds that test, tagged with the criterion id. ${TRACE_EXIT}` : ''}${gateFindings.length ? `
 The quality gates left these gaps open after a gap-tests wave; return each as an important finding with the id given, unless the branch head already closes it:
 ${gateFindings.map(describe).join('\n')}` : ''}`),

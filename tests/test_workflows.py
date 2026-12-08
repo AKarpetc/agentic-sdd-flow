@@ -356,6 +356,11 @@ class PlanMode(unittest.TestCase):
         self.assertIn("/tmp/p/.superpowers/sdd/task-1-diagnosis.md", prompts["debug#1"])
 
 
+def tagged_report(head, path, **extra):
+    """A report whose AC-1 test carries its tag."""
+    return report(head, path, acTests=[{"id": "AC-1", "test": GREEN["test"]}], **extra)
+
+
 RISK = {"contract": ["**/*.proto", "**/*Contracts*/**"], "migration": ["**/Migrations/**", "**/*.sql"],
         "store": ["**/Entities/**"], "publicEntry": ["**/Controllers/**"], "infra": ["**/Dockerfile", ".gitlab-ci.yml"]}
 
@@ -370,15 +375,15 @@ class ReviewSkip(unittest.TestCase):
     def args(self, **extra):
         return PlanMode.args(self, risk=RISK, **extra)
 
-    def run_one(self, files=None, impl=None, **extra):
+    def run_one(self, files=None, impl=None, ac_ids=("AC-1",), **extra):
         return self.run_workflow(SDD, self.args(**extra), {
-            "default": [self.analysis(task(1, files=files))],
-            "pack:impl": impl or [report("h1", "/tmp/p/r1.md")],
+            "default": [self.analysis({**task(1, files=files), "acIds": list(ac_ids)})],
+            "pack:impl": impl or [tagged_report("h1", "/tmp/p/r1.md")],
             "pack:rev": [APPROVED],
         })
 
     def test_a_small_green_task_skips_its_review_and_the_final_review_covers_it(self):
-        result, calls = self.run_one(files=["src/Controllers/OrdersController.cs", "tests/OrdersTests.cs"])
+        result, calls = self.run_one(files=["src/Orders/OrderTotal.cs", "tests/OrderTotalTests.cs"])
         self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "final-review"])
         skipped = [r for r in result["rulings"] if r.get("stage") == "review"]
         self.assertEqual(len(skipped), 1, result["rulings"])
@@ -390,7 +395,38 @@ class ReviewSkip(unittest.TestCase):
         final = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
         self.assertIn("task 1", final.lower())
         self.assertIn("skipped the per-task review", final)
+        self.assertIn("/tmp/p/brief-1.md", final)
+        self.assertIn("/tmp/p/r1.md", final)
+        final_call = [c for c in calls if c["label"] == "final-review"][0]
+        self.assertEqual((final_call["model"], final_call["effort"]), (None, None))
         self.assertEqual(result["status"], "done")
+
+    def test_the_final_review_stays_on_the_session_model_whatever_args_models_says(self):
+        _, calls = self.run_one(models={"reviewer": "sonnet"})
+        final = [c for c in calls if c["label"] == "final-review"][0]
+        self.assertEqual((final["model"], final["effort"]), (None, None))
+
+    def test_a_public_entry_file_keeps_the_review(self):
+        _, calls = self.run_one(files=["src/Controllers/OrdersController.cs"])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
+    def test_an_ac_id_without_a_tagged_test_in_the_report_keeps_the_review(self):
+        for ac_ids, impl in (
+                (("AC-1", "AC-2"), tagged_report("h1", "/tmp/p/r1.md")),
+                (("AC-1",), report("h1", "/tmp/p/r1.md")),
+                (("AC-1",), {**tagged_report("h1", "/tmp/p/r1.md"), "acTests": [{"id": "AC-1", "test": ""}]}),
+                ((), {**tagged_report("h1", "/tmp/p/r1.md"), "acIds": ["AC-3"]})):
+            with self.subTest(ac_ids=ac_ids):
+                _, calls = self.run_one(ac_ids=ac_ids, impl=[impl])
+                self.assertIn("review#1.0", [c["label"] for c in calls])
+
+    def test_a_report_with_concerns_keeps_the_review(self):
+        _, calls = self.run_one(impl=[{**tagged_report("h1", "/tmp/p/r1.md"), "concerns": "the fixture is shared"}])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
+    def test_the_implementer_is_asked_for_its_tagged_tests(self):
+        _, calls = self.run_one()
+        self.assertIn("acTests", [c["prompt"] for c in calls if c["label"] == "impl#1"][0])
 
     def test_a_file_matching_a_contract_migration_store_or_infra_glob_keeps_the_review(self):
         for path in ("src/Api/orders.proto", "src/Orders.Contracts/OrderDto.cs", "db/Migrations/001_Add.cs",
@@ -432,7 +468,7 @@ class ReviewSkip(unittest.TestCase):
         result, calls = self.run_workflow(SDD, self.args(roles={**ROLES, "gapTests": "pack:gap"}, commands=COMMANDS,
                                                          packRoot="/pack"), {
             "default": [self.analysis(*[task(i) for i in range(1, 6)])],
-            "pack:impl": [report("h%d" % i, "/tmp/p/r%d.md" % i) for i in range(1, 6)],
+            "pack:impl": [tagged_report("h%d" % i, "/tmp/p/r%d.md" % i) for i in range(1, 6)],
             "pack:rev": [APPROVED],
         }, by_label={"gates": [survivor], "gap-tests": [{"status": "done", "summary": "Passed 9", "headSha": "h6"}],
                      "gates.rerun": [GATE_PASS]})
@@ -1186,7 +1222,10 @@ class Models(unittest.TestCase):
         self.assertEqual(by_label["analyze"], {None})
         self.assertEqual(by_label["impl#1"], {"sonnet"})
         self.assertEqual(by_label["fix#1.1"], {"sonnet"})
-        self.assertEqual(by_label["verify#1.0"], {"opus"})
+        verifies = {json.loads(re.search(r"Verify this finding: (\{.*?\})\n", c["prompt"]).group(1))["id"]: c["model"]
+                    for c in calls if c["label"] == "verify#1.0"}
+        self.assertEqual(verifies, {"F1": None, "F2": "opus", "F3": "opus"},
+                         "an important defect is verified on the session model whatever args.models says")
         self.assertEqual(by_label["gates"], {"opus"})
         self.assertEqual(by_label["gates.rerun"], {"opus"}, "the rerun follows its gate")
         self.assertEqual(by_label["final-rereview"], {None})
