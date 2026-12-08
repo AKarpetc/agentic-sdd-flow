@@ -68,5 +68,31 @@
     "testCommand": "npm test",
     "baselineBlocking": 0,
     "services": []
+  },
+  "log-report": {
+    "kind": "python",
+    "language": "python",
+    "path": "../fixtures/python/log-report/project",
+    "acceptance": "../fixtures/python/log-report/acceptance",
+    "runner": "pytest",
+    "preamble": "_preamble.python.md",
+    "entrySkill": "/asf-python:py-feature",
+    "testCommand": "python3 -m pytest -q",
+    "entryPattern": "\\bmain\\(",
+    "baselineBlocking": 0,
+    "services": []
+  },
+  "ledger": {
+    "kind": "python",
+    "language": "python",
+    "path": "../fixtures/python/ledger/project",
+    "acceptance": "../fixtures/python/ledger/acceptance",
+    "runner": "unittest",
+    "preamble": "_preamble.python.md",
+    "entrySkill": "/asf-python:py-feature",
+    "testCommand": "python3 -m unittest discover -s tests -t .",
+    "entryPattern": "\\bload_transactions\\(|\\bsummarize_by_month\\(",
+    "baselineBlocking": 0,
+    "services": []
   }
 }

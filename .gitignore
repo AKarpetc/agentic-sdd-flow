@@ -8,6 +8,8 @@ evals/fixtures/**/bin/
 evals/fixtures/**/obj/
 evals/fixtures/**/node_modules/
 evals/fixtures/**/acceptance-hidden/
+evals/fixtures/**/acceptance_hidden/
+evals/fixtures/**/.pytest_cache/
 evals/benchmark/fixture/**/bin/
 evals/benchmark/fixture/**/obj/
 # Benchmark output carries local paths and session logs; keep it out of git.

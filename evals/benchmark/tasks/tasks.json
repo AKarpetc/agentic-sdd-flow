@@ -93,5 +93,25 @@
     "brief": "../fixtures/typescript/react-component/brief.md",
     "planted": "prices use two-digit cents: $12.05 and €3.00",
     "summary": "search box, stock filter and status line on a React list; prices through the one formatter that drops the leading zero today"
+  },
+  "T16": {
+    "key": "LOG-7",
+    "class": "medium",
+    "language": "python",
+    "expectedTier": "mix",
+    "fixture": "log-report",
+    "brief": "../fixtures/python/log-report/brief.md",
+    "planted": "test_percentile_follows_the_nearest_rank_rule",
+    "summary": "a report subcommand on a stdlib CLI: grouping, error counts, JSON output, malformed lines and exit codes; percentiles through the one helper that is off by one rank today"
+  },
+  "T17": {
+    "key": "LED-4",
+    "class": "simple",
+    "language": "python",
+    "expectedTier": "quick",
+    "fixture": "ledger",
+    "brief": "../fixtures/python/ledger/brief.md",
+    "planted": "test_negative_amounts_with_a_minus_sign",
+    "summary": "a monthly summary and row validation on a statement importer; amounts through the one parser that drops the minus sign today"
   }
 }

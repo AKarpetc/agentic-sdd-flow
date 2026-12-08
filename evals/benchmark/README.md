@@ -100,6 +100,22 @@ count is the asf-typescript ESLint baseline over the final tree. The plugin arm'
 runs both. Until asf-typescript is installed from the marketplace, run the plugin arm from the checkout:
 `--plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-typescript`.
 
+| Task | Key | Feature | Planted bug the criteria expose |
+|---|---|---|---|
+| T16 | LOG-7 | **Python, medium** — a `report` subcommand on a stdlib CLI (`logstats`, pytest): per-path counts, 5xx errors, p50/p95, `--json`, `--min-count`, malformed lines and exit codes | `percentile` floors the nearest rank instead of ceiling it: p50 of `[10, 20, 30, 40]` is 30, not 20 |
+| T17 | LED-4 | **Python, simple** — a monthly summary, a summary CSV and row validation on a statement importer (`ledger`, stdlib `unittest`) | `parse_amount` ignores a leading minus: `-12.30` reads as `-11.70`, `-0.05` as `0.05` |
+
+T16 and T17 run on Python fixtures under `evals/fixtures/python/<name>/` (`kind: python` in `fixtures.json`):
+`project/` is what the session gets, `brief.md` is the task, and `acceptance/` is a test suite the session never
+sees. The checker (`acceptance_python.py`) copies it into the finished workspace as `acceptance_hidden/`, runs it
+with the fixture's `runner` (pytest for T16, unittest for T17) under the interpreter that runs the checker,
+removes it, and scores one check per test (11 for T16, 10 for T17). Build is "every file parses", the
+repository's own tests are the fixture's `testCommand`, and the convention count is the asf-python ruff rule
+set over the final tree, split into blocking and report-only. Nothing is installed: `python3` needs pytest for
+T16. The plugin arm's entry point is `/asf-python:py-feature`; run it from the checkout with
+`--plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-python`. The untouched fixtures score 2/11
+and 2/10 and fail their planted checks.
+
 Which fixture a task runs on, which solution is built, which preamble it gets and how many services the
 acceptance client starts are all in `fixtures.json`; `--port-base` hands each concurrent cell a block of
 eight ports, and every service is told where its peers are through `Services__<Name>__BaseUrl`.
@@ -174,6 +190,10 @@ python3 evals/benchmark/run.py --task T11 --model claude-opus-5 --workers 1 --ou
 # the TypeScript tasks, plugin arm from the checkout
 python3 evals/benchmark/run.py --language typescript --out results/bench-ts \
   --plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-typescript
+
+# the Python tasks, plugin arm from the checkout
+python3 evals/benchmark/run.py --language python --out results/bench-py \
+  --plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-python
 
 # a dry run: every cell's workspace, prompt (<cell>.prompt.md) and argv (<cell>.dry-run.json), no session;
 # --score-untouched also runs the checker on the untouched workspace

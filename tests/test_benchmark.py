@@ -137,7 +137,8 @@ class Benchmark(unittest.TestCase):
         arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
         self.assertEqual(set(arms), {"baseline", "plugin"})
         self.assertEqual(arms["baseline"]["settings"], {"enabledPlugins": {"agentic-sdd-flow@agentic-sdd-flow": False, "asf-dotnet@agentic-sdd-flow": False,
-                                                                           "asf-typescript@agentic-sdd-flow": False}})
+                                                                           "asf-typescript@agentic-sdd-flow": False,
+                                                                           "asf-python@agentic-sdd-flow": False}})
         self.assertIsNone(arms["plugin"]["settings"])
         self.assertIn("superpowers:", arms["baseline"]["instruction"])
         self.assertIn("/asf-dotnet:dotnet-feature", arms["plugin"]["instruction"])
@@ -205,7 +206,7 @@ class Benchmark(unittest.TestCase):
 
     def test_checker_covers_every_task(self):
         acceptance = load("acceptance")
-        dotnet = {t for t in MANIFEST if acceptance.fixture_for(t).get("kind") != "node"}
+        dotnet = {t for t in MANIFEST if acceptance.fixture_for(t).get("kind") not in ("node", "python")}
         self.assertEqual(set(acceptance.ACCEPTANCE), dotnet)
         self.assertEqual(set(acceptance.PLANTED), dotnet)
         for task, fn in acceptance.ACCEPTANCE.items():
@@ -315,6 +316,82 @@ class NodeFixtures(unittest.TestCase):
                 self.assertFalse(planted[0]["ok"])
                 self.assertLess(sum(c["ok"] for c in checks), len(checks) // 2)
                 self.assertFalse(os.path.exists(os.path.join(workspace, acceptance_node.HIDDEN_DIR)))
+
+
+PY_TASKS = {t: m for t, m in MANIFEST.items() if m.get("language") == "python"}
+
+
+def has_pytest():
+    import importlib.util
+    return importlib.util.find_spec("pytest") is not None
+
+
+class PythonFixtures(unittest.TestCase):
+    """The Python fixtures: a hidden pytest or unittest suite per task, wired so both arms start on a Python project."""
+
+    def test_each_python_task_has_a_fixture_with_a_hidden_suite_outside_the_project(self):
+        run, acceptance_python = load("run"), load("acceptance_python")
+        self.assertEqual(set(PY_TASKS), {"T16", "T17"})
+        runners = set()
+        for task, meta in PY_TASKS.items():
+            fixture = run.fixture_for(task)
+            with self.subTest(task=task):
+                self.assertEqual(fixture["kind"], "python")
+                self.assertEqual(fixture["entrySkill"], "/asf-python:py-feature")
+                runners.add(fixture["runner"])
+                project = os.path.join(BENCH, fixture["path"])
+                hidden = os.path.join(BENCH, fixture["acceptance"])
+                self.assertTrue(os.path.isfile(os.path.join(project, "pyproject.toml")))
+                self.assertIn("__pycache__/", open(os.path.join(project, ".gitignore"), encoding="utf-8").read())
+                self.assertFalse(os.path.commonpath([project, hidden]) == project, "the session must not see the hidden suite")
+                titles = acceptance_python.hidden_titles(hidden)
+                self.assertGreaterEqual(len(titles), 8)
+                self.assertEqual(len(titles), len(set(titles)), "a test name is a check name and must be unique")
+                self.assertIn(meta["planted"], titles)
+        self.assertEqual(runners, {"pytest", "unittest"})
+
+    def test_the_planted_bugs_are_in_the_fixtures(self):
+        run = load("run")
+        stats = open(os.path.join(BENCH, run.fixture_for("T16")["path"], "logstats", "stats.py"), encoding="utf-8").read()
+        self.assertIn("int(p / 100 * len(ordered))", stats, "T16 planted bug: the rank is floored, not ceiled")
+        money = open(os.path.join(BENCH, run.fixture_for("T17")["path"], "ledger", "money.py"), encoding="utf-8").read()
+        self.assertNotIn('startswith("-")', money, "T17 planted bug: a leading minus is not read as negative")
+
+    def test_prompts_name_the_python_entry_point_and_the_brief(self):
+        run = load("run")
+        arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
+        prompt = run.prompt_for("T16", arms["plugin"])
+        self.assertIn("/asf-python:py-feature LOG-7 Per-path latency report", prompt)
+        self.assertNotRegex(prompt.lower(), r"dotnet|npm")
+        self.assertIn("build_report", prompt)
+        self.assertIn("superpowers:brainstorming", run.prompt_for("T17", arms["baseline"]))
+
+    @unittest.skipUnless(has_pytest(), "the T16 hidden suite runs under pytest")
+    def test_a_dry_run_of_both_arms_starts_no_session_and_the_untouched_fixtures_fail_their_planted_checks(self):
+        import tempfile
+        from unittest import mock
+        run = load("run")
+        arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(run, "run_session", side_effect=AssertionError("no session in a dry run")):
+            for task, meta in PY_TASKS.items():
+                for arm in ("baseline", "plugin"):
+                    with self.subTest(task=task, arm=arm):
+                        outcome = run.dry_run(task, arm, arms[arm], tmp, None, score=arm == "baseline")
+                        self.assertEqual(outcome["argv"][:2], ["claude", "-p"])
+                        self.assertTrue(outcome["ready"]["workspaceIsGit"])
+                        if arm == "plugin":
+                            self.assertTrue(outcome["ready"]["entrySkillExists"])
+                            self.assertTrue(outcome["ready"]["entryInPrompt"])
+                            continue
+                        acceptance = outcome["untouched"]["acceptance"]
+                        planted = [c for c in acceptance["checks"] if c["name"] == meta["planted"]]
+                        self.assertEqual(len(planted), 1)
+                        self.assertFalse(planted[0]["ok"])
+                        self.assertLess(acceptance["passed"], acceptance["total"] // 2)
+                        self.assertTrue(outcome["untouched"]["tests"]["ok"], "the fixture's own tests pass untouched")
+                        workspace = outcome["cwd"]
+                        self.assertFalse(os.path.exists(os.path.join(workspace, "acceptance_hidden")))
 
 
 if __name__ == "__main__":

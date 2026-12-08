@@ -5,7 +5,8 @@
       "enabledPlugins": {
         "agentic-sdd-flow@agentic-sdd-flow": false,
         "asf-dotnet@agentic-sdd-flow": false,
-        "asf-typescript@agentic-sdd-flow": false
+        "asf-typescript@agentic-sdd-flow": false,
+        "asf-python@agentic-sdd-flow": false
       }
     },
     "instruction": "Use the superpowers skills as they direct themselves: `superpowers:brainstorming` first and respect its own sizing — when it concludes the change is a spike or bounded, implement it directly with `superpowers:test-driven-development` instead of writing a plan; otherwise `superpowers:writing-plans` (plan under temp/plans/) and `superpowers:subagent-driven-development` (implement, test and review each task with subagents). Finish with `superpowers:finishing-a-development-branch`, choosing to keep the branch as it is."
