@@ -240,5 +240,40 @@ class ShippedPackDetection(ResolveCase):
         self.assertEqual(json.loads(res.stdout)["pack"]["name"], "asf-typescript")
 
 
+class SwiftPackDetection(ResolveCase):
+    """asf-swift against the shipped manifests: XcodeGen apps, SwiftPM packages, mixed repositories."""
+
+    PACKS = ShippedPackDetection.PACKS
+    resolve = ShippedPackDetection.resolve
+
+    def test_an_xcodegen_app_resolves_to_the_swift_pack(self):
+        self._write("app/project.yml", "name: Notes\ntargets:\n  Notes:\n    type: application\n")
+        self._write("app/Notes/NotesApp.swift", "import SwiftUI\n")
+        data = self.resolve("app")
+        self.assertEqual(data["pack"]["name"], "asf-swift")
+        self.assertEqual(data["roles"]["implementer"], "agentic-sdd-flow:implementer")
+        self.assertEqual(data["roles"]["reviewer"], "asf-swift:swift-reviewer")
+        self.assertEqual(data["roles"]["gapTests"], "asf-swift:swift-tests-writer")
+        self.assertIn("swift-cmd.sh test", data["commands"]["test"])
+
+    def test_a_swiftpm_package_resolves_to_the_swift_pack(self):
+        self._write("pkg/Package.swift", "// swift-tools-version:5.9\n")
+        self._write("pkg/Sources/Core/Core.swift", "public struct Core {}\n")
+        self.assertEqual(self.resolve("pkg")["pack"]["name"], "asf-swift")
+
+    def test_swift_wins_over_typescript_in_a_repository_with_both(self):
+        self._write("both/project.yml", "name: App\n")
+        self._write("both/App.xcodeproj/project.pbxproj", "{}\n")
+        self._write("both/package.json", "{}")
+        self._write("both/tsconfig.json", "{}")
+        self._write("both/web/src/index.ts", "export {};\n")
+        self.assertEqual(self.resolve("both")["pack"]["name"], "asf-swift")
+
+    def test_dotnet_still_wins_over_swift(self):
+        self._write("mixed/App.sln", "")
+        self._write("mixed/Package.swift", "// swift-tools-version:5.9\n")
+        self.assertEqual(self.resolve("mixed")["pack"]["name"], "asf-dotnet")
+
+
 if __name__ == "__main__":
     unittest.main()
