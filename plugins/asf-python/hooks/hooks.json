@@ -1,5 +1,5 @@
 {
-  "description": "Injects the asf-python pack tag and the Python rules contract.",
+  "description": "Injects the asf-python pack tag and the Python rules contract; checks Python writes with ruff against the file before the edit.",
   "hooks": {
     "SessionStart": [
       {
@@ -32,6 +32,19 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/inject-pack.py\" prompt",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/check-ruff.py\"",
+            "timeout": 10,
+            "statusMessage": "Checking with ruff..."
           }
         ]
       }
