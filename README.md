@@ -1,13 +1,16 @@
 # agentic-sdd-flow
 
-Spec-driven agentic development flow as a Claude Code marketplace of two plugins:
+Spec-driven agentic development flow as a Claude Code marketplace of five plugins: the core and four language packs.
 
 | Plugin | What it ships |
 |---|---|
 | `agentic-sdd-flow` (core, `plugins/agentic-sdd-flow/`) | the deterministic test-first implement → review → verify → fix workflow (`sdd`), the design pipeline (`architecture-design`), finding verification, debugging, plan and design review, the core contract, the overlay and routing injection, project extensions, `html-docs`, `bin/resolve.py` |
 | `asf-dotnet` (.NET pack, `plugins/asf-dotnet/`) | opinionated C# conventions with a write gate, Roslyn-first specialist agents, the .NET skills, the `dotnet-feature` entry point and the `dotnet-sdd` alias of the core workflow |
+| `asf-typescript` (`plugins/asf-typescript/`) | TypeScript and JavaScript: conventions for Workers, React and Forge, an ESLint write gate, typescript-language-server navigation, reviewer and tests-writer agents, the `ts-feature` entry point |
+| `asf-swift` (`plugins/asf-swift/`) | Swift: conventions for XcodeGen iOS apps and SwiftPM packages, a syntax and lint write gate, sourcekit-lsp navigation, reviewer and tests-writer agents, the `swift-feature` entry point and the `ios-*` build, run, debug, e2e and screenshot skills |
+| `asf-python` (`plugins/asf-python/`) | Python: conventions for packages, CLIs and scripts, a ruff write gate, pyright navigation, reviewer and tests-writer agents, the `py-feature` entry point |
 
-The pack depends on the core: installing `asf-dotnet` installs both.
+Each pack depends on the core: installing a pack installs both. The TypeScript, Swift and Python packs' write gates are advisory: they report a violation and do not reject the write.
 
 ## Install and connect
 
@@ -31,7 +34,10 @@ Playwright Chromium for the `html-docs` skill.
 Personal (user scope, every repository):
 ```
 claude plugin marketplace add AKarpetc/agentic-sdd-flow
-claude plugin install asf-dotnet@agentic-sdd-flow      # pulls in agentic-sdd-flow@agentic-sdd-flow
+claude plugin install asf-dotnet@agentic-sdd-flow      # install the packs for your languages; each pulls in agentic-sdd-flow@agentic-sdd-flow
+claude plugin install asf-typescript@agentic-sdd-flow
+claude plugin install asf-swift@agentic-sdd-flow
+claude plugin install asf-python@agentic-sdd-flow
 ```
 
 Team-wide: commit this to the repository's `.claude/settings.json` and every developer gets the

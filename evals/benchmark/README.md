@@ -267,6 +267,7 @@ plans for hygiene rather than substance, sessions that hit `--max-turns` before 
 
 - **2026-09-07, 0.2.8 vs bare superpowers, 14 cells on Opus 5** — [docs/benchmark-2026-09-07-results.md](../../docs/benchmark-2026-09-07-results.md): 41/41 against 38/41 at 2.2× the cost, the three missed checks all in the conflict task where the ticket is wrong.
 - **2026-12-07, phase 1 gate: core 0.3.2 + asf-dotnet 0.3.1 against 0.2.12 run the same day** (`--plugin-dir`, `--entry`) — [docs/core-and-packs/status.md](../../docs/core-and-packs/status.md#phase-1-gate-2026-12-07): T1, T5, T6 take the same routes with the same acceptance, −1.5 % cost overall.
+- **2026-12-08, phase 2 gate: core 0.4.0 + asf-dotnet 0.4.0** — [docs/core-and-packs/status.md](../../docs/core-and-packs/status.md#phase-2-gate-2026-12-08): T6 `standard` 10/10 at $18.65 / 35 min before tuning, $10.98 / 23.5 min after round 1, $10.23 / 24 min after round 2, against superpowers at $2.46 / 6 min (10/10); T1 routed `mix` 3/3 at $4.50 / $3.84 / $4.05 (4/4 each). "`standard` ≤ 2× superpowers" was not met; the release gate became "`standard` costs no more than `mix` of 0.3.x ($18.33) at equal acceptance".
 - **What to run next, and what each run decides** — [docs/tuning-backlog.md](../../docs/tuning-backlog.md).
 - The 0.2.7 measurement (T1–T4), the quality analysis and the proposal that became 0.2.8: [docs/benchmark-2026-09-findings.md](../../docs/benchmark-2026-09-findings.md).
 

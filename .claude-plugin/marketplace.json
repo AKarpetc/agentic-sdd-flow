@@ -8,7 +8,7 @@
     {
       "name": "agentic-sdd-flow",
       "description": "Spec-driven agentic development flow \u2014 language-agnostic core",
-      "version": "0.3.3",
+      "version": "0.4.0",
       "source": "./plugins/agentic-sdd-flow",
       "author": {
         "name": "Artyom Karpets"
@@ -17,7 +17,7 @@
     {
       "name": "asf-dotnet",
       "description": ".NET language pack for agentic-sdd-flow",
-      "version": "0.3.2",
+      "version": "0.4.0",
       "source": "./plugins/asf-dotnet",
       "author": {
         "name": "Artyom Karpets"

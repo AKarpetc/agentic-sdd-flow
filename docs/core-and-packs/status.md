@@ -1,6 +1,6 @@
 # Core and language packs — status
 
-**2026-12-07: phase 1 done and measured: the core 0.3.2 and asf-dotnet 0.3.1 pass the benchmark gate against 0.2.12 run on the same day, and the routing eval passes 15/15.** Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
+**2026-12-08: phase 2 and three new language packs released as the core 0.4.0, asf-dotnet 0.4.0 and asf-typescript, asf-swift, asf-python 0.1.0.** 2026-12-07: phase 1 done and measured: the core 0.3.2 and asf-dotnet 0.3.1 pass the benchmark gate against 0.2.12 run on the same day, and the routing eval passes 15/15. Russian: [status.ru.md](status.ru.md). Target architecture: [architecture.md](architecture.md).
 
 ## Decided
 
@@ -67,7 +67,48 @@ Also in 0.3.2: hand-off keys live in `extensions.handoffs` (a top-level `handoff
 - `html-docs`: the page language comes from the `.en.md` / `.ru.md` suffix or `docsLang` (default `ru`), and a language pair links both ways.
 - The pre-push check scans the added lines, messages and authors of the commits being pushed.
 
+## Done (2026-12-08) — core 0.4.0, asf-dotnet 0.4.0, asf-typescript, asf-swift, asf-python 0.1.0
+
+Phase 2, in the core `sdd` workflow and the entry skills:
+
+- **TDD task agent.** One agent per task writes the failing test, reports the red run, writes the code and reports the green run; a task never seen green ends `unstable`. A code task gets no separate tests agent; the new `gapTests` role (repository, pack, then the tests role, then the core `implementer`) writes the tests the gates ask for.
+- **Run state and resume.** After every workflow return the entry skill writes `run-state.json`; an answer or `--resume` starts a fresh run that skips approved tasks whose commits are still on the branch and applies a stopped task's patch first.
+- **Waves.** A plan of six tasks or more runs independent tasks in parallel waves, each in its own worktree, landed by cherry-pick in plan order; a smaller plan runs one task at a time in the main checkout. `args.waves` forces or forbids waves.
+- **Sizing.** `bin/size.py` picks `quick`, `mix`, `standard` or `deep` from the planned files, the projects and the pack's risk globs; the model decides only between two candidates when the script returns `ambiguous`.
+- **Acceptance criteria.** Specs list `AC-n` criteria in EARS form, plan tasks name them on an `AC:` line, tests carry the ids the pack's way, and `bin/trace.py` lists the criteria no plan task or tagged test covers.
+- **Quality gates.** Diff coverage and mutation run on the branch diff before the final review; surviving mutants and uncovered changed lines get one `gapTests` wave and a rerun on those files, and what stays open goes to the final review.
+- **Stop report.** One report in the session: route, status, branch, commit range, tasks, gates, and every pending decision with the exact answer that resumes the run.
+- **Extension points.** A pack declares risk and test globs, the AC tag, parallelism and the gate commands in `pack.json`; a repository sets `maxParallel`, `gateMinutes` and its own `gapTests` agent; `bin/resolve.py` prints the ready workflow args.
+- **Cost tuning.** In `standard`, a small green task with tagged tests and no risky path skips the per-task review, and the final review gets its brief to review it in full; analyze, integrate, the gates, the final re-review and narrow verifications run on Sonnet (`args.models` overrides).
+
+Language packs 0.1.0, each with a rules contract, a language server, reviewer and tests-writer agents, an entry skill, an `sdd` alias and benchmark fixtures; their write gates are advisory — they report the violations an edit adds and do not reject the write:
+
+- `asf-typescript`: TypeScript and JavaScript — Workers, React and Forge; ESLint gate; typescript-language-server.
+- `asf-swift`: XcodeGen iOS apps and SwiftPM packages; `swiftc -parse` and lint gate; sourcekit-lsp; the `ios-build`, `ios-run`, `ios-debug`, `ios-e2e` and `ios-screenshots` skills.
+- `asf-python`: packages, CLIs and bare scripts; ruff gate; pyright.
+
+### Phase 2 gate (2026-12-08)
+
+Measured on the same machine on the same day.
+
+| Task | Run | Acceptance | Cost / time |
+|---|---|---|---|
+| T6 | `standard`, before tuning | 10/10 | $18.65 / 35 min |
+| T6 | `standard`, after tuning round 1 | 10/10 | $10.98 / 23.5 min |
+| T6 | `standard`, after tuning round 2 | 10/10 | $10.23 / 24 min |
+| T6 | superpowers baseline | 10/10 | $2.46 / 6 min |
+| T1 | routed `mix`, three runs | 4/4 each | $4.50 / $3.84 / $4.05 |
+
+T1 routed `mix` on all three runs. The cost gate "`standard` ≤ 2× superpowers" was not met. The owner released with the gate restated as "`standard` costs no more than `mix` of 0.3.x ($18.33) at equal acceptance", which T6 meets.
+
+Known gaps:
+
+- The Swift fixtures do not run simulator UI tests.
+- Muter and mutmut were not installed, so the Swift and Python mutation gates report `not run`.
+- sourcekit-lsp `findReferences` returned nothing before the project was indexed.
+
 ## Next
 
-1. Publish the first free portable skills on Agensi (phase 1b).
-2. Phase 2 (workflow improvements), then the TypeScript, Swift and Python packs with per-language LSP setup.
+1. The owner merges `feat/packs-integration` into main and tags `agentic-sdd-flow--v0.4.0`, `asf-dotnet--v0.4.0`, `asf-typescript--v0.1.0`, `asf-swift--v0.1.0` and `asf-python--v0.1.0`.
+2. Trial tasks for each new pack on real projects, then switch the pack gates from advisory to blocking.
+3. Publish the first free portable skills on Agensi (phase 1b).
