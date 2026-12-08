@@ -89,7 +89,9 @@ class Manifests(unittest.TestCase):
 
     def test_every_plugin_file_the_hooks_name_exists(self):
         hooks = load_json(SWIFT, "hooks", "hooks.json")["hooks"]
-        self.assertEqual(set(hooks), {"SessionStart", "SubagentStart", "UserPromptSubmit"})
+        self.assertEqual(set(hooks), {"SessionStart", "SubagentStart", "UserPromptSubmit", "PostToolUse"})
+        self.assertEqual(hooks["PostToolUse"][0]["matcher"], "Write|Edit|MultiEdit")
+        self.assertIn("check-swift.py", hooks["PostToolUse"][0]["hooks"][0]["command"])
         for groups in hooks.values():
             for group in groups:
                 for hook in group["hooks"]:

@@ -1,5 +1,5 @@
 {
-  "description": "Injects the asf-swift pack tag and the Swift rules contract.",
+  "description": "Injects the asf-swift pack tag and the Swift rules contract; checks Swift writes for syntax, force unwraps and the pack's line rules.",
   "hooks": {
     "SessionStart": [
       {
@@ -32,6 +32,19 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/inject-pack.py\" prompt",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/check-swift.py\"",
+            "timeout": 10,
+            "statusMessage": "Checking Swift..."
           }
         ]
       }
