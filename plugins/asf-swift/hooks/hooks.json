@@ -1,0 +1,40 @@
+{
+  "description": "Injects the asf-swift pack tag and the Swift rules contract.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/inject-pack.py\" session",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/inject-pack.py\" subagent",
+            "timeout": 10,
+            "statusMessage": "Binding Swift conventions to subagent..."
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/inject-pack.py\" prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
