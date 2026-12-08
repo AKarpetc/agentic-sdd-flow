@@ -676,8 +676,8 @@ async function runTask(t, ctx) {
     // The riders were handed over with the round; the next re-review verdicts them along with the blocking ones.
     feedback = [...blocking, ...riders]
     report.commits.push(...(fix.commits || []))
-    head = fix.headSha || head
     taskBase = head
+    head = fix.headSha || head
   }
   minorDefects.push(...taskMinorDefects.map(f => ({ task: t.id, ...f })))
   return settle(fixAborted, report.reportPath)

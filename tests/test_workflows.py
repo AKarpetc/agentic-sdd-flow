@@ -317,6 +317,17 @@ class RunState(unittest.TestCase):
         self.assertEqual(result["tasks"][0], {"id": 1, "status": "approved", "commits": ["c-h1"], "missing": True})
         self.assertEqual(result["done"], [])
 
+    def test_a_fix_round_is_re_reviewed_on_its_own_diff(self):
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:rev": [{"approved": False, "findings": [finding("F1")], "addressed": []},
+                         {"approved": True, "findings": [], "addressed": [{"id": "F1", "addressed": True}]}],
+            "agentic-sdd-flow:findings-verifier": [{"real": True, "confidence": "high", "evidence": "seen"}],
+        }, by_label={"impl#1": [report("h1", "/tmp/p/r1.md")], "fix#1.1": [report("h2", "/tmp/p/r1.md")]})
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("/tmp/p/plan.md b0 h1", prompts["review#1.0"])
+        self.assertIn("/tmp/p/plan.md h1 h2", prompts["review#1.1"])
+
     def test_an_early_stop_of_a_resumed_run_keeps_its_base(self):
         resume = {"approved": [{"id": 1, "commits": ["c-h1"]}], "head": "h1", "base": "b0"}
         rejected = {"approved": False, "summary": "s", "findings": [
