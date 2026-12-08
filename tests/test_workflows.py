@@ -215,6 +215,27 @@ class PlanMode(unittest.TestCase):
         self.assertEqual(len(result["openQuestions"]), 1)
         self.assertIn("no report", result["openQuestions"][0]["question"])
 
+    def test_light_and_standard_final_findings_are_verified_before_the_fix_wave(self):
+        final = {"approved": False, "addressed": [], "findings": [finding("F9", file="src/B.cs"),
+                                                                  finding("F8", file="src/C.cs", issue="lost update")]}
+        for mode in ("light", "standard"):
+            with self.subTest(mode):
+                result, calls = self.run_workflow(SDD, self.args(mode=mode), {
+                    "default": [self.analysis(task(1))],
+                    "pack:impl": [report("h1", "/tmp/p/r1.md")],
+                    "pack:rev": [APPROVED],
+                    "agentic-sdd-flow:findings-verifier": [{"real": False, "confidence": "high", "evidence": "guarded"},
+                                                           {"real": True, "confidence": "high", "evidence": "seen"}],
+                }, by_label={"final-review": [final],
+                             "final-rereview": [{"approved": True, "findings": [], "addressed": [{"id": "F8", "addressed": True}]}],
+                             "final-fix": [report("h2", "/tmp/p/r1.md")]})
+                labels = [c["label"] for c in calls]
+                self.assertLess(labels.index("verify#final"), labels.index("final-fix"))
+                fix = [c["prompt"] for c in calls if c["label"] == "final-fix"][0]
+                self.assertNotIn("[F9]", fix)
+                self.assertIn("[F8]", fix)
+                self.assertEqual(result["status"], "done", result["rulings"])
+
     def test_light_mode_runs_one_task_agent_and_only_the_whole_branch_review(self):
         result, calls = self.run_workflow(SDD, self.args(mode="light"), {
             "default": [self.analysis(task(1))],

@@ -570,7 +570,7 @@ class Tiers(unittest.TestCase):
         text = self.sdd()
         self.assertIn("const reviewOnly = String(mode).toLowerCase() === 'review'", text)
         self.assertIn("if (!skipPlanReview && !reviewOnly)", text, "review mode has no plan to review")
-        self.assertIn("finalVerdict && reviewOnly", text, "the only review of the run must go through the verifier")
+        self.assertIn("  if (finalVerdict) {\n    // Final findings go through the verifier", text, "every final review goes through the verifier")
         feature = self.feature()
         self.assertIn("mode: 'review'", feature, "the mix route reaches the workflow as review mode")
         self.assertIn("`mix`", feature)

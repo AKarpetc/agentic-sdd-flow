@@ -915,12 +915,13 @@ Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\
 The quality gates left these gaps open after a gap-tests wave; return each as an important finding with the id given, unless the branch head already closes it:
 ${gateFindings.map(describe).join('\n')}` : ''}`),
     { schema: VERDICT, label: 'final-review' })
-  if (finalVerdict && reviewOnly) {
-    // In review mode this is the only review there is, so its findings go through the verifier before the fix wave.
+  if (finalVerdict) {
+    // Final findings go through the verifier before the fix wave; the gaps the gates and trace.py measured do not.
     phase('Verify')
-    const candidates = finalVerdict.findings.filter(f => f.severity !== 'minor' || f.kind === 'defect')
+    const measuredGap = (f) => gateFindings.some(g => g.id === f.id) || Boolean(spec && f.file === spec)
+    const candidates = finalVerdict.findings.filter(f => !measuredGap(f) && (f.severity !== 'minor' || f.kind === 'defect'))
     const votes = await parallel(candidates.map(f => () => agent(
-      `${RULES_PREAMBLE}Working directory: ${projectDir}. Diff range ${baseSha}..${finalHead}. Verify this finding: ${JSON.stringify(f)}
+      `${RULES_PREAMBLE}Working directory: ${projectDir}. Diff range ${runBase}..${finalHead}. Verify this finding: ${JSON.stringify(f)}
        If it is real, also return severityAdjustment: the severity it deserves once you have seen the code (\`none\` to keep the reviewer's).`,
       { agentType: AGENT.verifier, schema: VERIFY, label: 'verify#final', effort: 'low' })))
     const kept = candidates.map((f, i) => {
@@ -930,7 +931,7 @@ ${gateFindings.map(describe).join('\n')}` : ''}`),
       if (adjusted !== f.severity) rulings.push({ stage: 'verify', id: f.id, severity: f.severity, raisedTo: adjusted, evidence: vote.evidence })
       return { ...f, severity: adjusted }
     }).filter(Boolean)
-    finalVerdict = { ...finalVerdict, findings: [...kept, ...finalVerdict.findings.filter(f => f.severity === 'minor' && f.kind !== 'defect')] }
+    finalVerdict = { ...finalVerdict, findings: [...finalVerdict.findings.filter(measuredGap), ...kept, ...finalVerdict.findings.filter(f => !measuredGap(f) && f.severity === 'minor' && f.kind !== 'defect')] }
   }
   if (!finalVerdict) {
     rulings.push({ stage: 'final', status: 'no_verdict' })
