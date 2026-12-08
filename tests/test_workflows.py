@@ -430,6 +430,22 @@ class ReviewSkip(unittest.TestCase):
             "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
         self.assertIn("review#1.0", [c["label"] for c in calls])
 
+    def test_five_small_green_tasks_with_one_gate_gap_take_ten_dispatches(self):
+        survivor = {**GATE_PASS, "mutation": "fail", "survivors": [{"file": "src/T3.cs", "line": 9}]}
+        result, calls = self.run_workflow(SDD, self.args(roles={**ROLES, "gapTests": "pack:gap"}, commands=COMMANDS,
+                                                         packRoot="/pack"), {
+            "default": [self.analysis(*[task(i) for i in range(1, 6)])],
+            "pack:impl": [report("h%d" % i, "/tmp/p/r%d.md" % i) for i in range(1, 6)],
+            "pack:rev": [APPROVED],
+        }, by_label={"gates": [survivor], "gap-tests": [{"status": "done", "summary": "Passed 9", "headSha": "h6"}],
+                     "gates.rerun": [GATE_PASS]})
+        self.assertEqual([(c["label"], c["model"]) for c in calls], [
+            ("analyze", "sonnet"), ("impl#1", None), ("impl#2", None), ("impl#3", None), ("impl#4", None),
+            ("impl#5", None), ("gates", "sonnet"), ("gap-tests", None), ("gates.rerun", "sonnet"),
+            ("final-review", None)])
+        self.assertEqual(result["waves"], [[1], [2], [3], [4], [5]])
+        self.assertEqual(result["status"], "done", result["rulings"])
+
     def test_the_changed_files_the_report_names_count_too(self):
         risky = {**report("h1", "/tmp/p/r1.md"), "files": ["src/T1.cs", "src/Entities/Order.cs"]}
         _, calls = self.run_one(impl=[risky])
