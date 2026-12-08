@@ -77,9 +77,17 @@ def task(tid, kind="code", depends=None):
             "kind": kind, "dependsOn": depends or []}
 
 
+RED = {"test": "OrdersTests.Rejects_empty_cart", "output": "Failed: expected 400, got 200"}
+GREEN = {"test": "OrdersTests.Rejects_empty_cart", "output": "Passed: 1"}
+
+
 def report(head, path, **extra):
     return {"status": "done", "commits": ["c-" + head], "headSha": head, "files": ["src/A.cs"], "concerns": "",
-            "questions": [], "reportPath": path, **extra}
+            "questions": [], "reportPath": path, "red": RED, "green": GREEN, "acIds": ["AC-1"], **extra}
+
+
+def without(data, *keys):
+    return {k: v for k, v in data.items() if k not in keys}
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -111,16 +119,92 @@ class PlanMode(unittest.TestCase):
         self.assertEqual(result["range"], "b0..h2")
         self.assertEqual([d["task"] for d in result["done"]], [1, 2])
 
-    def test_a_code_task_is_implemented_tested_and_reviewed_before_the_final_review(self):
+    def test_a_red_then_green_report_goes_to_review_without_a_tests_writer(self):
         result, calls = self.run_workflow(SDD, self.args(), {
             "default": [self.analysis(task(1))],
             "pack:impl": [report("h1", "/tmp/p/r1.md")],
-            "pack:tests": [{"status": "done", "summary": "Passed 3", "headSha": "h2"}],
             "pack:rev": [APPROVED],
         })
-        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "tests#1", "review#1.0", "final-review"])
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "review#1.0", "final-review"])
+        self.assertEqual(result["status"], "done", result["rulings"])
+        self.assertEqual(result["range"], "b0..h1")
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("test green before change", prompts["impl#1"])
+        self.assertIn(RED["test"], prompts["review#1.0"])
+        self.assertIn("red run", prompts["review#1.0"])
+
+    def test_a_report_without_a_red_run_is_recorded_and_still_reviewed(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [without(report("h1", "/tmp/p/r1.md"), "red")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertIn({"task": 1, "stage": "tdd", "status": "no_red_evidence"}, result["rulings"])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+        self.assertEqual(result["status"], "done")
+
+    def test_a_test_green_before_the_change_stops_the_run(self):
+        stopped = {**without(report("h0", "/tmp/p/r1.md"), "red", "green"), "status": "needs_context",
+                   "concerns": "test green before change", "commits": []}
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2))],
+            "pack:impl": [stopped],
+        })
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn({"task": 1, "status": "needs_context", "concerns": "test green before change"}, result["rulings"])
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1"])
+
+    def test_a_report_without_a_green_run_is_diagnosed_and_repaired_by_the_implementer(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [without(report("h1", "/tmp/p/r1.md"), "green"), report("h2", "/tmp/p/r1.md")],
+            "agentic-sdd-flow:debugger": [{"rootCause": "wrong branch", "confidence": "high", "evidence": "trace",
+                                           "fixBrief": "invert the check", "files": ["src/A.cs"],
+                                           "verification": "run OrdersTests"}],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "debug#1", "repair#1", "review#1.0", "final-review"])
+        self.assertNotIn("pack:tests", self.agents(calls))
         self.assertEqual(result["status"], "done", result["rulings"])
         self.assertEqual(result["range"], "b0..h2")
+        self.assertFalse([r for r in result["rulings"] if r.get("stage") == "tests"], result["rulings"])
+
+    def test_light_mode_runs_one_task_agent_and_only_the_whole_branch_review(self):
+        result, calls = self.run_workflow(SDD, self.args(mode="light"), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "final-review"])
+        self.assertEqual(result["mode"], "light")
+        self.assertEqual(result["status"], "done")
+
+    def test_a_defect_fix_starts_from_a_failing_test(self):
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md"), report("h2", "/tmp/p/r1.md")],
+            "pack:rev": [{"approved": False, "findings": [finding("F1")], "addressed": []},
+                         {"approved": True, "findings": [], "addressed": [{"id": "F1", "addressed": True}]}],
+            "agentic-sdd-flow:findings-verifier": [{"real": True, "confidence": "high", "evidence": "seen"}],
+        })
+        fix = [c for c in calls if c["label"] == "fix#1.1"][0]
+        self.assertIn("failing test", fix["prompt"])
+
+    def test_the_core_implementer_is_the_fallback_and_gap_tests_can_stand_in_for_tests(self):
+        roles = {"reviewer": "pack:rev", "gapTests": "pack:gap"}
+        result, calls = self.run_workflow(SDD, self.args(roles=roles), {
+            "default": [self.analysis(task(1))],
+            "agentic-sdd-flow:implementer": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["status"], "done", result)
+        self.assertEqual(self.agents(calls)[1], "agentic-sdd-flow:implementer")
+
+    def test_a_run_without_a_tests_or_gap_tests_agent_is_blocked(self):
+        result, calls = self.run_workflow(SDD, self.args(roles={"reviewer": "pack:rev"}), {})
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("tests or gapTests", result["openQuestions"][0])
+        self.assertEqual(calls, [])
 
     def test_a_blocked_task_stops_the_run_before_the_next_task(self):
         result, calls = self.run_workflow(SDD, self.args(), {

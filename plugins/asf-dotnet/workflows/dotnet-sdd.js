@@ -1,13 +1,13 @@
 export const meta = {
   name: 'dotnet-sdd',
-  description: 'Execute an implementation plan: implement, test, review, verify findings, bounded fix loop, final review',
+  description: 'Execute an implementation plan: test-first implementation, review, verify findings, bounded fix loop, final review',
   whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill, which passes roles from bin/resolve.py; a pack alias (<pack>:<language>-sdd) carries the pack\'s roles and wording itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature.',
   phases: [
     { title: 'Analyze', detail: 'split the plan into task briefs' },
     { title: 'Plan review', detail: 'plan-reviewer gates the plan against the spec and the conventions' },
-    { title: 'Implement' },
+    { title: 'Implement', detail: 'one agent writes the failing test, then the code' },
     { title: 'Reconcile', detail: 'evidence-reconciler decides when the brief and the repository disagree' },
-    { title: 'Tests' },
+    { title: 'Tests', detail: 'test-only and verification-only tasks' },
     { title: 'Debug', detail: 'debugger finds the root cause before another fix' },
     { title: 'Review' },
     { title: 'Verify', detail: 'findings-verifier filters noise' },
@@ -19,6 +19,7 @@ export const meta = {
 // Plugin agents resolve only with the plugin namespace; a bare name would hit a same-named project agent instead.
 const PREFIX = 'agentic-sdd-flow:'
 const CORE_ROLES = {
+  implementer: PREFIX + 'implementer',
   verifier: PREFIX + 'findings-verifier',
   debugger: PREFIX + 'debugger',
   planReviewer: PREFIX + 'plan-reviewer',
@@ -66,6 +67,8 @@ const TASKS = {
     conflicts: { type: 'array', items: { type: 'string' } },
   },
 }
+// A test run the task agent reports: the test it ran and the literal tail of the output.
+const RUN = { type: 'object', properties: { test: { type: 'string' }, output: { type: 'string' } } }
 const REPORT = {
   type: 'object', required: ['status', 'commits', 'headSha', 'files', 'concerns', 'questions', 'reportPath'],
   properties: {
@@ -79,6 +82,9 @@ const REPORT = {
     contradictions: { type: 'array', items: {
       type: 'object', required: ['claim', 'observed'],
       properties: { claim: { type: 'string' }, observed: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } } } },
+    red: RUN,
+    green: RUN,
+    acIds: { type: 'array', items: { type: 'string' } },
   },
 }
 const RECONCILIATION = {
@@ -188,6 +194,9 @@ if (missingArgs.length) {
 // Roles: core defaults, then the pack's (an alias workflow bakes them in), then args.roles from bin/resolve.py.
 const argRoles = workflowArgs.roles && typeof workflowArgs.roles === 'object' ? workflowArgs.roles : {}
 const AGENT = { ...CORE_ROLES, ...PACK_ROLES, ...argRoles }
+// gapTests closes the gaps the quality gates find; test-only and verification-only tasks keep the tests agent.
+AGENT.gapTests = argRoles.gapTests || PACK_ROLES.gapTests || AGENT.tests
+AGENT.tests = AGENT.tests || AGENT.gapTests
 // Language wording in the prompts: neutral defaults, then the pack's (baked into its alias), then args.text.
 const DEFAULT_TEXT = {
   review: 'Then review the printed diff file per your review instructions, using the code navigation tools your context names before grep.',
@@ -197,7 +206,7 @@ const DEFAULT_TEXT = {
 }
 const argText = workflowArgs.text && typeof workflowArgs.text === 'object' ? workflowArgs.text : {}
 const TEXT = { ...DEFAULT_TEXT, ...PACK_TEXT, ...argText }
-const missingRoles = ['implementer', 'tests', 'reviewer'].filter(role => !AGENT[role])
+const missingRoles = ['implementer', 'reviewer'].filter(role => !AGENT[role]).concat(AGENT.tests ? [] : ['tests or gapTests'])
 if (missingRoles.length) {
   log(`roles missing: ${missingRoles.join(', ')}`)
   return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Roles missing: ${missingRoles.join(', ')} — pass args.roles from bin/resolve.py or run the language pack's alias workflow`], finalVerdict: null, range: '' }
@@ -313,7 +322,11 @@ const baseSha = analysis.baseSha || await sha('base-sha')
 let head = reviewOnly ? (workflowArgs.head || await sha('review-head')) : baseSha
 let aborted = false
 
-// One plan task end to end: implement, test, review, verify, fix. `ctx` carries the working directory, the
+// A reported run counts when it names the test or carries its output.
+const ran = (run) => Boolean(run && (run.test || run.output))
+const TDD = 'Work test-first. Write the test the brief names (or the smallest one that pins the behaviour it asks for), run it and watch it fail for the reason the task names: the red run. Then write the production code and run the test again: the green run. Report both as `red` and `green` ({ test, output }: the test name and the literal tail of the run), and the acceptance-criterion ids the test covers as `acIds`. If the new test passes before any production change, stop and return status needs_context with concerns "test green before change": the task is already done or the test is wrong.'
+
+// One plan task end to end: implement test-first, review, verify, fix. `ctx` carries the working directory, the
 // head the task starts from and the reports it inherits, so the same body can run in a separate worktree.
 async function runTask(t, ctx) {
   const { dir, inherited } = ctx
@@ -328,6 +341,7 @@ async function runTask(t, ctx) {
         `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
          Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${dir}/.superpowers/sdd/task-${t.id}-report.md.
          ${inherited.length ? `This task depends on ${(t.dependsOn || []).join(', ')}; read their reports before you start rather than reading their code: ${inherited.join(', ')}.` : ''}
+         ${TDD}
          Commit on the branch that is already checked out — never create or switch a branch. Write only inside ${dir}.
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.
          ${answers[t.id] ? 'Answers to your earlier open questions: ' + JSON.stringify(answers[t.id]) : ''}
@@ -370,9 +384,10 @@ async function runTask(t, ctx) {
          Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${report.reportPath}. Read your report first — you stopped on a contradiction.
          ${instruction}${rulingsForTask.flatMap(r => r.staleSources).join('; ') || 'none named'}.
          Evidence: ${JSON.stringify(rulingsForTask.map(r => ({ verdict: r.verdict, rationale: r.rationale, action: r.action })))}
+         ${TDD}
          Commit on the branch that is already checked out. Write only inside ${dir}.`,
         { agentType: AGENT.implementer, schema: REPORT, label: `impl#${t.id}.reconciled` })
-      if (redo) { report = { ...redo, commits: [...(report.commits || []), ...(redo.commits || [])], contradictions: [] } }
+      if (redo) { report = { ...redo, red: redo.red || report.red, commits: [...(report.commits || []), ...(redo.commits || [])], contradictions: [] } }
     }
     if (!report || report.status === 'blocked' || report.status === 'needs_context' || report.status === 'escalate_model') {
       const status = report ? report.status : 'blocked'
@@ -382,6 +397,7 @@ async function runTask(t, ctx) {
       return { aborted: true, head }
     }
     if (report.status === 'done_with_concerns') rulings.push({ task: t.id, status: 'done_with_concerns', concerns: report.concerns })
+    if (!ran(report.red)) rulings.push({ task: t.id, stage: 'tdd', status: 'no_red_evidence' })
     head = report.headSha || head
   } else {
     // A test-only or verification-only task has nothing to implement and nothing of its own to review.
@@ -389,6 +405,10 @@ async function runTask(t, ctx) {
     log(`task ${t.id}: kind ${t.kind} — no implementer, no per-task review`)
   }
 
+  // A code task is green on its own agent's green run; test-only and verification-only tasks go to the tests agent.
+  const code = t.kind === 'code'
+  let tests = null
+  let testsGreen = code && ran(report.green)
   const scope = t.kind === 'verify'
     ? `Do not add tests. Run the existing suite, confirm what task ${t.id} (${t.title}) asks to verify, and report the literal Passed/Failed/Skipped line.`
     : `Cover the changes of task ${t.id} (${t.title}; files: ${t.files.join(', ')}) with tests per the test conventions, run them, and commit as "${taskKey}: Add tests for ${t.title}".`
@@ -397,34 +417,50 @@ async function runTask(t, ctx) {
      Test only the behaviour this task changed. Do not write tests for untouched members, for record/DTO equality, for DI registration, or for framework binding — the auditors count those as padding. One strong test per branch beats three duplicated happy paths; cover the endpoint or entry point of the change at least once.
      ${TEXT.testRun}
      Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${dir} rev-parse HEAD\`). ${extra}`
-  phase('Tests')
-  let tests = await agent(testsPrompt(''), { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
-  head = (tests && tests.headSha) || head
-  if (!tests || tests.status !== 'done') {
+  if (!code) {
+    phase('Tests')
+    tests = await agent(testsPrompt(''), { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
+    head = (tests && tests.headSha) || head
+    testsGreen = Boolean(tests && tests.status === 'done')
+  }
+  if (!testsGreen) {
     // Red tests are a symptom, not a task: diagnose to root cause, then hand the fix to the implementer once.
     phase('Debug')
+    const symptom = code
+      ? `The task agent reported no passing green run${report.concerns ? ': ' + report.concerns : ''}.`
+      : `The tests-writer could not get the tests green: ${tests ? tests.summary : 'no report'}.`
     const diagnosis = await agent(
       `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
-       The tests-writer could not get the tests green: ${tests ? tests.summary : 'no report'}. Diagnose to root cause per your agent instructions, write ${dir}/.superpowers/sdd/task-${t.id}-diagnosis.md and return the DIAGNOSIS JSON.`,
+       ${symptom} Diagnose to root cause per your agent instructions, write ${dir}/.superpowers/sdd/task-${t.id}-diagnosis.md and return the DIAGNOSIS JSON.`,
       { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}` })
     if (diagnosis && diagnosis.confidence !== 'low') {
       phase('Fix')
       const repair = await agent(
         `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
          Repair after diagnosis. Root cause: ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Files: ${diagnosis.files.join(', ')}. Verify with: ${diagnosis.verification}${diagnosis.reproduction ? ' (reproduction test: ' + diagnosis.reproduction + ' — keep it, it must pass)' : ''}.
+         ${code ? "Run the task's tests after the repair and report the passing run as `green` ({ test, output })." : ''}
          Commit as "${taskKey}: Fix ${t.title} after diagnosis". Stay on the checked-out branch.`,
         { agentType: AGENT.implementer, schema: REPORT, label: `repair#${t.id}` })
       if (repair && repair.commits) report.commits.push(...repair.commits)
       if (repair && repair.headSha) head = repair.headSha
-      phase('Tests')
-      tests = await agent(testsPrompt(`A diagnosis-driven repair was just committed (${diagnosis.fixBrief}); re-run the suite and fill remaining gaps.`),
-        { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}.retry` })
-      head = (tests && tests.headSha) || head
+      if (code) {
+        testsGreen = ran(repair && repair.green)
+        if (testsGreen) report.green = repair.green
+      } else {
+        phase('Tests')
+        tests = await agent(testsPrompt(`A diagnosis-driven repair was just committed (${diagnosis.fixBrief}); re-run the suite and fill remaining gaps.`),
+          { agentType: AGENT.tests, schema: TESTS_DONE, label: `tests#${t.id}.retry` })
+        head = (tests && tests.headSha) || head
+        testsGreen = Boolean(tests && tests.status === 'done')
+      }
     }
-    rulings.push({ task: t.id, stage: 'debug', rootCause: diagnosis ? diagnosis.rootCause : 'debugger returned nothing', confidence: diagnosis ? diagnosis.confidence : 'none', testsAfter: tests ? tests.status : 'no_report' })
+    rulings.push({ task: t.id, stage: 'debug', rootCause: diagnosis ? diagnosis.rootCause : 'debugger returned nothing', confidence: diagnosis ? diagnosis.confidence : 'none', testsAfter: code ? (testsGreen ? 'green' : 'no_green') : (tests ? tests.status : 'no_report') })
   }
-  const testsGreen = Boolean(tests && tests.status === 'done')
-  if (!testsGreen) rulings.push({ task: t.id, stage: 'tests', status: tests ? tests.status : 'no_report', note: tests ? tests.summary : 'tests-writer returned nothing' })
+  if (!testsGreen) {
+    rulings.push(code
+      ? { task: t.id, stage: 'tests', status: 'no_green', note: 'the task agent reported no passing green run' }
+      : { task: t.id, stage: 'tests', status: tests ? tests.status : 'no_report', note: tests ? tests.summary : 'tests-writer returned nothing' })
+  }
 
   // In light mode, and for tasks that produced no production diff, the whole-branch final review is the only gate.
   if (light || t.kind !== 'code') {
@@ -432,6 +468,9 @@ async function runTask(t, ctx) {
     return { aborted: false, head }
   }
 
+  const tddEvidence = ran(report.red)
+    ? `The task agent worked test-first; its red run (${report.red.test || 'unnamed test'}) and green run (${ran(report.green) ? report.green.test || 'unnamed test' : 'none'}) are in ${report.reportPath}. Check that evidence: the new test fails before the change for the reason the brief names, passes after it, and exercises the changed behaviour. A red run that failed for another reason (a compile error, a missing fixture) is an important finding.`
+    : `The task agent reported no red run: check in ${report.reportPath} and the diff whether the new tests would fail without the change.`
   let feedback = []
   let fixAborted = false
   let taskMinorDefects = []
@@ -444,7 +483,7 @@ async function runTask(t, ctx) {
     const verdict = await review(
       reviewPrompt(taskBase, head, round
         ? `This is a scoped re-review of a fix round. Prior findings:\n${feedback.map(describe).join('\n')}\nFirst verdict each prior finding as addressed true/false, then review only the fix diff.`
-        : `Review against the brief ${t.briefPath}.`, Boolean(round), dir),
+        : `Review against the brief ${t.briefPath}. ${tddEvidence}`, Boolean(round), dir),
       { schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined })
     if (!verdict) {
       rulings.push({ task: t.id, stage: 'review', status: 'no_verdict', round })
@@ -515,6 +554,7 @@ async function runTask(t, ctx) {
        Fix round ${rounds}. Read your report file ${report.reportPath} first, then address exactly these findings:\n${blocking.map(describe).join('\n')}
        ${riders.length ? `Also fix these minor defects in the same pass — they do not get a round of their own:\n${riders.map(describe).join('\n')}` : ''}
        ${diagnosisNote}
+       For a defect, first write a failing test that reproduces it, then fix it, and report both runs as \`red\` and \`green\`.
        Re-run the tests that cover the changed files. Commit as "${taskKey}: Address review findings for ${t.title}". Stay on the checked-out branch.
        ${escalate ? 'Previous rounds did not close these findings; read what was tried in the report and take a different approach.' : ''}`,
       { agentType: AGENT.implementer, schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
