@@ -128,8 +128,14 @@ def tagged_ids(project_dir, diff_range, pattern, test_globs):
         if globs and not any(g.match(path) for g in globs):
             continue
         for match in regex.finditer(text):
-            found.add(match.group(1) if regex.groups else match.group(0))
+            found.add(normalise_id(match.group(1) if regex.groups else match.group(0)))
     return found
+
+
+def normalise_id(tag):
+    """`ac3` or `AC3` from a test name reads as the spec's `AC-3`."""
+    bare = re.fullmatch(r"(?i)ac[-_]?(\d+)", tag or "")
+    return "AC-%s" % bare.group(1) if bare else tag
 
 
 def read(path):

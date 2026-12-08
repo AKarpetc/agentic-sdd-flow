@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Injects the asf-python pack tag and the Python rules contract.
+
+Modes:
+  session   SessionStart hook  — prints the pack tag, toolchain notices and the contract to stdout.
+  subagent  SubagentStart hook — emits JSON additionalContext for every dispatched agent.
+  prompt    UserPromptSubmit   — prints the contract when the prompt starts a plan-driven flow.
+"""
+
+import fnmatch
+import json
+import os
+import re
+import shutil
+import sys
+
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MANIFEST = os.path.join(PLUGIN_ROOT, "pack.json")
+CONTRACT = os.path.join(PLUGIN_ROOT, "rules", "RULES-CONTRACT.md")
+PYTHON_MARKERS = ("pyproject.toml", "requirements*.txt", "setup.py", "setup.cfg", "Pipfile", "tox.ini",
+                  "pytest.ini", "*.py")
+
+PLAN_FLOW = re.compile(
+    r"subagent-driven-development|executing-plans|writing-plans|test-driven-development"
+    r"|spec-coding|execute\s+(?:the\s+)?plan|выполн\w*\s+план"
+    r"|\bworkflow\b|ultracode|py-sdd|py-feature|architecture-design|agentic-sdd-flow:feature",
+    re.IGNORECASE,
+)
+
+NAVIGATION = """\
+## Code navigation
+Use the LSP tool (definitions, references, hover, document and workspace symbols) on `.py` files before
+Grep; `pyright-langserver` answers it. After every edit the language server reports the file's diagnostics:
+fix the ones the edit introduced. Without the server, navigate with Read and Grep."""
+
+WORKING_BUDGET = """\
+## Working budget
+- Check the interpreter once: the project's `.venv/bin/python` when it exists, else `python3 --version`
+  against `requires-python`. Install nothing into the system interpreter.
+- 🔴 **Take the context from disk.** When your prompt names a context pack or a report path, read it first
+  and do not re-derive what it says.
+- Run tests through Bash with `timeout: 120000`; never leave a server or a watcher running after the command
+  that started it.
+- The same failure three times is a blocked result, not another attempt; ten minutes without a visible
+  result (a commit, a finding, a written file) means stop and report."""
+
+SUBAGENT_HEADER = """\
+<rules-contract enforcement="mandatory" pack="asf-python">
+The rules below are project law for Python files: they outrank your task brief, your plan and any skill you
+load. A Write/Edit hook checks every such file with ruff and reports the violations you introduce.
+
+asf-python plugin root: {plugin_root} — its agents/, skills/, scripts/ and rules/ live under it; use these
+absolute paths, never search the filesystem for them. `{{packRoot}}` in the pack's commands is this root.
+
+{navigation}
+
+{budget}
+
+{contract}
+</rules-contract>"""
+
+PROMPT_HEADER = """\
+<rules-contract enforcement="mandatory" pack="asf-python">
+This flow produces Python that must follow the rules below. They outrank the plan and any skill you load,
+and a Write/Edit hook reports violations automatically.
+
+You are the controller. Two obligations that only you can meet:
+1. Copy this contract into the plan's **Global Constraints** section, and into the
+   `[GLOBAL_CONSTRAINTS]` block of every implementer and reviewer dispatch.
+2. Treat a violation found in review as an Important finding — it enters the fix loop.
+
+{contract}
+</rules-contract>"""
+
+SESSION_HEADER = """\
+<rules-contract enforcement="mandatory" pack="asf-python">
+These conventions are injected by the asf-python language pack and apply to the files its sourceGlobs
+match. Full text: {contract_path}.
+asf-python plugin root: {plugin_root} — its agents/, skills/, scripts/ and rules/ live under it.
+Entry point for Python feature work: /asf-python:py-feature <TASK-KEY> <description>.
+{notes}
+{contract}
+</rules-contract>"""
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def pack_tag():
+    """The tag bin/resolve.py reads to find this pack's manifest."""
+    try:
+        version = json.loads(read(MANIFEST)).get("version", "")
+    except (OSError, ValueError):
+        version = ""
+    return '<asf-pack name="asf-python" version="%s" manifest="%s"/>' % (version, MANIFEST)
+
+
+def is_python_project(project_dir):
+    try:
+        entries = os.listdir(project_dir)
+    except OSError:
+        return False
+    return any(fnmatch.fnmatch(entry, marker) for entry in entries for marker in PYTHON_MARKERS)
+
+
+def toolchain_notes(project_dir, which=shutil.which):
+    """One line per missing tool, only for a Python project."""
+    if not is_python_project(project_dir):
+        return []
+    notes = []
+    if not which("ruff"):
+        notes.append("asf-python: `ruff` is not on PATH — the write gate skips every write this session "
+                     "(`pipx install ruff` enables it).")
+    if not which("pyright-langserver"):
+        notes.append("asf-python: `pyright-langserver` is not on PATH — `npm install -g pyright` enables LSP "
+                     "navigation and type diagnostics.")
+    return notes
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "subagent"
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if not os.path.exists(CONTRACT):
+        return 0
+    fields = {"contract": read(CONTRACT), "contract_path": CONTRACT, "plugin_root": PLUGIN_ROOT,
+              "navigation": NAVIGATION, "budget": WORKING_BUDGET, "notes": ""}
+
+    if mode == "session":
+        project_dir = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd()
+        fields["notes"] = "".join(note + "\n" for note in toolchain_notes(project_dir))
+        sys.stdout.write(pack_tag() + "\n" + SESSION_HEADER.format(**fields))
+        return 0
+    if mode == "prompt":
+        if not PLAN_FLOW.search(payload.get("prompt", "") or ""):
+            return 0
+        sys.stdout.write(PROMPT_HEADER.format(**fields))
+        return 0
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "SubagentStart",
+        "additionalContext": pack_tag() + "\n" + SUBAGENT_HEADER.format(**fields),
+    }}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -580,6 +580,10 @@ def main():
         import acceptance_node
         print(json.dumps(acceptance_node.check(args.task, meta, fixture, args.workspace, HERE, git_hygiene), indent=2))
         return
+    if fixture.get("kind") == "python":
+        import acceptance_python
+        print(json.dumps(acceptance_python.check(args.task, meta, fixture, args.workspace, HERE, git_hygiene), indent=2))
+        return
     entry = fixture.get("entry") or fixture["services"][0]["name"]
     multi = len(fixture["services"]) > 1
     key = meta["key"]

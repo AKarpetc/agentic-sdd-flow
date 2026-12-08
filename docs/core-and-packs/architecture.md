@@ -110,7 +110,7 @@ sequenceDiagram
 | # | Step | Detail |
 |---|---|---|
 | 1 | Entry | `/agentic-sdd-flow:feature KEY <description> [--tier quick\|light\|mix\|standard\|deep] [--project <name>] [--resume]`. `/asf-dotnet:dotnet-feature` is an alias with `--pack dotnet`. |
-| 2–3 | Resolve | Per role: repository config → pack manifest → generic core agent. Pack: any `detect` marker at the project root; priority dotnet > swift > python > typescript; a tie at the top stops the run. Manifest paths come from the `<asf-pack name version manifest>` tag each pack's SessionStart hook injects. Exit 2 on no pack, two packs or a missing agent — before any agent is dispatched. |
+| 2–3 | Resolve | Per role: repository config → pack manifest → generic core agent. Pack: any `detect` marker at the project root, else any `detectFallback` marker (asf-python: a folder holding only `*.py` scripts); priority dotnet > swift > python > typescript; a tie at the top stops the run. Manifest paths come from the `<asf-pack name version manifest>` tag each pack's SessionStart hook injects. Exit 2 on no pack, two packs or a missing agent — before any agent is dispatched. |
 | 4–5 | Size | Signals from the plan's Files blocks matched against the pack's risk globs; the model is asked only when `ambiguous` is true, and only to pick between two neighbouring routes. |
 | 6 | Propose | The route is capped by `routing.maxAutoTier`. |
 | 7 | Dispatch | `quick` runs brainstorming → TDD in the session without the workflow. Every other route calls `sdd` with `{ project, projectDir, plan, spec, taskKey, mode, pack, roles, commands, resume }`; the workflow reads no files. |

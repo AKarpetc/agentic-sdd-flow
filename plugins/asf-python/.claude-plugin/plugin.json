@@ -1,0 +1,21 @@
+{
+  "name": "asf-python",
+  "version": "0.1.0",
+  "description": "Python language pack for agentic-sdd-flow: conventions for packages, CLIs and scripts, a ruff write gate, pyright navigation, reviewer and tests-writer agents and the py-feature entry point.",
+  "author": { "name": "Artyom Karpets" },
+  "homepage": "https://github.com/AKarpetc/agentic-sdd-flow",
+  "repository": "https://github.com/AKarpetc/agentic-sdd-flow",
+  "license": "MIT",
+  "keywords": ["python", "ruff", "pyright", "pytest", "unittest", "lsp", "tdd", "sdd"],
+  "dependencies": ["agentic-sdd-flow"],
+  "lspServers": {
+    "python": {
+      "command": "pyright-langserver",
+      "args": ["--stdio"],
+      "extensionToLanguage": {
+        ".py": "python",
+        ".pyi": "python"
+      }
+    }
+  }
+}

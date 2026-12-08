@@ -95,7 +95,8 @@ def prepare_workspace(root, name, task, overlay=None):
         shutil.rmtree(workspace)  # a re-run into the same --out starts clean; a half-finished workspace is not a baseline
     fixture = fixture_for(task)
     source = os.path.join(HERE, fixture["path"])
-    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns("bin", "obj", ".run", "node_modules", "acceptance-hidden"))
+    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns("bin", "obj", ".run", "node_modules", "acceptance-hidden",
+                                                                   "__pycache__", ".pytest_cache", "acceptance_hidden"))
     if overlay:
         shutil.copytree(os.path.join(TASKS, overlay), workspace, dirs_exist_ok=True)
     git = ["git", "-C", workspace, "-c", "user.name=bench", "-c", "user.email=bench@example.com"]

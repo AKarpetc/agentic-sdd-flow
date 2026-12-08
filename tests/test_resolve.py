@@ -75,6 +75,21 @@ class ResolveTests(ResolveCase):
         self.assertEqual(data["roles"]["implementer"], "asf-dotnet:impl")
         self.assertEqual(data["workflowText"], {})
 
+    def test_fallback_markers_count_only_when_no_pack_matches_its_own_markers(self):
+        self._make_pack("asf-typescript", ["package.json"], priority=10)
+        manifest = json.loads(open(self._make_pack("asf-python", ["pyproject.toml"], priority=20)).read())
+        manifest["detectFallback"] = ["*.py"]
+        self._write("packs/asf-python/pack.json", json.dumps(manifest))
+        packs = os.path.join(self.tmp, "packs")
+        self._write("web/package.json", "{}")
+        self._write("web/build.py", "")
+        self._write("loose/run.py", "")
+        self._write("empty/README.md", "")
+        pick = lambda rel: self._run(["--project-dir", os.path.join(self.tmp, rel), "--packs-dir", packs])
+        self.assertEqual(json.loads(pick("web").stdout)["pack"]["name"], "asf-typescript")
+        self.assertEqual(json.loads(pick("loose").stdout)["pack"]["name"], "asf-python")
+        self.assertEqual(pick("empty").returncode, 2)
+
     def test_missing_pack_exits_2(self):
         self._make_pack("asf-dotnet", ["*.sln"])
         proj = os.path.join(self.tmp, "empty_proj")
@@ -326,6 +341,42 @@ class ShippedPackDetection(ResolveCase):
         res = self._run(["--project-dir", os.path.join(self.tmp, "web"), "--pack-tag", tag])
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(json.loads(res.stdout)["pack"]["name"], "asf-typescript")
+
+
+    def test_a_pyproject_project_resolves_to_the_python_pack(self):
+        self._write("svc/pyproject.toml", "[project]\nname = 'svc'\nrequires-python = '>=3.9'\n")
+        self._write("svc/svc/__init__.py", "")
+        data = self.resolve("svc")
+        self.assertEqual(data["pack"]["name"], "asf-python")
+        self.assertEqual(data["roles"]["reviewer"], "asf-python:py-reviewer")
+        self.assertEqual(data["roles"]["gapTests"], "asf-python:py-tests-writer")
+        self.assertIn("pyrun.py test", data["commands"]["test"])
+
+    def test_a_requirements_only_project_resolves_to_the_python_pack(self):
+        self._write("tool/requirements.txt", "requests>=2.31\n")
+        self._write("tool/fetch.py", "import requests\n")
+        self.assertEqual(self.resolve("tool")["pack"]["name"], "asf-python")
+
+    def test_a_folder_of_python_scripts_resolves_to_the_python_pack_by_fallback(self):
+        self._write("scripts/backup.py", "import shutil\n")
+        self._write("scripts/rotate_logs.py", "import os\n")
+        self.assertEqual(self.resolve("scripts")["pack"]["name"], "asf-python")
+
+    def test_python_wins_over_typescript_by_priority(self):
+        self._write("both/package.json", "{}")
+        self._write("both/pyproject.toml", "[project]\nname = 'both'\n")
+        self.assertEqual(self.resolve("both")["pack"]["name"], "asf-python")
+
+    def test_a_stray_script_does_not_turn_a_typescript_project_into_python(self):
+        self._write("web/package.json", "{}")
+        self._write("web/tsconfig.json", "{}")
+        self._write("web/gen_icons.py", "print('icons')\n")
+        self.assertEqual(self.resolve("web")["pack"]["name"], "asf-typescript")
+
+    def test_dotnet_still_wins_over_python(self):
+        self._write("mixed/App.sln", "")
+        self._write("mixed/pyproject.toml", "[project]\nname = 'tools'\n")
+        self.assertEqual(self.resolve("mixed")["pack"]["name"], "asf-dotnet")
 
 
 if __name__ == "__main__":

@@ -113,6 +113,21 @@ class DiffMode(TraceCase):
         self.assertEqual(proc.returncode, 2)
 
 
+class PythonTags(TraceCase):
+    """asf-python tags a test by marker or by method name; both normalise to the spec's `AC-n`."""
+
+    def test_marker_and_method_name_ids_cover_the_spec(self):
+        with open(os.path.join(_paths.PY_ROOT, "pack.json"), encoding="utf-8") as handle:
+            pack = json.load(handle)
+        head = self.commit({"tests/test_cancel.py":
+                            "import pytest\n\n\n@pytest.mark.ac(\"AC-1\")\ndef test_pending_is_cancelled():\n    pass\n\n\n"
+                            "def test_ac2_shipped_is_a_conflict():\n    pass\n"})
+        proc = self.trace("spec-list.md", "--diff", "%s..%s" % (self.base, head), "--pattern", pack["acTag"]["pattern"],
+                          tests=pack["testGlobs"])
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), ["AC-3 has no test"])
+
+
 class PlanMode(TraceCase):
     def test_criteria_no_task_references_are_printed(self):
         proc = self.trace("spec-list.md", "--plan", os.path.join(FIXTURES, "plan.md"), tests=None)

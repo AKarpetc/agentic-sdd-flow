@@ -31,6 +31,15 @@
       "author": {
         "name": "Artyom Karpets"
       }
+    },
+    {
+      "name": "asf-python",
+      "description": "Python language pack for agentic-sdd-flow",
+      "version": "0.1.0",
+      "source": "./plugins/asf-python",
+      "author": {
+        "name": "Artyom Karpets"
+      }
     }
   ]
 }

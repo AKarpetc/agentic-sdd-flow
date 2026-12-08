@@ -110,7 +110,7 @@ sequenceDiagram
 | № | Шаг | Подробности |
 |---|---|---|
 | 1 | Вход | `/agentic-sdd-flow:feature KEY <описание> [--tier quick\|light\|mix\|standard\|deep] [--project <name>] [--resume]`. `/asf-dotnet:dotnet-feature` — алиас с `--pack dotnet`. |
-| 2–3 | Разрешение | Для каждой роли: конфиг репозитория → манифест пакета → универсальный агент ядра. Пакет: любой маркер `detect` в корне проекта; приоритет dotnet > swift > python > typescript; равный верхний приоритет останавливает запуск. Пути к манифестам — из тега `<asf-pack name version manifest>`, который вставляет SessionStart hook пакета. Exit 2, если пакета нет, их два или нет агента — до отправки любого агента. |
+| 2–3 | Разрешение | Для каждой роли: конфиг репозитория → манифест пакета → универсальный агент ядра. Пакет: любой маркер `detect` в корне проекта, иначе любой маркер `detectFallback` (asf-python: папка, где только скрипты `*.py`); приоритет dotnet > swift > python > typescript; равный верхний приоритет останавливает запуск. Пути к манифестам — из тега `<asf-pack name version manifest>`, который вставляет SessionStart hook пакета. Exit 2, если пакета нет, их два или нет агента — до отправки любого агента. |
 | 4–5 | Размер | Сигналы из блоков Files плана, сопоставленных с risk glob пакета; модель спрашивается только при `ambiguous` и только чтобы выбрать между двумя соседними маршрутами. |
 | 6 | Предложение | Маршрут ограничен `routing.maxAutoTier`. |
 | 7 | Запуск | `quick` идёт в сессии: brainstorming → TDD, без workflow. Остальные маршруты вызывают `sdd` с `{ project, projectDir, plan, spec, taskKey, mode, pack, roles, commands, resume }`; workflow не читает файлы. |
