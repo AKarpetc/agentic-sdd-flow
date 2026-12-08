@@ -1,0 +1,27 @@
+{
+  "name": "asf-typescript",
+  "version": "0.1.0",
+  "description": "TypeScript and JavaScript language pack for agentic-sdd-flow: conventions for Workers, React and Forge, an ESLint write gate, typescript-language-server navigation, reviewer and tests-writer agents and the ts-feature entry point.",
+  "author": { "name": "Artyom Karpets" },
+  "homepage": "https://github.com/AKarpetc/agentic-sdd-flow",
+  "repository": "https://github.com/AKarpetc/agentic-sdd-flow",
+  "license": "MIT",
+  "keywords": ["typescript", "javascript", "eslint", "lsp", "cloudflare-workers", "react", "forge", "tdd", "sdd"],
+  "dependencies": ["agentic-sdd-flow"],
+  "lspServers": {
+    "typescript": {
+      "command": "typescript-language-server",
+      "args": ["--stdio"],
+      "extensionToLanguage": {
+        ".ts": "typescript",
+        ".mts": "typescript",
+        ".cts": "typescript",
+        ".tsx": "typescriptreact",
+        ".js": "javascript",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
+        ".jsx": "javascriptreact"
+      }
+    }
+  }
+}
