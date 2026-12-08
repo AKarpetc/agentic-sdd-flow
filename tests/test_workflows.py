@@ -1051,6 +1051,26 @@ class QualityGates(unittest.TestCase):
         self.assertEqual(result["range"], "b0..h2")
         self.assertEqual(result["status"], "done")
 
+    def test_a_gap_wave_without_a_commit_skips_the_rerun_and_keeps_the_gap_with_its_explanation(self):
+        survivor = {**GATE_PASS, "mutation": "fail",
+                    "survivors": [{"file": "src/A.cs", "line": 12, "mutator": "equality"}]}
+        result, calls = self.run_one_task(self.args(), {
+            "gates": [survivor],
+            "gap-tests": [{"status": "done", "summary": "No test added: src/A.cs:12 is an equivalent mutant",
+                           "headSha": "h1"}],
+        })
+        self.assertEqual([c["label"] for c in calls],
+                         ["analyze", "impl#1", "review#1.0", "gates", "gap-tests", "final-review"])
+        self.assertEqual(result["gates"]["mutation"], "fail")
+        self.assertEqual([(f["file"], f["line"], f["severity"]) for f in result["gates"]["findings"]],
+                         [("src/A.cs", 12, "important")])
+        self.assertIn("equivalent mutant", result["gates"]["findings"][0]["issue"])
+        final = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
+        self.assertIn("No test added: src/A.cs:12 is an equivalent mutant", final)
+        self.assertIn({"stage": "gates", "status": "gap_tests_no_commit",
+                       "note": "No test added: src/A.cs:12 is an equivalent mutant"}, result["rulings"])
+        self.assertEqual(result["range"], "b0..h1")
+
     def test_a_line_still_uncovered_after_the_wave_is_an_important_finding_of_the_final_review(self):
         uncovered = {**GATE_PASS, "coverage": "fail", "uncovered": [{"file": "src/B.cs", "line": 7}]}
         result, calls = self.run_one_task(self.args(), {

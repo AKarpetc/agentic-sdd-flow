@@ -72,5 +72,5 @@ Return exactly this JSON; paths are relative to the repository root:
 ```
 
 Leave `crap` out when the coverage command reports no complexity score. The workflow sends `survivors` and
-`uncovered` to one gap-tests wave, reruns the gates on those files only, and hands what is still open to the
-final review as important findings.
+`uncovered` to one gap-tests wave, reruns the gates on those files only when the wave committed, and hands what
+is still open to the final review as important findings — with the wave's summary when it committed nothing.

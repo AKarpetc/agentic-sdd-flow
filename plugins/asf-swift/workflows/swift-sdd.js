@@ -928,6 +928,8 @@ if (!aborted && noGateCommands) {
   phase('Quality gates')
   const first = settleGates(await agent(gatePrompt(runBase, finalHead), { schema: GATES, label: 'gates', ...modelOf('gates') }))
   let measured = first
+  // When the gap-tests agent commits nothing, its summary rides on the gaps it left to the final review.
+  let gapNote = ''
   if (first.survivors.length || first.uncovered.length) {
     phase('Gap tests')
     const gaps = [
@@ -943,11 +945,18 @@ if (!aborted && noGateCommands) {
     if (!gap || gap.status === 'blocked') {
       rulings.push({ stage: 'gates', status: gap ? 'gap_tests_blocked' : 'gap_tests_no_report', note: gap ? gap.summary : 'gap-tests agent returned nothing' })
     } else {
-      finalHead = gap.headSha || await sha('gap-head')
-      phase('Quality gates')
-      const files = [...new Set([...first.survivors, ...first.uncovered].map(g => g.file))]
-      const rerun = await agent(gatePrompt(runBase, finalHead, files), { schema: GATES, label: 'gates.rerun', ...modelOf('gates.rerun', 'gates') })
-      measured = rerun ? mergeGates(first, settleGates(rerun)) : { ...first, reason: [first.reason, 'the gate rerun returned nothing'].filter(Boolean).join('; ') }
+      const gapHead = gap.headSha || await sha('gap-head')
+      if (gapHead === finalHead) {
+        // No new commit: a rerun would measure the same head, so the first result stands.
+        gapNote = gap.summary || ''
+        rulings.push({ stage: 'gates', status: 'gap_tests_no_commit', note: gapNote })
+      } else {
+        finalHead = gapHead
+        phase('Quality gates')
+        const files = [...new Set([...first.survivors, ...first.uncovered].map(g => g.file))]
+        const rerun = await agent(gatePrompt(runBase, finalHead, files), { schema: GATES, label: 'gates.rerun', ...modelOf('gates.rerun', 'gates') })
+        measured = rerun ? mergeGates(first, settleGates(rerun)) : { ...first, reason: [first.reason, 'the gate rerun returned nothing'].filter(Boolean).join('; ') }
+      }
     }
   }
   // What the gap-tests wave left open goes to the final review as important findings.
@@ -959,7 +968,8 @@ if (!aborted && noGateCommands) {
     ...unlisted('coverage', 'uncovered', 'diff coverage'),
     ...unlisted('mutation', 'survivors', 'mutation'),
     ...(measured.crap === 'fail' ? [{ file: GATE_OUT, issue: `complexity gate failed on a changed method: ${measured.reason || 'see the gate report'}` }] : [])]
-    .map((f, i) => ({ id: `G${i + 1}`, file: f.file, ...(Number.isInteger(f.line) ? { line: f.line } : {}), severity: 'important', kind: 'defect', issue: f.issue }))
+    .map((f, i) => ({ id: `G${i + 1}`, file: f.file, ...(Number.isInteger(f.line) ? { line: f.line } : {}), severity: 'important', kind: 'defect',
+                      issue: gapNote ? `${f.issue} (the gap-tests agent added no commit: ${gapNote})` : f.issue }))
   gates = { ...measured, findings: gateFindings }
   log(`quality gates: coverage ${gates.coverage}, mutation ${gates.mutation}${gateFindings.length ? `, ${gateFindings.length} gap(s) left for the final review` : ''}`)
 }
