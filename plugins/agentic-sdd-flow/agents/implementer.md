@@ -56,8 +56,10 @@ commands come from the context pack, or from the brief when there is none.
 7. Commit: `git add <files>` (only files you changed), `git commit -m "<TASK-KEY>: <Imperative
    description>"`. The test and the code may go in one commit or in two (test first). **Never push.**
    🔴 **Commit on the branch that is already checked out.** Never run `git checkout -b`, `git switch -c`
-   or `git branch` — whoever dispatched you chose the branch, including when it is `main`. Write only
-   inside the working directory you were given; a file outside it is out of scope, even a plan or a note.
+   or `git branch` — whoever dispatched you chose the branch, including when it is `main`. The one exception:
+   when your prompt tells you to create your own worktree, run exactly the `git worktree add -b` it gives and
+   commit on that branch. Write only inside the working directory you were given, plus the report file and the
+   run journal it names wherever they are; any other file outside it is out of scope, even a plan or a note.
 8. Write the full report (below) to the report file — append in fix rounds, do not overwrite —
    then reply with the short contract.
 

@@ -551,8 +551,8 @@ class Tiers(unittest.TestCase):
         text = self.sdd()
         self.assertIn("context-pack.md", text, "the Analyze phase writes the pack once")
         self.assertIn("contextPack: { type: 'string' }", text)
-        self.assertIn("const PACK = ()", text)
-        self.assertGreaterEqual(text.count("${PACK()}"), 5, "every dispatched agent must be handed the pack")
+        self.assertIn("const PACK = (", text)
+        self.assertGreaterEqual(text.count("${PACK("), 5, "every dispatched agent must be handed the pack")
         self.assertIn("get_nuget_packages", text, "the pack settles the convention-deciding packages once")
         self.assertIn("read it instead of reconstructing the change from the diff", text,
                       "tests-writer gets the implementer's report rather than re-deriving intent")

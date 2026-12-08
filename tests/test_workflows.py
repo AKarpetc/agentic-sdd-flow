@@ -473,6 +473,87 @@ class Waves(unittest.TestCase):
         ])
         self.assertEqual(result["head"], "h1")
 
+    def test_a_task_never_joins_a_wave_holding_a_task_that_depends_on_it(self):
+        result, _ = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1, depends=[2]), task(2))],
+            "pack:impl": [report("h1", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["waves"], [[1], [2]])
+
+    def test_test_and_verify_tasks_never_share_a_wave_with_earlier_tasks(self):
+        tasks = [task(1), task(2), task(3, kind="verify", files=[]), task(4, kind="tests", files=["tests/T4.cs"])]
+        result, _ = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(*tasks)],
+            "pack:impl": [report("h1", "/tmp/p/r.md")],
+            "pack:tests": [{"status": "done", "summary": "Passed 3", "headSha": "h3"}],
+            "pack:rev": [APPROVED],
+        }, by_label={"integrate#1,2": [self.integration("h2", [1, 2])]})
+        self.assertEqual(result["waves"], [[1, 2], [3], [4]])
+
+    def test_the_integrator_lands_a_task_without_commits_as_integrated(self):
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2))],
+            "pack:impl": [report("h1", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        }, by_label={"integrate#1,2": [self.integration("h2", [1, 2])]})
+        integrate = [c["prompt"] for c in calls if c["label"] == "integrate#1,2"][0]
+        self.assertIn("rev-list --count b0..<branch>", integrate)
+        self.assertIn('integrated with commits["<id>"] = []', integrate)
+
+    def test_a_worktree_task_maps_the_context_pack_to_its_worktree_and_commits_there(self):
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2))],
+            "pack:impl": [without(report("w1", "/tmp/p/r1.md"), "green"), report("w2", "/tmp/p/r1.md"),
+                          report("w3", "/tmp/p/r1.md")],
+            "agentic-sdd-flow:debugger": [{"rootCause": "x", "confidence": "high", "evidence": "e", "fixBrief": "f",
+                                           "files": ["src/A.cs"], "verification": "v"}],
+            "pack:rev": [{"approved": False, "findings": [finding("F1")], "addressed": []},
+                         {"approved": True, "findings": [], "addressed": [{"id": "F1", "addressed": True}]}],
+            "agentic-sdd-flow:findings-verifier": [{"real": True, "confidence": "high", "evidence": "seen"}],
+        }, by_label={"impl#2": [report("w2", "/tmp/p/r2.md")], "review#2.0": [APPROVED],
+                     "integrate#1,2": [self.integration("h2", [1, 2])]})
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        for label in ("impl#1", "debug#1", "review#1.0", "verify#1.0"):
+            self.assertIn("maps to /tmp/p/.asf/wt/t1", prompts[label], label)
+        for label in ("repair#1", "fix#1.1"):
+            self.assertIn("Commit on asf/PROJ-1/t1", prompts[label], label)
+            self.assertIn("Write only inside /tmp/p/.asf/wt/t1", prompts[label], label)
+        self.assertNotIn("maps to", prompts["final-review"])
+
+    def test_a_project_below_the_repository_root_works_in_the_same_folder_of_its_worktree(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [{**self.analysis(task(1), task(2)), "projectRel": "services/orders"}],
+            "pack:impl": [report("h1", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        }, by_label={"integrate#1,2": [self.integration("h2", [1, 2])]})
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("worktree add /tmp/p/.asf/wt/t1 -b asf/PROJ-1/t1 b0", prompts["impl#1"])
+        self.assertIn("Working directory: /tmp/p/.asf/wt/t1/services/orders.", prompts["impl#1"])
+        self.assertIn("worktree /tmp/p/.asf/wt/t1\n", prompts["integrate#1,2"])
+        self.assertIn("projectRel", prompts["analyze"])
+        self.assertEqual(result["status"], "done", result["rulings"])
+
+    def test_a_retry_after_a_silent_task_agent_sets_up_the_worktree_again(self):
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2))],
+            "pack:rev": [APPROVED],
+        }, by_label={"impl#1": [None, report("w1", "/tmp/p/r1.md")], "impl#2": [report("w2", "/tmp/p/r2.md")],
+                     "integrate#1,2": [self.integration("h2", [1, 2])]})
+        impl1 = [c["prompt"] for c in calls if c["label"] == "impl#1"]
+        self.assertEqual(["worktree add" in p for p in impl1], [True, True])
+        self.assertNotIn("escalate_model", impl1[1])
+
+    def test_a_retry_after_escalate_model_reuses_the_worktree(self):
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1), task(2))],
+            "pack:rev": [APPROVED],
+        }, by_label={"impl#1": [{**report("w0", "/tmp/p/r1.md"), "status": "escalate_model"}, report("w1", "/tmp/p/r1.md")],
+                     "impl#2": [report("w2", "/tmp/p/r2.md")], "integrate#1,2": [self.integration("h2", [1, 2])]})
+        impl1 = [c["prompt"] for c in calls if c["label"] == "impl#1"]
+        self.assertEqual(["worktree add" in p for p in impl1], [True, False])
+        self.assertIn("escalate_model", impl1[1])
+
     def test_one_task_waves_never_mention_worktrees(self):
         result, calls = self.run_workflow(SDD, self.args(maxParallel=1), {
             "default": [self.analysis(task(1), task(2))],
@@ -824,6 +905,19 @@ class PlanReviewTrace(unittest.TestCase):
         self.assertIn("bin/trace.py --spec <spec> --plan <plan>", text)
         self.assertIn("traceability", text)
         self.assertIn("exit code 2", text)
+
+
+class ImplementerContracts(unittest.TestCase):
+    """A task agent may create the worktree its prompt names and write its report outside it."""
+
+    def test_both_implementers_allow_the_worktree_the_prompt_gives(self):
+        for path in (os.path.join(_paths.CORE_ROOT, "agents", "implementer.md"),
+                     os.path.join(_paths.DOTNET_ROOT, "agents", "dotnet-implementer.md")):
+            with open(path, encoding="utf-8") as handle:
+                text = " ".join(handle.read().split())
+            with self.subTest(path):
+                self.assertIn("`git worktree add -b` it gives", text)
+                self.assertIn("the report file and the run journal it names", text)
 
 
 class QualityGatesSkill(unittest.TestCase):

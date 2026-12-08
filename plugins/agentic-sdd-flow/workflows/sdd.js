@@ -44,6 +44,7 @@ const TASKS = {
   properties: {
     baseSha: { type: 'string' },
     contextPack: { type: 'string' },
+    projectRel: { type: 'string' },
     tasks: { type: 'array', items: {
       type: 'object', required: ['id', 'title', 'briefPath', 'files'],
       properties: {
@@ -289,8 +290,11 @@ const JOURNAL = `${SDD_DIR}/journal.md`
 // the pack (orientation, written once) and the journal (an append-only line per agent — what it did and
 // what it learned that the pack could not predict). Together they are this run's State object; the prompt
 // is the only channel through which a fresh agent can be pointed at them.
-const PACK = () => (contextPack ? `Context pack (produced this run; authoritative for the solution layout, packages, endpoints, DI, the test project and the build/test commands): ${contextPack}. Read it before you touch the repository and do not re-derive what it states — a hook refuses those calls anyway. Report any line of it you find to be wrong.\n` : '')
+const PACK = (dir = projectDir) => (contextPack ? `Context pack (produced this run; authoritative for the solution layout, packages, endpoints, DI, the test project and the build/test commands): ${contextPack}. Read it before you touch the repository and do not re-derive what it states — a hook refuses those calls anyway. Report any line of it you find to be wrong.\n` : '')
   + `Run journal: ${JOURNAL} — read it (it is short) before your first tool call; it is what the agents before you learned the hard way. When you finish, append exactly one line to it with Bash:\n  printf '%s\\n' "<agent> · <task or scope> · <what you changed or decided> · <what surprised you, or none>" >> ${JOURNAL}\nOne line, no re-writing of other lines, and only something the next agent would otherwise rediscover.\n`
+  + worktreeNote(dir)
+// The pack and the journal describe the main checkout; an agent in a task's worktree reads them through this mapping.
+const worktreeNote = (dir) => (dir === projectDir ? '' : `You work in the git worktree ${dir}, not in the main checkout: every path and command under ${projectDir} in the context pack and the journal maps to ${dir} — the solution or project path you give the build and the code navigation tools too. The run files under ${SDD_DIR} (reports, journal, diagnoses, patches) stay where they are.\n`)
 // Extra reviewers from the repository's extensions review next to the pack reviewer; their findings carry an
 // `X<n>-` prefix, duplicates (same file, line and issue) are merged, and everything goes through the same verifier.
 const extensionArgs = workflowArgs.extensions && typeof workflowArgs.extensions === 'object' ? workflowArgs.extensions : {}
@@ -322,7 +326,7 @@ const describe = (f) => `- [${f.id}] ${f.file}${f.line ? ':' + f.line : ''} — 
 // A scoped re-review re-reads nothing: the rules digest is already injected into its context, and a fix diff
 // of a dozen lines does not need the 326-line review skill plus the 225-line checklist read again.
 const SCOPED = `This is a scoped re-review of a small fix diff: work from the injected rules contract, the context pack and the diff. ${TEXT.scopedReview} — walk the changed lines against the contract you already have.\n`
-const reviewPrompt = (base, head, extra, scoped, dir = projectDir) => `${RULES_PREAMBLE}${PACK()}${scoped ? SCOPED : ''}Working directory: ${dir}. Project: ${project}.
+const reviewPrompt = (base, head, extra, scoped, dir = projectDir) => `${RULES_PREAMBLE}${PACK(dir)}${scoped ? SCOPED : ''}Working directory: ${dir}. Project: ${project}.
 ${plan ? `Run in Bash: ${SP_LOOKUP}; cd ${dir}; "$SP/review-package" ${plan} ${base} ${head}` : `Run in Bash: cd ${dir}; git diff --stat ${base}..${head} && git diff ${base}..${head} > .superpowers/review-${base}..${head}.diff (create .superpowers first)`}
 ${TEXT.review}
 A violation of the conventions contract is at least Important. ${extra}
@@ -338,7 +342,7 @@ phase('Analyze')
 const analysis = reviewOnly ? { tasks: [], conflicts: [], baseSha: workflowArgs.base } : await agent(
   `${RULES_PREAMBLE}Plan file: ${plan}. Working directory: ${projectDir}.
    Run in Bash: ${SP_LOOKUP}; cd ${projectDir}; for every "### Task N" heading in the plan run "$SP/task-brief" ${plan} N
-   and return the printed brief path for each task. In the same Bash call run \`git -C ${projectDir} rev-parse HEAD\` and return it as baseSha.
+   and return the printed brief path for each task. In the same Bash call run \`git -C ${projectDir} rev-parse HEAD\` and return it as baseSha, and \`git -C ${projectDir} rev-parse --show-prefix\` and return it without the trailing slash as projectRel ('' at the repository root).
 
    Then build the **context pack** — this run's shared orientation, so that the twenty-odd agents after you do
    not each re-derive it. Write ${projectDir}/.superpowers/sdd/context-pack.md (create the directory) and return
@@ -425,10 +429,10 @@ const TDD = 'Work test-first. Write the test the brief names (or the smallest on
 // One plan task end to end: implement test-first, review, verify, fix. `ctx` carries the working directory, the
 // head the task starts from and the reports it inherits, so the same body can run in a separate worktree.
 async function runTask(t, ctx) {
-  const { dir, inherited, branch, patch, resumePatch } = ctx
+  const { dir, worktree, inherited, branch, patch, resumePatch } = ctx
   // A task of a multi-task wave creates its own worktree off the wave head; everything after runs there.
-  const setup = branch ? `This task runs in parallel with others, in its own git worktree. Before anything else, remove a worktree at ${dir} or a branch ${branch} left by an earlier run, then create yours from the wave head:
-         EX=$(git -C ${projectDir} rev-parse --path-format=absolute --git-path info/exclude); grep -qxF '.asf/' "$EX" || echo '.asf/' >> "$EX"; git -C ${projectDir} worktree add ${dir} -b ${branch} ${ctx.head}
+  const setup = branch ? `This task runs in parallel with others, in its own git worktree. Before anything else, remove a worktree at ${worktree} or a branch ${branch} left by an earlier run, then create yours from the wave head:
+         EX=$(git -C ${projectDir} rev-parse --path-format=absolute --git-path info/exclude); grep -qxF '.asf/' "$EX" || echo '.asf/' >> "$EX"; git -C ${projectDir} worktree add ${worktree} -b ${branch} ${ctx.head}
          ` : ''
   const commitRule = branch
     ? `Commit on ${branch}, the branch of your worktree — never switch branches. Write only inside ${dir} and ${SDD_DIR}.`
@@ -448,9 +452,11 @@ async function runTask(t, ctx) {
 
   if (t.kind === 'code') {
     phase('Implement')
+    // Until a report comes back the worktree may not exist, so the retry after a silent agent sets it up again.
+    let previous = null
     for (let attempt = 0; attempt < 2 && !report; attempt++) {
       const r = await agent(
-        `${RULES_PREAMBLE}${PACK()}${attempt ? '' : setup}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
+        `${RULES_PREAMBLE}${PACK(dir)}${previous ? '' : setup}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
          Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${reportOf(t.id)}.
          ${inherited.length ? `This task depends on ${(t.dependsOn || []).join(', ')}; read their reports before you start rather than reading their code: ${inherited.join(', ')}.` : ''}
          ${rerunNote}
@@ -459,9 +465,9 @@ async function runTask(t, ctx) {
          ${commitRule}
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.
          ${answers[t.id] ? 'Answers to your earlier open questions: ' + JSON.stringify(answers[t.id]) : ''}
-         ${attempt ? 'A prior run returned escalate_model; this run has higher effort — read the report file first.' : ''}`,
-        { agentType: AGENT.implementer, schema: REPORT, label: `impl#${t.id}`, effort: attempt ? 'high' : undefined })
-      if (r && r.status === 'escalate_model' && attempt === 0) { log(`task ${t.id}: escalate_model → retry with effort high`); continue }
+         ${previous && previous.status === 'escalate_model' ? 'A prior run returned escalate_model; this run has higher effort — read the report file first.' : ''}`,
+        { agentType: AGENT.implementer, schema: REPORT, label: `impl#${t.id}`, effort: previous && previous.status === 'escalate_model' ? 'high' : undefined })
+      if (r && r.status === 'escalate_model' && attempt === 0) { log(`task ${t.id}: escalate_model → retry with effort high`); previous = r; continue }
       report = r
     }
     // The brief and the repository disagree: nobody guesses. The reconciler weighs every source of truth;
@@ -471,7 +477,7 @@ async function runTask(t, ctx) {
     if (report && contradictions.length) {
       phase('Reconcile')
       const verdicts = await parallel(contradictions.map(c => () => agent(
-        `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
+        `${RULES_PREAMBLE}${worktreeNote(dir)}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
          Claim (what the brief says): ${c.claim}
          Observed (what the code does): ${c.observed}
          Sources already noticed: ${(c.sources || []).join('; ') || 'none'}
@@ -494,7 +500,7 @@ async function runTask(t, ctx) {
         : 'The caller ruled that the recorded behaviour of the repository is right and the brief is wrong: keep the recorded behaviour, implement the rest of the task around it, and correct these stale sources (the text of the brief lives outside the repository — say so in your report): '
       phase('Implement')
       const redo = await agent(
-        `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
+        `${RULES_PREAMBLE}${worktreeNote(dir)}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
          Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${report.reportPath}. Read your report first — you stopped on a contradiction.
          ${instruction}${rulingsForTask.flatMap(r => r.staleSources).join('; ') || 'none named'}.
          Evidence: ${JSON.stringify(rulingsForTask.map(r => ({ verdict: r.verdict, rationale: r.rationale, action: r.action })))}
@@ -526,7 +532,7 @@ async function runTask(t, ctx) {
   const scope = t.kind === 'verify'
     ? `Do not add tests. Run the existing suite, confirm what task ${t.id} (${t.title}) asks to verify, and report the literal Passed/Failed/Skipped line.`
     : `Cover the changes of task ${t.id} (${t.title}; files: ${t.files.join(', ')}) with tests per the test conventions, run them, and commit as "${taskKey}: Add tests for ${t.title}".`
-  const testsPrompt = (extra, first) => `${RULES_PREAMBLE}${PACK()}${first ? setup : ''}Working directory: ${dir}. Project: ${project}. ${scope}
+  const testsPrompt = (extra, first) => `${RULES_PREAMBLE}${PACK(dir)}${first ? setup : ''}Working directory: ${dir}. Project: ${project}. ${scope}
      What the implementer just did, in its own words — read it instead of reconstructing the change from the diff: ${report.reportPath}.
      Test only the behaviour this task changed. Do not write tests for untouched members, for record/DTO equality, for DI registration, or for framework binding — the auditors count those as padding. One strong test per branch beats three duplicated happy paths; cover the endpoint or entry point of the change at least once.
      ${TEXT.testRun}
@@ -544,16 +550,16 @@ async function runTask(t, ctx) {
       ? `The task agent reported no passing green run${report.concerns ? ': ' + report.concerns : ''}.`
       : `The tests-writer could not get the tests green: ${tests ? tests.summary : 'no report'}.`
     const diagnosis = await agent(
-      `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
+      `${RULES_PREAMBLE}${PACK(dir)}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
        ${symptom} Diagnose to root cause per your agent instructions, write ${SDD_DIR}/task-${t.id}-diagnosis.md and return the DIAGNOSIS JSON.`,
       { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}` })
     if (diagnosis && diagnosis.confidence !== 'low') {
       phase('Fix')
       const repair = await agent(
-        `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
+        `${RULES_PREAMBLE}${worktreeNote(dir)}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
          Repair after diagnosis. Root cause: ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Files: ${diagnosis.files.join(', ')}. Verify with: ${diagnosis.verification}${diagnosis.reproduction ? ' (reproduction test: ' + diagnosis.reproduction + ' — keep it, it must pass)' : ''}.
          ${code ? "Run the task's tests after the repair and report the passing run as `green` ({ test, output })." : ''}
-         Commit as "${taskKey}: Fix ${t.title} after diagnosis". Stay on the checked-out branch.`,
+         Commit as "${taskKey}: Fix ${t.title} after diagnosis". ${commitRule}`,
         { agentType: AGENT.implementer, schema: REPORT, label: `repair#${t.id}` })
       if (repair && repair.commits) report.commits.push(...repair.commits)
       if (repair && repair.headSha) head = repair.headSha
@@ -617,7 +623,7 @@ async function runTask(t, ctx) {
     const candidates = verdict.findings.filter(f => f.severity !== 'minor' || f.kind === 'defect')
     deferred.push(...verdict.findings.filter(f => f.severity === 'minor' && f.kind !== 'defect').map(f => ({ task: t.id, ...f })))
     const votes = await parallel(candidates.map(f => () => agent(
-      `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Diff range ${taskBase}..${head}. Verify this finding: ${JSON.stringify(f)}
+      `${RULES_PREAMBLE}${PACK(dir)}Working directory: ${dir}. Diff range ${taskBase}..${head}. Verify this finding: ${JSON.stringify(f)}
        If it is real, also return severityAdjustment: the severity it deserves once you have seen the code (\`none\` to keep the reviewer's).`,
       { agentType: AGENT.verifier, schema: VERIFY, label: `verify#${t.id}.${round}`, effort: 'low' })))
     const real = candidates.map((f, i) => {
@@ -649,7 +655,7 @@ async function runTask(t, ctx) {
       // A round that closed nothing means the implementer is fixing the wrong thing: diagnose before trying again.
       phase('Debug')
       const diagnosis = await agent(
-        `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
+        `${RULES_PREAMBLE}${PACK(dir)}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
          The last fix round closed none of these review findings:\n${blocking.map(describe).join('\n')}
          Find out why (wrong root cause, wrong file, a test pinning the old behaviour, a finding that is not real) per your agent instructions, write ${SDD_DIR}/task-${t.id}-r${round}-diagnosis.md and return the DIAGNOSIS JSON.`,
         { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}.${round}` })
@@ -664,12 +670,12 @@ async function runTask(t, ctx) {
     const escalate = rounds >= 4
     const riders = taskMinorDefects
     const fix = await agent(
-      `${RULES_PREAMBLE}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
+      `${RULES_PREAMBLE}${worktreeNote(dir)}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}.
        Fix round ${rounds}. Read your report file ${report.reportPath} first, then address exactly these findings:\n${blocking.map(describe).join('\n')}
        ${riders.length ? `Also fix these minor defects in the same pass — they do not get a round of their own:\n${riders.map(describe).join('\n')}` : ''}
        ${diagnosisNote}
        For a defect, first write a failing test that reproduces it, then fix it, and report both runs as \`red\` and \`green\`.
-       Re-run the tests that cover the changed files. Commit as "${taskKey}: Address review findings for ${t.title}". Stay on the checked-out branch.
+       Re-run the tests that cover the changed files. Commit as "${taskKey}: Address review findings for ${t.title}". ${commitRule}
        ${escalate ? 'Previous rounds did not close these findings; read what was tried in the report and take a different approach.' : ''}`,
       { agentType: AGENT.implementer, schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
     if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
@@ -699,22 +705,28 @@ const settleTask = (t, outcome, patch) => {
   if (outcome.reportPath) reportPaths.set(t.id, outcome.reportPath)
 }
 
-// Waves keep plan order: a task joins the current wave only when it needs no task in it and shares no file with it.
+// Waves keep plan order: a task joins the current wave only when no task in it depends on it or is depended on by
+// it, and it shares no file with them. A test-only or verification-only task works on what came before it, so it
+// starts a wave of its own.
 const maxParallel = Math.max(1, Math.min(Number(workflowArgs.maxParallel ?? 3) || 1, Number(workflowArgs.packMaxParallel ?? Infinity) || 1))
 const planWaves = (list) => list.reduce((acc, t) => {
   const current = acc[acc.length - 1]
-  const fits = current && current.length < maxParallel
+  const fits = current && current.length < maxParallel && t.kind === 'code'
     && !(t.dependsOn || []).some(id => current.some(c => c.id === id))
+    && !current.some(c => (c.dependsOn || []).includes(t.id))
     && !(t.files || []).some(f => current.some(c => (c.files || []).includes(f)))
   if (fits) current.push(t)
   else acc.push([t])
   return acc
 }, [])
 const worktreeOf = (t) => `${projectDir}/.asf/wt/t${t.id}`
+// A project below the repository root sits at the same relative path inside each worktree.
+const projectRel = String(analysis.projectRel || '').replace(/^\/+|\/+$/g, '')
+const taskDirOf = (t) => (projectRel && !projectRel.split('/').includes('..') ? `${worktreeOf(t)}/${projectRel}` : worktreeOf(t))
 const branchOf = (t) => `asf/${taskKey}/t${t.id}`
 const integratePrompt = (wave, outcomes, waveHead) => `Working directory: ${projectDir}; the feature branch is checked out there. These tasks ran in parallel, each in its own worktree branched from ${waveHead}. Handle them one at a time, in this order:
 ${wave.map((t, i) => `- task ${t.id} · ${outcomes[i].aborted ? 'discard' : 'land'} · branch ${branchOf(t)} · worktree ${worktreeOf(t)}`).join('\n')}
-land: \`git -C ${projectDir} cherry-pick ${waveHead}..<branch>\`. If it does not apply cleanly, run \`git -C ${projectDir} cherry-pick --abort\`, save the task's work with \`git -C ${projectDir} format-patch --stdout ${waveHead}..<branch> > ${SDD_DIR}/task-<id>.patch\` and list the task in rerun. Otherwise list it in integrated and its new commits (\`git -C ${projectDir} rev-list --reverse <head before>..HEAD\`) under commits["<id>"].
+land: when \`git -C ${projectDir} rev-list --count ${waveHead}..<branch>\` is 0 the task made no commits: list it as integrated with commits["<id>"] = [] and cherry-pick nothing. Otherwise \`git -C ${projectDir} cherry-pick ${waveHead}..<branch>\`. If it does not apply cleanly, run \`git -C ${projectDir} cherry-pick --abort\`, save the task's work with \`git -C ${projectDir} format-patch --stdout ${waveHead}..<branch> > ${SDD_DIR}/task-<id>.patch\` and list the task in rerun. Otherwise list it in integrated and its new commits (\`git -C ${projectDir} rev-list --reverse <head before>..HEAD\`) under commits["<id>"].
 discard (the task stopped): commit whatever is uncommitted in its worktree as "${taskKey}: WIP task <id>", save the patch the same way, and do not cherry-pick it.
 Put every patch you save under patches["<id>"]. Then, whatever happened above, remove every worktree and branch of this wave that exists: \`git -C ${projectDir} worktree remove --force <worktree>\` and \`git -C ${projectDir} branch -D <branch>\`, then \`git -C ${projectDir} worktree prune\`.
 Return head (\`git -C ${projectDir} rev-parse HEAD\`), integrated, rerun, patches and commits.`
@@ -734,7 +746,7 @@ while (queue.length && !aborted) {
   }
   const waveHead = head
   const outcomes = await parallel(wave.map(t => () =>
-    runTask(t, { dir: worktreeOf(t), head: waveHead, inherited: inheritedOf(t), branch: branchOf(t), resumePatch: resumePatches[t.id] })))
+    runTask(t, { dir: taskDirOf(t), worktree: worktreeOf(t), head: waveHead, inherited: inheritedOf(t), branch: branchOf(t), resumePatch: resumePatches[t.id] })))
   // Finished tasks land and every worktree goes, also when a task of the wave stopped the run.
   phase('Integrate')
   const ids = wave.map(t => t.id).join(',')
