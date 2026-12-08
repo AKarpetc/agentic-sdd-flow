@@ -1,0 +1,12 @@
+{
+  "name": "asf-typescript-eslint",
+  "private": true,
+  "description": "The ESLint toolchain the asf-typescript write gate installs into the user cache.",
+  "dependencies": {
+    "eslint": "10.16.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0"
+  }
+}
