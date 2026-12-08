@@ -277,6 +277,44 @@ class PlanMode(unittest.TestCase):
         self.assertEqual(sorted(d["id"] for d in result["deferred"]), ["F4", "F5"])
         self.assertEqual(result["status"], "done", result["rulings"])
 
+    def test_the_final_review_gets_the_per_task_noise_and_a_re_raised_one_meets_the_earlier_verdict(self):
+        dismissed = "guarded by the caller at src/B.cs:9"
+        for raised in (finding("T1-F1", issue="null check missing"),
+                       finding("F7", issue="null check missing", severity="minor", kind="style")):
+            with self.subTest(raised=raised["id"]):
+                result, calls = self.run_workflow(SDD, self.args(), {
+                    "default": [self.analysis(task(1))],
+                    "pack:impl": [report("h1", "/tmp/p/r1.md")],
+                }, by_label={
+                    "review#1.0": [{"approved": False, "findings": [finding("F1")], "addressed": []}],
+                    "verify#1.0": [{"real": False, "confidence": "high", "evidence": dismissed}],
+                    "final-review": [{"approved": False, "findings": [raised], "addressed": []}],
+                    "verify#final": [{"real": False, "confidence": "high", "evidence": "still guarded"}],
+                })
+                final = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
+                self.assertIn("[T1-F1] src/A.cs:3", final)
+                self.assertIn("null dereference", final)
+                self.assertIn(dismissed, final)
+                self.assertIn("not real", final)
+                verify = [c["prompt"] for c in calls if c["label"] == "verify#final"]
+                self.assertEqual(len(verify), 1)
+                self.assertIn(dismissed, verify[0])
+                self.assertEqual(result["status"], "done", result["rulings"])
+
+    def test_a_final_finding_the_tasks_never_dismissed_gets_the_plain_verifier_prompt(self):
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+        }, by_label={
+            "review#1.0": [APPROVED],
+            "final-review": [{"approved": False, "findings": [finding("F2", file="src/C.cs")], "addressed": []}],
+            "verify#final": [{"real": False, "confidence": "high", "evidence": "no"}],
+        })
+        final = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
+        self.assertNotIn("judged these findings not real", final)
+        verify = [c["prompt"] for c in calls if c["label"] == "verify#final"][0]
+        self.assertNotIn("earlier", verify)
+
     def test_light_mode_runs_one_task_agent_and_only_the_whole_branch_review(self):
         result, calls = self.run_workflow(SDD, self.args(mode="light"), {
             "default": [self.analysis(task(1))],

@@ -206,6 +206,8 @@ const skipPlanReview = workflowArgs.skipPlanReview === true || light
 const fixCap = light ? Math.min(2, maxFixRounds) : maxFixRounds
 const route = reviewOnly ? 'review' : light ? 'light' : 'standard'
 const rulings = [], deferred = [], done = [], openQuestions = [], minorDefects = []
+// Findings a per-task verifier judged not real, with its evidence: the final review and its verifier see them.
+const dismissed = []
 // resume: { approved: [{ id, commits }], head, base?, patches? } from the session's run-state.json. Approved tasks
 // get no dispatch; a task with a patch from the stopped run applies it first.
 const resumeArgs = workflowArgs.resume && typeof workflowArgs.resume === 'object' ? workflowArgs.resume : {}
@@ -694,7 +696,11 @@ async function runTask(t, ctx) {
       { agentType: AGENT.verifier, schema: VERIFY, label: `verify#${t.id}.${round}`, effort: 'low', ...verifierModel(f) })))
     const real = candidates.map((f, i) => {
       const vote = votes[i]
-      if (!vote || !vote.real) { rulings.push({ task: t.id, stage: 'verify', noise: f, evidence: vote ? vote.evidence : 'verifier returned nothing' }); return null }
+      if (!vote || !vote.real) {
+        rulings.push({ task: t.id, stage: 'verify', noise: f, evidence: vote ? vote.evidence : 'verifier returned nothing' })
+        if (vote) dismissed.push({ ...f, id: `T${t.id}-${f.id}`, task: t.id, evidence: vote.evidence })
+        return null
+      }
       const adjusted = vote.severityAdjustment && vote.severityAdjustment !== 'none' ? vote.severityAdjustment : f.severity
       if (adjusted !== f.severity) rulings.push({ task: t.id, stage: 'verify', id: f.id, severity: f.severity, raisedTo: adjusted, evidence: vote.evidence })
       return { ...f, severity: adjusted }
@@ -841,7 +847,7 @@ while (queue.length && !aborted) {
     rerun.push([t])
     taskState.set(t.id, { status: 'rerun', commits: [], ...(patch ? { patch } : {}) })
     rulings.push({ task: t.id, stage: 'integrate', status: 'rerun', patch })
-    for (const list of [done, minorDefects]) for (let j = list.length - 1; j >= 0; j--) if (list[j].task === t.id) list.splice(j, 1)
+    for (const list of [done, minorDefects, dismissed]) for (let j = list.length - 1; j >= 0; j--) if (list[j].task === t.id) list.splice(j, 1)
   })
   if (rerun.length) log(`integrate ${ids}: task(s) ${rerun.map(([t]) => t.id).join(', ')} rerun alone on ${head}`)
   queue.unshift(...rerun)
@@ -973,16 +979,21 @@ These tasks skipped the per-task review (small, test-first, green, a tagged test
 ${skippedReview.map(id => { const t = tasks.find(x => x.id === id); return `- task ${id}: ${t.title}; brief ${t.briefPath}; report ${reportPaths.get(id) || reportOf(id)}` }).join('\n')}` : ''}${tracing ? `
 Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\`. Every line it prints (such as "AC-3 has no test") is a finding of severity important and kind defect, file ${spec}, with the printed line as the issue: the fix wave adds that test, tagged with the criterion id. ${TRACE_EXIT}` : ''}${gateFindings.length ? `
 The quality gates left these gaps open after a gap-tests wave; return each as an important finding with the id given, unless the branch head already closes it:
-${gateFindings.map(describe).join('\n')}` : ''}`),
+${gateFindings.map(describe).join('\n')}` : ''}${dismissed.length ? `
+Per-task verifiers judged these findings not real. Do not raise one again unless you have evidence its verifier did not see; then return it with the id given and that evidence in the issue:
+${dismissed.map(d => `${describe(d)} · verifier: ${d.evidence}`).join('\n')}` : ''}`),
     { schema: VERDICT, label: 'final-review' })
   if (finalVerdict) {
     // Final findings go through the verifier before the fix wave; the gaps the gates and trace.py measured do not.
     phase('Verify')
     const measuredGap = (f) => gateFindings.some(g => g.id === f.id) || Boolean(spec && f.file === spec)
-    const candidates = finalVerdict.findings.filter(f => !measuredGap(f) && (f.severity !== 'minor' || f.kind === 'defect'))
+    // A finding a per-task verifier dismissed is verified again whatever its severity, with that verdict in view.
+    const priorOf = (f) => dismissed.find(d => d.id === f.id || sameFinding(d, f) || (d.file === f.file && Number.isInteger(d.line) && d.line === f.line))
+    const candidates = finalVerdict.findings.filter(f => !measuredGap(f) && (f.severity !== 'minor' || f.kind === 'defect' || priorOf(f)))
     const votes = await parallel(candidates.map(f => () => agent(
       `${RULES_PREAMBLE}Working directory: ${projectDir}. Diff range ${runBase}..${finalHead}. Verify this finding: ${JSON.stringify(f)}
-       If it is real, also return severityAdjustment: the severity it deserves once you have seen the code (\`none\` to keep the reviewer's).`,
+       If it is real, also return severityAdjustment: the severity it deserves once you have seen the code (\`none\` to keep the reviewer's).${priorOf(f) ? `
+       A per-task verifier judged ${priorOf(f).id} at this place not real earlier: ${priorOf(f).evidence}. Return real only when the code at the branch head or new evidence in the finding overturns that verdict, and say which in evidence.` : ''}`,
       { agentType: AGENT.verifier, schema: VERIFY, label: 'verify#final', effort: 'low', ...verifierModel(f) })))
     const kept = candidates.map((f, i) => {
       const vote = votes[i]
@@ -991,7 +1002,7 @@ ${gateFindings.map(describe).join('\n')}` : ''}`),
       if (adjusted !== f.severity) rulings.push({ stage: 'verify', id: f.id, severity: f.severity, raisedTo: adjusted, evidence: vote.evidence })
       return { ...f, severity: adjusted }
     }).filter(Boolean)
-    finalVerdict = { ...finalVerdict, findings: [...finalVerdict.findings.filter(measuredGap), ...kept, ...finalVerdict.findings.filter(f => !measuredGap(f) && f.severity === 'minor' && f.kind !== 'defect')] }
+    finalVerdict = { ...finalVerdict, findings: [...finalVerdict.findings.filter(measuredGap), ...kept, ...finalVerdict.findings.filter(f => !candidates.includes(f) && !measuredGap(f))] }
   }
   if (!finalVerdict) {
     rulings.push({ stage: 'final', status: 'no_verdict' })
