@@ -65,6 +65,7 @@ const TASKS = {
         dependsOn: { type: 'array', items: { type: 'integer' } },
       } } },
     conflicts: { type: 'array', items: { type: 'string' } },
+    resumeMissing: { type: 'array', items: { type: 'integer' } },
   },
 }
 // A test run the task agent reports: the test it ran and the literal tail of the output.
@@ -182,13 +183,34 @@ const light = String(mode).toLowerCase() === 'light'
 const reviewOnly = String(mode).toLowerCase() === 'review'
 const skipPlanReview = workflowArgs.skipPlanReview === true || light
 const fixCap = light ? Math.min(2, maxFixRounds) : maxFixRounds
+const route = reviewOnly ? 'review' : light ? 'light' : 'standard'
 const rulings = [], deferred = [], done = [], openQuestions = [], minorDefects = []
+// resume: { approved: [{ id, commits }], head, base? } from the session's run-state.json. Approved tasks get no dispatch.
+const resumeArgs = workflowArgs.resume && typeof workflowArgs.resume === 'object' ? workflowArgs.resume : {}
+const resumed = (Array.isArray(resumeArgs.approved) ? resumeArgs.approved : [])
+  .filter(a => a && Number.isInteger(a.id))
+  .map(a => ({ id: a.id, commits: Array.isArray(a.commits) ? a.commits : [] }))
+// What the session writes to run-state.json: every plan task with its status and commits, the head, what is still open.
+let planTasks = []
+const taskState = new Map()
+const waves = []
+const runState = (headNow) => ({
+  route,
+  tasks: planTasks.map(t => {
+    const state = taskState.get(t.id) || { status: 'skipped', commits: [] }
+    return { id: t.id, status: state.status, commits: state.commits, ...(state.patch ? { patch: state.patch } : {}) }
+  }),
+  head: headNow || '',
+  openFindings: [...[...taskState.values()].flatMap(state => state.open || []),
+    ...rulings.filter(r => r.stage === 'final' && r.status === 'unstable').flatMap(r => r.parked.map(f => ({ task: 0, ...f })))],
+  waves,
+})
 
 const missingArgs = [['project', project], ['projectDir', projectDir], ...(reviewOnly ? [['base', workflowArgs.base]] : [['plan', plan]]), ['taskKey', taskKey]]
   .filter(([, value]) => !value).map(([name]) => name)
 if (missingArgs.length) {
   log(`workflow args missing: ${missingArgs.join(', ')}`)
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Workflow args missing: ${missingArgs.join(', ')} — pass args as an object with project/projectDir/plan/taskKey`], finalVerdict: null, range: '' }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Workflow args missing: ${missingArgs.join(', ')} — pass args as an object with project/projectDir/plan/taskKey`], finalVerdict: null, range: '', ...runState('') }
 }
 
 // Roles: core defaults, then the pack's (an alias workflow bakes them in), then args.roles from bin/resolve.py.
@@ -209,7 +231,7 @@ const TEXT = { ...DEFAULT_TEXT, ...PACK_TEXT, ...argText }
 const missingRoles = ['implementer', 'reviewer'].filter(role => !AGENT[role]).concat(AGENT.tests ? [] : ['tests or gapTests'])
 if (missingRoles.length) {
   log(`roles missing: ${missingRoles.join(', ')}`)
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Roles missing: ${missingRoles.join(', ')} — pass args.roles from bin/resolve.py or run the language pack's alias workflow`], finalVerdict: null, range: '' }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Roles missing: ${missingRoles.join(', ')} — pass args.roles from bin/resolve.py or run the language pack's alias workflow`], finalVerdict: null, range: '', ...runState('') }
 }
 
 // Fallback only: the SHA normally rides along on the report of the agent that just committed.
@@ -269,6 +291,9 @@ A violation of the conventions contract is at least Important. ${extra}
 Every finding carries a \`kind\`: \`defect\` for a reproducible failure in changed code (race, lost update, overflow, wrong rounding, swallowed exception, resource leak, null dereference, wrong branch), \`convention\` for a rules-contract breach, \`style\` for taste. Apply the severity floor in the skill: a defect is never below \`important\` unless it truly cannot be reached.
 approved=true only when no critical or important findings remain. Give every finding a short stable id (F1, F2, …); when re-reviewing, use the ids you were given in addressed[] verbatim. If this is not a re-review, return addressed as an empty array.`
 
+const resumeCheck = resumed.length ? `
+   This run resumes a stopped one${resumeArgs.head ? ` that ended at ${resumeArgs.head}` : ''}. Tasks approved before, with their commits: ${resumed.map(a => `task ${a.id}: ${a.commits.join(' ') || 'no commits'}`).join('; ')}.
+   Check each of those commits in the same Bash call: it is on the branch when \`git -C ${projectDir} merge-base --is-ancestor <sha> HEAD\` succeeds, or when \`git -C ${projectDir} show <sha> | git patch-id --stable\` matches a patch-id of \`git -C ${projectDir} log -p --no-merges -n 500 HEAD | git patch-id --stable\` (the branch was rebased). Return as resumeMissing the ids of approved tasks with a commit found neither way, [] when all are there.` : ''
 phase('Analyze')
 const analysis = reviewOnly ? { tasks: [], conflicts: [], baseSha: workflowArgs.base } : await agent(
   `${RULES_PREAMBLE}Plan file: ${plan}. Working directory: ${projectDir}.
@@ -289,17 +314,31 @@ ${TEXT.contextSources.split('{project}').join(project)}
    For each task list the files it touches (from its Files block), the ids it depends on, and its kind:
    \`code\` when it changes production code, \`tests\` when the task only adds or repairs tests, \`verify\` when it only runs
    or inspects something already built (a smoke run, a coverage check, a documentation sweep with no code change).
-   Report conflicts between tasks (same file, contradictory instructions) as strings.`,
+   Report conflicts between tasks (same file, contradictory instructions) as strings.${resumeCheck}`,
   { schema: TASKS, label: 'analyze' })
 if (!analysis) {
   log('analyze agent returned nothing')
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: ['The plan could not be analysed — check the plan path and rerun.'], finalVerdict: null, range: '' }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: ['The plan could not be analysed — check the plan path and rerun.'], finalVerdict: null, range: '', ...runState('') }
 }
 contextPack = analysis.contextPack || ''
 const tasks = analysis.tasks.map(t => ({ ...t, kind: ['code', 'tests', 'verify'].includes(t.kind) ? t.kind : 'code' }))
 if (!tasks.length && !reviewOnly) {
   log('no "### Task N" headings found in the plan')
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [{ task: 0, question: 'The plan has no "### Task N" headings — is the path right?' }], finalVerdict: null, range: '' }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [{ task: 0, question: 'The plan has no "### Task N" headings — is the path right?' }], finalVerdict: null, range: '', ...runState(analysis.baseSha) }
+}
+planTasks = tasks
+for (const a of resumed) if (tasks.some(t => t.id === a.id)) taskState.set(a.id, { status: 'approved', commits: a.commits })
+// An approved task whose change is no longer on the branch (squashed, reset) cannot be skipped silently.
+const resumeMissing = (analysis.resumeMissing || []).filter(id => taskState.has(id))
+if (resumeMissing.length) {
+  for (const id of resumeMissing) {
+    const { commits } = taskState.get(id)
+    taskState.set(id, { status: 'blocked', commits })
+    rulings.push({ task: id, stage: 'resume', status: 'missing_commits', commits })
+    openQuestions.push({ task: id, question: `Task ${id} was approved in the stopped run, but its commits (${commits.join(', ') || 'none recorded'}) are on the branch neither as commits nor by patch-id — was the branch squashed or reset? Restore them, or resume without task ${id} in resume.approved to redo it.` })
+  }
+  log(`resume: approved work of task(s) ${resumeMissing.join(', ')} is missing from the branch`)
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions, finalVerdict: null, range: '', ...runState(analysis.baseSha) }
 }
 for (const c of analysis.conflicts) rulings.push({ stage: 'preflight', note: c })
 log(`${light ? 'light' : 'standard'} mode: ${tasks.length} tasks (${tasks.filter(t => t.kind !== 'code').length} test/verify-only), ${analysis.conflicts.length} preflight conflicts`)
@@ -316,7 +355,7 @@ if (!skipPlanReview && !reviewOnly) {
   if (!planVerdict) rulings.push({ stage: 'plan-review', status: 'no_verdict' })
   if (blockingPlan.length) {
     log(`plan review: ${blockingPlan.length} blocking finding(s) — returning the plan to its author`)
-    return { status: 'plan_rejected', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: blockingPlan.map(f => ({ task: f.task || 0, question: `[${f.id}] ${f.area}: ${f.issue}` })), planVerdict, finalVerdict: null, range: '' }
+    return { status: 'plan_rejected', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: blockingPlan.map(f => ({ task: f.task || 0, question: `[${f.id}] ${f.area}: ${f.issue}` })), planVerdict, finalVerdict: null, range: '', ...runState(analysis.baseSha) }
   }
   if (planVerdict) deferred.push(...planVerdict.findings.filter(f => f.severity === 'minor').map(f => ({ task: f.task || 0, file: plan, severity: 'minor', kind: 'style', issue: `[plan ${f.id}] ${f.issue}` })))
 }
@@ -336,6 +375,13 @@ async function runTask(t, ctx) {
   let head = ctx.head
   let taskBase = head
   let report = null
+  const mark = rulings.length
+  const settle = (aborted, reportPath) => {
+    const unstable = rulings.slice(mark).filter(r => r.task === t.id && r.status === 'unstable')
+    return { aborted, head, reportPath, status: aborted ? 'blocked' : unstable.length ? 'unstable' : 'approved',
+             commits: (report && report.commits) || [],
+             open: unstable.flatMap(r => (r.parked || r.stalled || []).map(f => ({ task: t.id, ...f }))) }
+  }
 
   if (t.kind === 'code') {
     phase('Implement')
@@ -375,7 +421,7 @@ async function runTask(t, ctx) {
         rulings.push({ task: t.id, status: 'contradiction', reconciled: rulingsForTask })
         openQuestions.push(...rulingsForTask.filter(r => r.verdict !== 'brief' || r.confidence === 'low').map(r => ({ task: t.id, question: `[${r.verdict}/${r.confidence}] "${r.claim}" vs "${r.observed}" — ${r.rationale}${r.questions.length ? ' Questions: ' + r.questions.join(' | ') : ''} Rerun with args.truth["${t.id}"] = "brief" | "code".` })))
         log(`task ${t.id}: contradiction not settled (${rulingsForTask.map(r => r.verdict).join(', ')}) — stopping for the caller's ruling`)
-        return { aborted: true, head }
+        return settle(true)
       }
       const direction = forced || 'brief'
       const instruction = direction === 'brief'
@@ -397,7 +443,7 @@ async function runTask(t, ctx) {
       rulings.push({ task: t.id, status, concerns: report ? report.concerns : 'agent returned no report' })
       openQuestions.push(...(((report && report.questions) || []).map(question => ({ task: t.id, question }))))
       log(`task ${t.id}: ${status} — stopping for user input`)
-      return { aborted: true, head }
+      return settle(true)
     }
     if (report.status === 'done_with_concerns') rulings.push({ task: t.id, status: 'done_with_concerns', concerns: report.concerns })
     if (!ran(report.red)) rulings.push({ task: t.id, stage: 'tdd', status: 'no_red_evidence' })
@@ -468,7 +514,7 @@ async function runTask(t, ctx) {
   // In light mode, and for tasks that produced no production diff, the whole-branch final review is the only gate.
   if (light || t.kind !== 'code') {
     done.push({ task: t.id, rounds: 0, commits: report.commits })
-    return { aborted: false, head, reportPath: code ? report.reportPath : undefined }
+    return settle(false, code ? report.reportPath : undefined)
   }
 
   const tddEvidence = ran(report.red)
@@ -574,28 +620,35 @@ async function runTask(t, ctx) {
     taskBase = head
   }
   minorDefects.push(...taskMinorDefects.map(f => ({ task: t.id, ...f })))
-  return { aborted: fixAborted, head, reportPath: report.reportPath }
+  return settle(fixAborted, report.reportPath)
 }
 
 // CrewAI's task context, made explicit: a task inherits the reports of the tasks it depends on, so the
 // implementer reads what its predecessor decided instead of re-deriving it from the diff.
-const reportPaths = new Map()
-for (const t of tasks) {
-  const inherited = (t.dependsOn || []).map(id => reportPaths.get(id)).filter(Boolean)
-  const outcome = await runTask(t, { dir: projectDir, head, inherited })
-  head = outcome.head
-  if (outcome.aborted) { aborted = true; break }
+const reportPaths = new Map([...taskState.keys()].map(id => [id, reportOf(id)]))
+const inheritedOf = (t) => (t.dependsOn || []).map(id => reportPaths.get(id)).filter(Boolean)
+const settleTask = (t, outcome) => {
+  taskState.set(t.id, { status: outcome.status, commits: outcome.commits, open: outcome.open })
   if (outcome.reportPath) reportPaths.set(t.id, outcome.reportPath)
+}
+for (const t of tasks.filter(t => !taskState.has(t.id))) {
+  waves.push([t.id])
+  const outcome = await runTask(t, { dir: projectDir, head, inherited: inheritedOf(t) })
+  head = outcome.head
+  settleTask(t, outcome)
+  if (outcome.aborted) { aborted = true; break }
 }
 
 const unique = (list) => list.filter((d, i) => list.findIndex(x => x.file === d.file && x.issue === d.issue) === i)
 const ridingDefects = unique(minorDefects)
 let finalVerdict = null
 let finalHead = head
+// A resumed run reviews the whole branch when the session passes the base it recorded.
+const runBase = resumeArgs.base || baseSha
 if (!aborted) {
   phase('Final review')
   finalVerdict = await review(
-    reviewPrompt(baseSha, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.`),
+    reviewPrompt(runBase, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.`),
     { schema: VERDICT, label: 'final-review' })
   if (finalVerdict && reviewOnly) {
     // In review mode this is the only review there is, so its findings go through the verifier before the fix wave.
@@ -635,7 +688,7 @@ if (!aborted) {
       phase('Final review')
       // Nothing serious was open: the wave only carried minor defects, so one scoped "addressed?" check closes the branch.
       const recheck = await review(
-        reviewPrompt(baseSha, finalHead, blocking.length
+        reviewPrompt(runBase, finalHead, blocking.length
           ? `Scoped re-review: verdict each of these as addressed true/false, then review the fix diff only:\n${wave.map(describe).join('\n')}`
           : `Scoped check only — no new review. Verdict each of these minor defects as addressed true/false against the fix diff and return no new findings unless the fix broke something:\n${wave.map(describe).join('\n')}`, true),
         { schema: VERDICT, label: 'final-rereview', effort: 'low' })
@@ -653,6 +706,8 @@ if (!aborted) {
 }
 
 const deferredUnique = unique(deferred)
-const status = aborted ? 'blocked' : (rulings.some(r => r.status === 'unstable') ? 'unstable' : 'done')
+const unstable = [...taskState.values()].some(state => state.status === 'unstable')
+  || rulings.some(r => r.stage === 'final' && r.status === 'unstable')
+const status = aborted ? 'blocked' : (unstable ? 'unstable' : 'done')
 log(`sdd finished (${light ? 'light' : 'standard'}): ${status}, ${done.length}/${tasks.length} tasks approved, ${deferredUnique.length} minors deferred`)
-return { status: status === 'blocked' && rulings.some(r => r.status === 'contradiction') ? 'contradiction' : status, mode: light ? 'light' : 'standard', done, rulings, reconciled, deferred: deferredUnique, openQuestions, planVerdict, finalVerdict, range: `${baseSha}..${finalHead}` }
+return { status: status === 'blocked' && rulings.some(r => r.status === 'contradiction') ? 'contradiction' : status, mode: light ? 'light' : 'standard', done, rulings, reconciled, deferred: deferredUnique, openQuestions, planVerdict, finalVerdict, range: `${runBase}..${finalHead}`, ...runState(finalHead) }

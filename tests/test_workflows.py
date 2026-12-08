@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -246,6 +247,74 @@ class PlanMode(unittest.TestCase):
         prompts = {c["label"]: c["prompt"] for c in calls}
         self.assertIn("/tmp/p/.superpowers/sdd/task-1-report.md", prompts["impl#1"])
         self.assertIn("/tmp/p/.superpowers/sdd/task-1-diagnosis.md", prompts["debug#1"])
+
+def labels_of(calls, tid):
+    """Labels of the dispatches made for one task: impl#1, review#1.0, verify#1.0, fix#1.1, …"""
+    pattern = re.compile(r"#%d(\.|\+|$)" % tid)
+    return [c["label"] for c in calls if pattern.search(c["label"])]
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class RunState(unittest.TestCase):
+    """The result carries what the session needs for run-state.json, and a resume skips approved work."""
+
+    run_workflow = ReviewMode.run_workflow
+    args = PlanMode.args
+    analysis = PlanMode.analysis
+
+    def chain(self):
+        return [task(1), task(2, depends=[1]), task(3, depends=[2])]
+
+    def test_a_stopped_run_reports_each_task_with_its_status_and_commits(self):
+        result, _ = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(*self.chain())],
+            "pack:rev": [APPROVED],
+        }, by_label={
+            "impl#1": [report("h1", "/tmp/p/r1.md")],
+            "impl#2": [{**report("h2", "/tmp/p/r2.md"), "status": "blocked", "questions": ["which table?"],
+                        "commits": []}],
+        })
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["tasks"], [
+            {"id": 1, "status": "approved", "commits": ["c-h1"]},
+            {"id": 2, "status": "blocked", "commits": []},
+            {"id": 3, "status": "skipped", "commits": []},
+        ])
+        self.assertEqual(result["head"], "h1")
+        self.assertEqual(result["route"], "standard")
+        self.assertEqual(result["openFindings"], [])
+        self.assertEqual(result["waves"], [[1], [2]])
+
+    def test_a_resume_dispatches_nothing_for_an_approved_task(self):
+        resume = {"approved": [{"id": 1, "commits": ["c-h1"]}], "head": "h1"}
+        result, calls = self.run_workflow(SDD, self.args(resume=resume), {
+            "default": [{**self.analysis(*self.chain()), "baseSha": "h1", "resumeMissing": []}],
+            "pack:rev": [APPROVED],
+        }, by_label={
+            "impl#2": [report("h2", "/tmp/p/.superpowers/sdd/task-2-report.md")],
+            "impl#3": [report("h3", "/tmp/p/.superpowers/sdd/task-3-report.md")],
+        })
+        self.assertEqual(labels_of(calls, 1), [])
+        self.assertEqual(result["status"], "done", result["rulings"])
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("c-h1", prompts["analyze"])
+        self.assertIn("patch-id", prompts["analyze"])
+        self.assertIn("/tmp/p/.superpowers/sdd/task-1-report.md", prompts["impl#2"])
+        self.assertEqual([t["status"] for t in result["tasks"]], ["approved", "approved", "approved"])
+        self.assertEqual(result["tasks"][0]["commits"], ["c-h1"])
+        self.assertEqual(result["waves"], [[2], [3]])
+
+    def test_a_resume_whose_approved_commits_are_gone_is_blocked_naming_the_task(self):
+        resume = {"approved": [{"id": 1, "commits": ["c-h1"]}], "head": "h1"}
+        result, calls = self.run_workflow(SDD, self.args(resume=resume), {
+            "default": [{**self.analysis(*self.chain()), "resumeMissing": [1]}],
+        })
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual([c["label"] for c in calls], ["analyze"])
+        self.assertEqual(result["openQuestions"][0]["task"], 1)
+        self.assertIn("c-h1", result["openQuestions"][0]["question"])
+        self.assertEqual(result["tasks"][0]["status"], "blocked")
+
 
 
 if __name__ == "__main__":
