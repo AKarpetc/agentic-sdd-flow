@@ -218,6 +218,58 @@ class SubagentMode(InjectorCase):
         self.assertEqual(json.loads(stdout.getvalue())["hookSpecificOutput"]["hookEventName"], "SubagentStart")
 
 
+PACK_INJECTORS = {
+    "asf-dotnet": inject_pack,
+    "asf-python": _paths.load_module("py_inject_scope", os.path.join(_paths.PY_SCRIPTS, "inject-pack.py")),
+    "asf-typescript": _paths.load_module("ts_inject_scope", os.path.join(_paths.TS_SCRIPTS, "inject-pack.py")),
+    "asf-swift": _paths.load_module("swift_inject_scope", os.path.join(_paths.SWIFT_SCRIPTS, "inject-pack.py")),
+}
+POINTER_AGENTS = ("agentic-sdd-flow:findings-verifier", "agentic-sdd-flow:plan-reviewer",
+                  "agentic-sdd-flow:evidence-reconciler")
+
+
+class ReadOnlyAgents(InjectorCase):
+    """The core's read-only agents get the paths of the contracts, not their text."""
+
+    def context(self, module, agent_type):
+        with mock.patch.object(module, "toolchain_notes", return_value=[], create=True):
+            _, out = self.run_mode("subagent", {"agent_type": agent_type}, module=module)
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+    def test_the_core_points_a_read_only_agent_at_its_contract_and_overlay(self):
+        overlay = self.write(".claude/rules/OVERLAY-CONTRACT.md", "overlay fact")
+        for agent_type in POINTER_AGENTS:
+            with self.subTest(agent_type):
+                context = self.context(inject_rules, agent_type)
+                self.assertIn(os.path.join(_paths.CORE_ROOT, "rules", "CORE-CONTRACT.md"), context)
+                self.assertIn(overlay, context)
+                self.assertIn("agentic-sdd-flow plugin root: %s" % _paths.CORE_ROOT, context)
+                self.assertNotIn("# Core Contract", context)
+                self.assertNotIn("overlay fact", context)
+
+    def test_every_pack_points_a_read_only_agent_at_its_rules_contract(self):
+        for name, module in PACK_INJECTORS.items():
+            with self.subTest(name):
+                context = self.context(module, "agentic-sdd-flow:findings-verifier")
+                self.assertTrue(context.startswith('<asf-pack name="%s"' % name))
+                self.assertIn(os.path.join(_paths.REPO_ROOT, "plugins", name, "rules", "RULES-CONTRACT.md"), context)
+                self.assertNotIn("# Rules Contract", context)
+                full = self.context(module, "asf-dotnet:code-reviewer")
+                self.assertIn("# Rules Contract", full)
+                self.assertLess(len(context), len(full) // 2)
+
+    def test_the_dotnet_pointer_keeps_the_roslyn_access(self):
+        self.assertIn("## Roslyn access", self.context(inject_pack, "agentic-sdd-flow:plan-reviewer"))
+
+    def test_other_or_unprefixed_agents_get_the_full_contract(self):
+        self.write(".claude/rules/OVERLAY-CONTRACT.md", "overlay fact")
+        for agent_type in ("findings-verifier", "plan-reviewer", "agentic-sdd-flow:implementer", "", None):
+            with self.subTest(agent_type):
+                context = self.context(inject_rules, agent_type)
+                self.assertIn("# Core Contract", context)
+                self.assertIn("overlay fact", context)
+
+
 class NavigatorNote(unittest.TestCase):
     def note_for(self, listing):
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=listing, stderr="")

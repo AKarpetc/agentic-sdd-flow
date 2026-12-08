@@ -17,6 +17,7 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(PLUGIN_ROOT, "pack.json")
 CONTRACT = os.path.join(PLUGIN_ROOT, "rules", "RULES-CONTRACT.md")
 sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
+import agent_scope  # noqa: E402
 import ts_toolchain  # noqa: E402
 
 PLAN_FLOW = re.compile(
@@ -152,9 +153,13 @@ def main():
             return 0
         sys.stdout.write(PROMPT_HEADER.format(**fields))
         return 0
+    context = SUBAGENT_HEADER.format(**fields)
+    if agent_scope.wants_pointer(payload):
+        preface = "asf-typescript plugin root: {plugin_root}\n\n{navigation}".format(**fields)
+        context = agent_scope.pointer("rules-contract", preface, [CONTRACT], ' pack="asf-typescript"')
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "SubagentStart",
-        "additionalContext": pack_tag() + "\n" + SUBAGENT_HEADER.format(**fields),
+        "additionalContext": pack_tag() + "\n" + context,
     }}))
     return 0
 

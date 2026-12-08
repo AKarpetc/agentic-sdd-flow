@@ -15,6 +15,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_scope  # noqa: E402
 import asf_config  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -181,9 +182,14 @@ def main():
             return 0
         sys.stdout.write(PROMPT_HEADER.format(**fields))
         return 0
+    context = SUBAGENT_HEADER.format(**fields)
+    if agent_scope.wants_pointer(payload):
+        root = asf_config.find_project_root()
+        paths = [CONTRACT] + contract_paths(root, asf_config.load_config(root))
+        context = agent_scope.pointer("core-contract", "agentic-sdd-flow plugin root: %s" % PLUGIN_ROOT, paths)
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "SubagentStart",
-        "additionalContext": SUBAGENT_HEADER.format(**fields),
+        "additionalContext": context,
     }}))
     return 0
 

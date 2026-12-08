@@ -236,8 +236,9 @@ The core ships `implementer` (the language-neutral test-first fallback for the i
 
 The core injects `plugins/agentic-sdd-flow/rules/CORE-CONTRACT.md` (service first, minimal diff, process)
 and the pack injects `plugins/asf-dotnet/rules/RULES-CONTRACT.md` (structure, C#, comments, tests,
-delegation) into every session, subagent and plan-driven prompt; the pack's PostToolUse hook rejects
-newly introduced violations in `.cs`/`.csproj` files. Its **Delegation**
+delegation) into every session, subagent and plan-driven prompt; the read-only core agents
+(`findings-verifier`, `plan-reviewer`, `evidence-reconciler`) get the contract and overlay paths instead of
+their text. The pack's PostToolUse hook rejects newly introduced violations in `.cs`/`.csproj` files. Its **Delegation**
 section is the dispatch policy: a whole job in a specialist's domain goes to that agent through the
 `Agent` tool, and loading the matching skill inline instead counts as a violation. The write gate
 compares against the committed version of the file and reports only newly introduced violations,
