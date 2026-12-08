@@ -364,6 +364,17 @@ class ShippedPackDetection(ResolveCase):
         self._write("scripts/rotate_logs.py", "import os\n")
         self.assertEqual(self.resolve("scripts")["pack"]["name"], "asf-python")
 
+    def test_a_project_whose_package_sits_one_level_down_resolves_to_the_python_pack(self):
+        self._write("tool/mytool/__init__.py", "")
+        self._write("tool/mytool/cli.py", "def main():\n    return 0\n")
+        self._write("tool/run", "#!/bin/sh\npython3 -m mytool\n")
+        self.assertEqual(self.resolve("tool")["pack"]["name"], "asf-python")
+
+    def test_a_nested_package_does_not_turn_a_typescript_project_into_python(self):
+        self._write("web/package.json", "{}")
+        self._write("web/tools/__init__.py", "")
+        self.assertEqual(self.resolve("web")["pack"]["name"], "asf-typescript")
+
     def test_python_wins_over_typescript_by_priority(self):
         self._write("both/package.json", "{}")
         self._write("both/pyproject.toml", "[project]\nname = 'both'\n")

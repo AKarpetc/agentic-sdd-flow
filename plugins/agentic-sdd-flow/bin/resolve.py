@@ -4,6 +4,7 @@
 import argparse
 import difflib
 import fnmatch
+import glob
 import json
 import os
 import re
@@ -94,6 +95,10 @@ def _matches_pack(project_dir, pack, key="detect"):
         return False
     entries = os.listdir(project_dir)
     for pattern in patterns:
+        if "/" in pattern:  # a marker one level down, such as a package's `*/__init__.py`
+            if glob.glob(os.path.join(project_dir, pattern)):
+                return True
+            continue
         for entry in entries:
             if fnmatch.fnmatch(entry, pattern):
                 return True

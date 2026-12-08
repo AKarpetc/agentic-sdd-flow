@@ -107,8 +107,11 @@ Known gaps:
 - Muter and mutmut were not installed, so the Swift and Python mutation gates report `not run`.
 - sourcekit-lsp `findReferences` returned nothing before the project was indexed.
 
+## Done (2026-12-08, after the release) — core 0.4.1, asf-python 0.1.1
+
+- Pack detection also matches markers one level down (`*/__init__.py`), so a Python project whose package sits in a subfolder resolves to `asf-python`.
+
 ## Next
 
-1. The owner merges `feat/packs-integration` into main and tags `agentic-sdd-flow--v0.4.0`, `asf-dotnet--v0.4.0`, `asf-typescript--v0.1.0`, `asf-swift--v0.1.0` and `asf-python--v0.1.0`.
-2. Trial tasks for each new pack on real projects, then switch the pack gates from advisory to blocking.
-3. Publish the first free portable skills on Agensi (phase 1b).
+1. Trial tasks for each new pack on real projects, then switch the pack gates from advisory to blocking.
+2. Publish the first free portable skills on Agensi (phase 1b).
