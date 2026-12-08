@@ -1,6 +1,6 @@
 {
   "name": "asf-python",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "language": "python",
   "detect": ["pyproject.toml", "requirements*.txt", "setup.py", "setup.cfg", "Pipfile", "tox.ini", "pytest.ini"],
   "detectFallback": ["*.py", "*/__init__.py"],

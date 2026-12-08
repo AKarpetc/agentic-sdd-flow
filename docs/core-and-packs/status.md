@@ -111,6 +111,10 @@ Known gaps:
 
 - Pack detection also matches markers one level down (`*/__init__.py`), so a Python project whose package sits in a subfolder resolves to `asf-python`.
 
+## Done (2026-12-08, later) — core 0.4.2, asf-dotnet 0.4.1, asf-typescript 0.1.1, asf-swift 0.1.1, asf-python 0.1.2
+
+- Agents that change or review code read the target repository's own `.claude/rules/*.md` when it is not the session's project root. The core contract states the precedence: the pack contract and the overlay win a conflict, which the reviewer reports once as a minor `convention` finding. The sdd context pack lists the files under "Repository rules", and the implementer, task, final and plan reviewer prompts point at them; the dotnet review's deep pass applies the rules its checklist lacks.
+
 ## Next
 
 1. Trial tasks for each new pack on real projects, then switch the pack gates from advisory to blocking.

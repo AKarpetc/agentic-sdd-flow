@@ -1,6 +1,6 @@
 {
   "name": "asf-typescript",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TypeScript and JavaScript language pack for agentic-sdd-flow: conventions for Workers, React and Forge, an ESLint write gate, typescript-language-server navigation, reviewer and tests-writer agents and the ts-feature entry point.",
   "author": { "name": "Artyom Karpets" },
   "homepage": "https://github.com/AKarpetc/agentic-sdd-flow",

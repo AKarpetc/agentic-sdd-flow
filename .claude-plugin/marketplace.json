@@ -8,7 +8,7 @@
     {
       "name": "agentic-sdd-flow",
       "description": "Spec-driven agentic development flow \u2014 language-agnostic core",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "source": "./plugins/agentic-sdd-flow",
       "author": {
         "name": "Artyom Karpets"
@@ -17,7 +17,7 @@
     {
       "name": "asf-dotnet",
       "description": ".NET language pack for agentic-sdd-flow",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "source": "./plugins/asf-dotnet",
       "author": {
         "name": "Artyom Karpets"
@@ -26,7 +26,7 @@
     {
       "name": "asf-typescript",
       "description": "TypeScript and JavaScript language pack for agentic-sdd-flow",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": "./plugins/asf-typescript",
       "author": {
         "name": "Artyom Karpets"
@@ -35,7 +35,7 @@
     {
       "name": "asf-python",
       "description": "Python language pack for agentic-sdd-flow",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "source": "./plugins/asf-python",
       "author": {
         "name": "Artyom Karpets"
@@ -44,7 +44,7 @@
     {
       "name": "asf-swift",
       "description": "Swift language pack for agentic-sdd-flow",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": "./plugins/asf-swift",
       "author": {
         "name": "Artyom Karpets"

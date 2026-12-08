@@ -1,6 +1,6 @@
 {
   "name": "asf-swift",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Swift language pack for agentic-sdd-flow: conventions for XcodeGen iOS apps and SwiftPM packages, a syntax and lint write gate, sourcekit-lsp navigation, reviewer and tests-writer agents, the swift-feature entry point and the ios-build, ios-run, ios-debug, ios-e2e and ios-screenshots skills.",
   "author": { "name": "Artyom Karpets" },
   "homepage": "https://github.com/AKarpetc/agentic-sdd-flow",

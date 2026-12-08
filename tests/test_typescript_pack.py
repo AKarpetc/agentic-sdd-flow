@@ -31,7 +31,7 @@ class Manifests(unittest.TestCase):
     def test_plugin_depends_on_the_core_and_declares_the_language_server(self):
         plugin = load_json(TS, ".claude-plugin", "plugin.json")
         self.assertEqual(plugin["name"], "asf-typescript")
-        self.assertEqual(plugin["version"], "0.1.0")
+        self.assertEqual(plugin["version"], "0.1.1")
         self.assertEqual(plugin["dependencies"], ["agentic-sdd-flow"])
         server = plugin["lspServers"]["typescript"]
         self.assertEqual(server["command"], "typescript-language-server")
@@ -47,7 +47,7 @@ class Manifests(unittest.TestCase):
         market = load_json(ROOT, ".claude-plugin", "marketplace.json")
         entry = {p["name"]: p for p in market["plugins"]}["asf-typescript"]
         self.assertEqual(entry["source"], "./plugins/asf-typescript")
-        self.assertEqual(entry["version"], "0.1.0")
+        self.assertEqual(entry["version"], "0.1.1")
 
     def test_pack_carries_every_key_the_dotnet_pack_has(self):
         pack = load_json(TS, "pack.json")
@@ -224,7 +224,7 @@ class Injection(unittest.TestCase):
     def test_session_carries_the_pack_tag_and_the_contract(self):
         code, out = self.run_mode("session")
         self.assertEqual(code, 0)
-        self.assertIn('<asf-pack name="asf-typescript" version="0.1.0" manifest="%s"/>'
+        self.assertIn('<asf-pack name="asf-typescript" version="0.1.1" manifest="%s"/>'
                       % os.path.join(TS, "pack.json"), out)
         self.assertIn("# Rules Contract (TypeScript / JavaScript)", out)
         self.assertIn("/asf-typescript:ts-feature", out)

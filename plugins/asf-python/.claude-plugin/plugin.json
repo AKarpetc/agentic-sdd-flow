@@ -1,6 +1,6 @@
 {
   "name": "asf-python",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Python language pack for agentic-sdd-flow: conventions for packages, CLIs and scripts, a ruff write gate, pyright navigation, reviewer and tests-writer agents and the py-feature entry point.",
   "author": { "name": "Artyom Karpets" },
   "homepage": "https://github.com/AKarpetc/agentic-sdd-flow",
