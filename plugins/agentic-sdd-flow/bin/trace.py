@@ -80,6 +80,31 @@ def plan_ids(text):
     return {m for line in prose_lines(text) if PLAN_AC_LINE.match(line) for m in AC_ID.findall(line)}
 
 
+C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def diff_path(target):
+    """The path of a `+++ ` header: git adds a TAB after a name with a space and C-quotes an unusual one."""
+    target = target.rstrip("\t")
+    if target.startswith('"') and target.endswith('"') and len(target) > 1:
+        raw, body, i = bytearray(), target[1:-1], 0
+        while i < len(body):
+            if body[i] == "\\" and i + 1 < len(body):
+                if body[i + 1:i + 4].isdigit() and len(body[i + 1:i + 4]) == 3:
+                    raw.append(int(body[i + 1:i + 4], 8))
+                    i += 4
+                    continue
+                raw.append(C_ESCAPES.get(body[i + 1], ord(body[i + 1])))
+                i += 2
+                continue
+            raw.extend(body[i].encode("utf-8"))
+            i += 1
+        target = raw.decode("utf-8", errors="replace")
+    if target == "/dev/null":
+        return None
+    return target[2:] if target.startswith("b/") else target
+
+
 def added_lines(project_dir, diff_range):
     """(path, text) of every added line in the diff."""
     output = subprocess.run(["git", "-C", project_dir, "diff", "--unified=0", "--no-color", "--no-ext-diff",
@@ -90,8 +115,7 @@ def added_lines(project_dir, diff_range):
     path = None
     for line in output.stdout.splitlines():
         if line.startswith("+++ "):
-            target = line[4:]
-            path = None if target == "/dev/null" else target[2:] if target.startswith("b/") else target
+            path = diff_path(line[4:])
         elif line.startswith("+") and path is not None:
             yield path, line[1:]
 

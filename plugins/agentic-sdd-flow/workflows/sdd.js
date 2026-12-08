@@ -237,9 +237,12 @@ const requireAc = Boolean(spec) && workflowArgs.requireAc !== false
 const acTagArg = workflowArgs.acTag
 const acPattern = typeof acTagArg === 'string' ? acTagArg : (acTagArg && typeof acTagArg.pattern === 'string' ? acTagArg.pattern : '')
 const testGlobs = (Array.isArray(workflowArgs.testGlobs) ? workflowArgs.testGlobs : []).filter(g => typeof g === 'string' && g)
-const sq = (text) => `'${String(text).split("'").join("'\\''")}'`
-const tracePlan = () => `python3 ${coreRoot}/bin/trace.py --spec ${spec} --plan ${plan}`
-const traceDiff = (range) => `python3 ${coreRoot}/bin/trace.py --spec ${spec} --diff ${range} --project-dir ${projectDir}${acPattern ? ' --pattern ' + sq(acPattern) : ''}${testGlobs.length ? ' --tests ' + testGlobs.map(sq).join(' ') : ''}`
+// Shell-quotes a word unless it is plain, so a path with a space stays one argument.
+const sq = (text) => (/^[\w@%+=:,./-]+$/.test(String(text)) ? String(text) : `'${String(text).split("'").join("'\\''")}'`)
+const tracePlan = () => `python3 ${sq(coreRoot + '/bin/trace.py')} --spec ${sq(spec)} --plan ${sq(plan)}`
+const traceDiff = (range) => `python3 ${sq(coreRoot + '/bin/trace.py')} --spec ${sq(spec)} --diff ${range} --project-dir ${sq(projectDir)}${acPattern ? ' --pattern ' + sq(acPattern) : ''}${testGlobs.length ? ' --tests ' + testGlobs.map(sq).join(' ') : ''}`
+// trace.py exits 1 when it prints missing ids and 2 on bad input; only the printed lines of an exit 1 are findings.
+const TRACE_EXIT = 'Only the lines it prints on stdout with exit code 1 count; exit code 0 means nothing is missing, and exit code 2 is bad input (its stderr says why), not a finding.'
 
 const missingArgs = [['project', project], ['projectDir', projectDir], ...(reviewOnly ? [['base', workflowArgs.base]] : [['plan', plan]]), ['taskKey', taskKey]]
   .filter(([, value]) => !value).map(([name]) => name)
@@ -388,8 +391,10 @@ if (requireAc && !reviewOnly && !(analysis.acIds || []).length) {
 for (const c of analysis.conflicts) rulings.push({ stage: 'preflight', note: c })
 log(`${light ? 'light' : 'standard'} mode: ${tasks.length} tasks (${tasks.filter(t => t.kind !== 'code').length} test/verify-only), ${analysis.conflicts.length} preflight conflicts`)
 
+const specIds = analysis.acIds || []
 if (spec && !coreRoot) rulings.push({ stage: 'trace', status: 'not run', reason: 'no coreRoot' })
-const tracing = Boolean(spec && coreRoot)
+else if (spec && !reviewOnly && !specIds.length) rulings.push({ stage: 'trace', status: 'not run', reason: 'the spec has no AC- ids' })
+const tracing = Boolean(spec && coreRoot && (reviewOnly || specIds.length))
 
 // The plan is reviewed by its own reviewer before any code exists; critical or important findings send it back to the author.
 let planVerdict = null
@@ -398,7 +403,7 @@ if (!skipPlanReview && !reviewOnly) {
   planVerdict = await agent(
     `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Plan: ${plan}. ${spec ? 'Spec: ' + spec + '.' : 'No spec file was given: review against the plan\'s own Goal/Context sections.'}
      Review the plan per your agent instructions and return the JSON verdict.${tracing ? `
-     Acceptance traceability: run in Bash \`${tracePlan()}\`. Every line it prints (such as "AC-4 is not referenced by any task") is a blocking finding: return it with severity important, area traceability and the printed line as the issue, and approved=false.` : ''}`,
+     Acceptance traceability: run in Bash \`${tracePlan()}\`. Every line it prints (such as "AC-4 is not referenced by any task") is a blocking finding: return it with severity important, area traceability and the printed line as the issue, and approved=false. ${TRACE_EXIT}` : ''}`,
     { agentType: AGENT.planReviewer, schema: PLAN_VERDICT, label: 'plan-review' })
   const blockingPlan = planVerdict ? planVerdict.findings.filter(f => f.severity !== 'minor') : []
   if (!planVerdict) rulings.push({ stage: 'plan-review', status: 'no_verdict' })
@@ -772,8 +777,8 @@ const gateMinutes = Number(workflowArgs.gateMinutes) > 0 ? Number(workflowArgs.g
 const GATE_OUT = `${SDD_DIR}/gates`
 // Some gate tools take their base as a branch name, so the run base gets a throwaway local branch.
 const GATE_BASE = `asf/${taskKey}/gate-base`
-const fillCommand = (cmd) => cmd.split('{packRoot}').join(packRoot).split('{repo}').join(projectDir)
-  .split('{base}').join(GATE_BASE).split('{out}').join(GATE_OUT)
+const fillCommand = (cmd) => cmd.split('{packRoot}').join(sq(packRoot)).split('{repo}').join(sq(projectDir))
+  .split('{base}').join(sq(GATE_BASE)).split('{out}').join(sq(GATE_OUT))
 // A gate the workflow already knows cannot run is settled here, so no agent can report it as passed.
 const gatePlan = [['coverage', 'coverageDiff'], ['mutation', 'mutationDiff']].map(([gate, key]) => {
   const cmd = typeof commandArgs[key] === 'string' ? commandArgs[key].trim() : ''
@@ -871,7 +876,7 @@ if (!aborted) {
   phase('Final review')
   finalVerdict = await review(
     reviewPrompt(runBase, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.${tracing ? `
-Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\`. Every line it prints (such as "AC-3 has no test") is a finding of severity important and kind defect, file ${spec}, with the printed line as the issue: the fix wave adds that test, tagged with the criterion id.` : ''}${gateFindings.length ? `
+Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\`. Every line it prints (such as "AC-3 has no test") is a finding of severity important and kind defect, file ${spec}, with the printed line as the issue: the fix wave adds that test, tagged with the criterion id. ${TRACE_EXIT}` : ''}${gateFindings.length ? `
 The quality gates left these gaps open after a gap-tests wave; return each as an important finding with the id given, unless the branch head already closes it:
 ${gateFindings.map(describe).join('\n')}` : ''}`),
     { schema: VERDICT, label: 'final-review' })

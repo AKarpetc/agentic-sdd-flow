@@ -519,6 +519,33 @@ class Traceability(unittest.TestCase):
         })
         self.assertEqual(result["status"], "done", result["rulings"])
         self.assertIn("impl#1", [c["label"] for c in calls])
+        self.assertFalse([c["label"] for c in calls if "trace.py" in c["prompt"]])
+        self.assertIn({"stage": "trace", "status": "not run", "reason": "the spec has no AC- ids"}, result["rulings"])
+
+    def test_only_printed_lines_of_a_failing_trace_count(self):
+        _, calls = self.run_workflow(SDD, self.args(skipPlanReview=False), {
+            "default": [{**self.analysis(task(1)), "acIds": ["AC-1"]}],
+            "agentic-sdd-flow:plan-reviewer": [{"approved": True, "summary": "ok", "findings": []}],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        for label in ("plan-review", "final-review"):
+            prompt = [c["prompt"] for c in calls if c["label"] == label][0]
+            self.assertIn("exit code 1", prompt)
+            self.assertIn("exit code 2", prompt)
+
+    def test_paths_with_spaces_are_quoted_in_the_trace_and_gate_commands(self):
+        args = {**self.args(spec="/tmp/my p/spec.md", projectDir="/tmp/my p", plan="/tmp/my p/plan.md"),
+                "commands": COMMANDS, "packRoot": "/pack"}
+        _, calls = self.run_workflow(SDD, args, {
+            "default": [{**self.analysis(task(1)), "acIds": ["AC-1"]}],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        }, by_label={"gates": [GATE_PASS]})
+        final = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
+        self.assertIn("--spec '/tmp/my p/spec.md' --diff b0..h1 --project-dir '/tmp/my p'", final)
+        gates = [c["prompt"] for c in calls if c["label"] == "gates"][0]
+        self.assertIn("cover '/tmp/my p' --base asf/PROJ-1/gate-base --out '/tmp/my p/.superpowers/sdd/gates'/cov", gates)
 
     def test_analyze_returns_the_ids_and_each_task_hands_its_own_to_the_task_agent(self):
         resume = {"approved": [{"id": 9, "commits": ["c-h0"]}], "head": "h0"}
@@ -780,6 +807,23 @@ class QualityGates(unittest.TestCase):
         self.assertEqual(result["status"], "blocked")
         self.assertFalse([c["label"] for c in calls if c["label"].startswith("gates")])
         self.assertEqual(result["gates"]["coverage"], "not run")
+
+
+class PlanReviewTrace(unittest.TestCase):
+    """The plan reviewer traces the criteria also when the entry skill dispatches it outside the workflow."""
+
+    def test_the_standard_route_asks_its_plan_reviewer_for_the_trace(self):
+        with open(os.path.join(_paths.DOTNET_ROOT, "skills", "dotnet-feature", "SKILL.md"), encoding="utf-8") as handle:
+            text = handle.read()
+        review = text.split("## 3s.", 1)[1].split("## 3d.", 1)[0].split("3. **Plan review", 1)[1].split("\n4. ", 1)[0]
+        self.assertIn("bin/trace.py --spec <spec> --plan <plan>", review)
+
+    def test_the_plan_reviewer_runs_the_trace_when_it_has_a_spec_and_the_core_root(self):
+        with open(os.path.join(_paths.CORE_ROOT, "agents", "plan-reviewer.md"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("bin/trace.py --spec <spec> --plan <plan>", text)
+        self.assertIn("traceability", text)
+        self.assertIn("exit code 2", text)
 
 
 class QualityGatesSkill(unittest.TestCase):

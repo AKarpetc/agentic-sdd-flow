@@ -199,7 +199,9 @@ a finished branch instead of three per plan task.
    repository root — never inside the target project's tracked tree). When the skill offers its
    **Execution Handoff** menu, do not show it.
 3. **Plan review — at most twice, and the second one is the last.** Dispatch
-   `agentic-sdd-flow:plan-reviewer` with the plan path and the spec path; apply every critical and important
+   `agentic-sdd-flow:plan-reviewer` with the plan path, the spec path and `coreRoot`, and tell it to run
+   `python3 <coreRoot>/bin/trace.py --spec <spec> --plan <plan>`: on exit code 1 each printed line is an important
+   finding of area `traceability`. Apply every critical and important
    finding to the plan yourself and dispatch the reviewer once more (it verdicts the prior ids first).
    🔴 **Do not dispatch a third time.** If the second pass still returns findings, apply them and execute —
    only an unresolved `critical` (a task that cannot be implemented as written) buys one more round, and

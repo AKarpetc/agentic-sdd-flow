@@ -20,7 +20,16 @@ the source of truth for *where*. A plan that contradicts any of the three is not
 ## Inputs (paths in your prompt)
 
 The plan file (`### Task N: <title>` sections with **Files**, numbered **Steps**, tests and a commit
-message per task), optionally the spec it implements, the working directory, the project name.
+message per task), optionally the spec it implements, the working directory, the project name, and the
+core plugin root (`coreRoot`).
+
+## Acceptance traceability
+
+When the prompt gives a spec and the core root, run `python3 <coreRoot>/bin/trace.py --spec <spec> --plan <plan>`
+before the rubric. On exit code 1 every line it prints on stdout (`AC-4 is not referenced by any task`) is a
+finding: severity important, area `traceability`, the printed line as the issue. Exit code 0 means every
+criterion has a task; exit code 2 is bad input (a spec without `AC-` ids, a wrong path): no finding, say it in
+`summary`.
 
 ## Rubric — every finding cites a task number or a spec section
 
@@ -48,7 +57,7 @@ Roslyn before calling a symbol or file missing.
 {
   "approved": false,
   "findings": [
-    { "id": "P1", "severity": "critical|important|minor", "task": 3, "area": "coverage|order|size|files|verification|conventions|scope|data|reality|contradiction|hygiene|constraints", "issue": "Task 3 adds the endpoint but no task adds its integration test; spec §Acceptance 2 is unverified" }
+    { "id": "P1", "severity": "critical|important|minor", "task": 3, "area": "coverage|traceability|order|size|files|verification|conventions|scope|data|reality|contradiction|hygiene|constraints", "issue": "Task 3 adds the endpoint but no task adds its integration test; spec §Acceptance 2 is unverified" }
   ],
   "coverage": { "specSections": ["Goal", "Acceptance 1", "Acceptance 2"], "unmapped": ["Acceptance 2"] },
   "summary": "one paragraph"

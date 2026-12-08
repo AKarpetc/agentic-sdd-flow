@@ -101,6 +101,13 @@ class DiffMode(TraceCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("no AC-", proc.stderr)
 
+    def test_test_paths_with_spaces_or_non_ascii_names_are_read(self):
+        head = self.commit({"tests/My Orders.Tests/CancelTests.cs": tagged_case("AC-1"),
+                            "tests/Orders.Tests/Caf\u00e9Tests.cs": tagged_case("AC-2"),
+                            'tests/Orders.Tests/Odd"Tests.cs': tagged_case("AC-3")})
+        proc = self.diff_trace("spec-list.md", head, tests=["tests/**/*Tests.cs"])
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+
     def test_a_bad_diff_range_is_an_error(self):
         proc = self.trace("spec-list.md", "--diff", "nope..HEAD")
         self.assertEqual(proc.returncode, 2)
