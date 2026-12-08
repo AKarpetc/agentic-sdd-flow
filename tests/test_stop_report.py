@@ -146,7 +146,7 @@ class RecordedResults(unittest.TestCase):
         self.assertEqual(statuses, {"done", "blocked", "contradiction", "unstable", "plan_rejected"})
 
 
-FEATURE_DIR = os.path.join(_paths.DOTNET_ROOT, "skills", "dotnet-feature")
+STOP_REPORT = os.path.join(_paths.CORE_ROOT, "skills", "feature", "references", "stop-report.md")
 
 # Per fixture: the result fields the report shows, the rulings that pick the block, and the exact answer forms.
 REPORTED = {
@@ -172,10 +172,10 @@ def read(path):
 
 
 class SkillReportsEveryStatus(unittest.TestCase):
-    """The entry skill's stop report names, for each recorded status, what it shows and how the user answers."""
+    """The shared stop report names, for each recorded status, what it shows and how the user answers."""
 
     def text(self):
-        return read(os.path.join(FEATURE_DIR, "SKILL.md")) + read(os.path.join(FEATURE_DIR, "references", "stop-report.md"))
+        return read(STOP_REPORT)
 
     def test_every_report_has_the_common_header(self):
         text = self.text()

@@ -124,7 +124,7 @@ Design (approval gate) → plan → `dotnet-sdd` workflow → branch, never push
 
 The entry skill runs `bin/size.py`, which counts the planned production files, the projects and the pack's
 risk globs (contract, migration, store, entry point, infrastructure) and picks `quick`, `mix`, `standard` or
-`deep` ([the thresholds](plugins/asf-dotnet/skills/dotnet-feature/references/sizing.md)); the model judges
+`deep` ([the thresholds](plugins/agentic-sdd-flow/skills/feature/references/sizing.md)); the model judges
 only when the script returns `ambiguous`, and then only between its two `candidates`. The repository's
 `routing.maxAutoTier` caps the result. The skill then **proposes three routes with what each costs and
 recommends one** — it does not silently pick. A headless run takes the recommendation and says so; `--tier`

@@ -485,7 +485,7 @@ class Tiers(unittest.TestCase):
         self.assertIn("scope: 'compact'", text, "the design pipeline must be sized too")
 
     def test_sizing_reference_decides_from_the_brief(self):
-        text = read(os.path.join(DOTNET, "skills", "dotnet-feature", "references", "sizing.md"))
+        text = read(os.path.join(CORE, "skills", "feature", "references", "sizing.md"))
         for signal in ("Blast radius", "Surface", "Data", "Reach", "Specification"):
             self.assertIn(signal, text)
         self.assertIn("One tier up, never two", text)

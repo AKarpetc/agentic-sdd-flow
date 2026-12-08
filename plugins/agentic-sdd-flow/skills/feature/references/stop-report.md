@@ -1,8 +1,8 @@
 # Stop report and resume
 
-Every workflow return ends in one report, delivered only in this session — no Slack, mail, chat or other
-channel, also when the run finished in the background. Write `.superpowers/sdd/run-state.json` first, then
-the report.
+Every pack's entry skill ends each workflow return with one report, delivered only in this session — no Slack,
+mail, chat or other channel, also when the run finished in the background. Write `.superpowers/sdd/run-state.json`
+first, then the report. Read this file before the first report of a run.
 
 ## Run state
 
@@ -14,18 +14,19 @@ After **every** workflow return, whatever the `status`, write `<projectDir>/.sup
   "head": "<result.head>", "range": "<result.range>", "base": "<range.split('..')[0]; the previous file's base when range is empty>",
   "openFindings": "<result.openFindings>",
   "openQuestions": "<result.openQuestions>", "waves": "<result.waves>", "gates": "<result.gates>",
-  "call": { "name": "asf-dotnet:dotnet-sdd", "args": "<the args of this call without resume, answers and truth>" }
+  "call": { "name": "<the pack's workflow, e.g. asf-<lang>:<lang>-sdd>", "args": "<the args of this call without resume, answers and truth>" }
 }
 ```
 
-Values are the result's, unchanged, except `base`: a run that stops before it knows its range returns an empty
-`range`, and `base` keeps the one recorded before. `call` lets `--resume` rebuild the run in a later session.
+`status`, `route`, `tasks`, `head`, `range`, `openFindings`, `openQuestions`, `waves` and `gates` are the result's,
+unchanged; `base` = `range.split('..')[0]`, or the previous file's `base` when `range` is empty (a run that stops
+before it knows its range returns an empty `range`). `call` lets `--resume` rebuild the run in a later session.
 
 ## Resume
 
-An answer to a stopping report, or `/dotnet-feature <TASK-KEY> --resume`, starts a **fresh** run from the
+An answer to a stopping report, or `/<entry skill> <TASK-KEY> --resume`, starts a **fresh** run from the
 state file, not a `resumeFromRunId` replay — so a plan edited after the stop is executed as edited, and
-approved tasks are not run again:
+approved tasks are not run again. Its args carry `args.resume`:
 
 ```
 args = { ...state.call.args,
@@ -48,7 +49,7 @@ file (the session died before the workflow returned) fall back to `resumeFromRun
 <status> · route <the tier you ran> (workflow <route>) · branch <branch> · <range>
 Tasks:    T1 approved (c1a2b3c) · T2 blocked · T3 skipped
 Gates:    coverage pass · mutation pass          ← "not run: <reason>" when a gate did not run
-Deferred: M1 src/Orders/T1.cs:3 rename `res` to `result`      ← "none" when empty
+Deferred: M1 src/orders/order-total:3 rename `res` to `result`      ← "none" when empty
 ```
 
 `status`, `route` and `range` are the result's; `branch` is `git -C <projectDir> branch --show-current`;
@@ -58,7 +59,19 @@ for later, one line each.
 
 ## Per status
 
-Answer forms are exact: one line per decision, mapped to the resume args.
+| `status` | What the report adds | The user answers |
+|---|---|---|
+| `done` | runs `superpowers:finishing-a-development-branch` (merge, push and PR declined), offers the extensions; ends with the branch and "not pushed" | — |
+| `blocked` | each of `openQuestions` with its task and its ruling from `rulings` | `T<id>: <answer>` |
+| `blocked`, ruling `no_ac_ids` | the spec has no `AC-` ids | `number them` or `no AC` |
+| `blocked`, ruling `missing_commits` | the approved task whose commits left the branch | `restored` or `redo T<id>` |
+| `contradiction` | per entry of `reconciled`: `claim`, `observed`, `verdict`, `confidence`, `evidence`, `staleSources`, `questions` | `T<id>: brief` or `T<id>: code` |
+| `unstable` | the `unstable` tasks' `openFindings`, `parked` or `stalled` | `T<id>: fix`, `T<id>: park` or `stop` |
+| `plan_rejected` | `planVerdict` summary and each finding in `openQuestions` | `fix plan` or `run as is` |
+
+Answer forms are exact: one line per decision, mapped to the resume args below. With `code` on a contradiction
+the brief is wrong: say so in the final report — the ticket's author corrects it, and the repository's records
+stay as they are.
 
 ### `done`
 
@@ -103,9 +116,9 @@ under `blocked` — a wave can stop on a contradiction in one task and a questio
 ```
 Decision 1 — T2: the brief and the repository disagree
   Brief:    A shipped order cannot be cancelled.
-  Observed: CancelOrderHandler.cs:52 cancels a shipped order within 24 hours
+  Observed: src/orders/cancel-order:52 cancels a shipped order within 24 hours
   Verdict:  code (high)
-  Evidence: tests/Orders.Tests/CancelOrderTests.cs:41 · executed · code
+  Evidence: tests/orders/cancel-order-test:41 · executed · code
             docs/adr/0007-cancellation.md · decided · code
   Answer:   T2: brief | T2: code
 ```
@@ -123,7 +136,7 @@ without progress). Findings of the final review carry task `0` and are answered 
 
 ```
 Decision 1 — T2: 1 finding still open after the fix cap
-  F1 important defect src/Orders/T2.cs:14 — a cancelled order can be cancelled again
+  F1 important defect src/orders/cancel-order:14 — a cancelled order can be cancelled again
   Answer: T2: fix | T2: park | stop
 ```
 
@@ -151,3 +164,14 @@ Decision 1 — plan: [P1] traceability: AC-4 is not referenced by any task
 |---|---|
 | `fix plan` | apply every finding to the plan yourself, then resume without `skipPlanReview`: the workflow reviews the edited plan once |
 | `run as is` | `skipPlanReview: true` |
+
+## Project extensions
+
+The `<project-extensions>` block in your context, when there is one:
+
+- `texts`: write every text people will read (an MR or ticket description, a comment, a message) through
+  that skill.
+- After `done`, offer in the report, one line each, and run only what the user picks: `testing` (check
+  the change on a test environment or a device), `finalReview` (instead of the pack's final review, when
+  the user asks for a final review) and each `onDone` entry.
+- `handoffs`: a specialist's **Hand-offs** line naming a key goes to the skill or agent mapped to it.

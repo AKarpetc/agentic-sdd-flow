@@ -7,6 +7,7 @@ import unittest
 import _paths
 
 FEATURE_DIR = os.path.join(_paths.DOTNET_ROOT, "skills", "dotnet-feature")
+CORE_REFS = os.path.join(_paths.CORE_ROOT, "skills", "feature", "references")
 
 
 def read(path):
@@ -19,12 +20,22 @@ def feature():
 
 
 def sizing():
+    """The .NET part of sizing: risk paths, worked examples, measured costs."""
     return read(os.path.join(FEATURE_DIR, "references", "sizing.md"))
+
+
+def core_sizing():
+    return read(os.path.join(CORE_REFS, "sizing.md"))
+
+
+def core_criteria():
+    return read(os.path.join(CORE_REFS, "acceptance-criteria.md"))
 
 
 class Sizing(unittest.TestCase):
     def test_the_gate_runs_size_py_with_the_pack_manifest_and_the_routing_cap(self):
-        text = feature()
+        self.assertIn("<coreRoot>/skills/feature/references/sizing.md", feature())
+        text = core_sizing()
         self.assertIn("bin/size.py --pack-manifest", text)
         self.assertIn("--cap <routing.maxAutoTier>", text)
         for word in ("`ambiguous`", "`candidates`", "`capped_from`", "`reasons`"):
@@ -34,12 +45,13 @@ class Sizing(unittest.TestCase):
     def test_the_five_question_judgement_is_gone(self):
         self.assertNotIn("Answer the five questions", feature())
         self.assertNotIn("the five questions", sizing())
+        self.assertNotIn("the five questions", core_sizing())
 
     def test_the_reference_carries_the_script_thresholds_and_the_worked_examples(self):
-        text = sizing()
         for threshold in ("≤ 2", "3–5", "> 5", "risk.store", "risk.contract", "risk.migration", "risk.infra",
                           "≥ 2 projects", "new file"):
-            self.assertIn(threshold, text)
+            self.assertIn(threshold, core_sizing())
+        text = sizing()
         rows = {
             "returns 500 when the order is missing": "`quick`",
             "orders/total": "`mix`",
@@ -61,12 +73,13 @@ class Sizing(unittest.TestCase):
 
 class AcceptanceCriteria(unittest.TestCase):
     def test_the_spec_lists_ears_criteria_and_the_plan_tasks_name_them(self):
-        text = feature()
+        text = core_criteria()
         self.assertIn("## Acceptance criteria", text)
         self.assertIn("AC-1: When <trigger>, the <system> shall <response>", text)
         self.assertIn("EARS", text)
         self.assertIn("AC: AC-1, AC-3", text)
-        self.assertIn('[Trait("AC", "AC-1")]', text)
+        self.assertIn("workflowArgs.acTag", text)
+        self.assertIn('[Trait("AC", "AC-1")]', feature())
 
     def test_the_quick_route_traces_before_its_commit(self):
         text = feature()
@@ -105,3 +118,4 @@ class RouteSteps(unittest.TestCase):
         text = feature()
         self.assertEqual(text.count("--tier quick|light|mix|standard|deep"), 2)
         self.assertNotIn("--tier quick|light|standard|deep", text)
+

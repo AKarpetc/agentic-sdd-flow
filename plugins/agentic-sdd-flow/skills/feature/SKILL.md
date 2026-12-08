@@ -31,3 +31,13 @@ description: >
    `finalReview` and `onDone`, and writes text for people through `texts`. The entry skill owns sizing, the
    route, the run state and the stop report.
 4. Print the resolve `warnings` (for example a top-level `handoffs` map that belongs under `extensions`) once, at the start.
+
+Every pack's entry skill follows the same three references in this skill's folder, read at
+`<coreRoot>/skills/feature/references/<file>`; the pack skill adds only its language's commands, navigation,
+test idioms and AC tag form:
+
+- [sizing.md](references/sizing.md) — the sizing gate with `bin/size.py`, its thresholds and the route proposal;
+- [acceptance-criteria.md](references/acceptance-criteria.md) — EARS criteria, plan `AC:` lines and the
+  `bin/trace.py` check;
+- [stop-report.md](references/stop-report.md) — `run-state.json` after every workflow return, `--resume`, and the
+  report for every `status`.

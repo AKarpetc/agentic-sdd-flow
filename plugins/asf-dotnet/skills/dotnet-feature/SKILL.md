@@ -28,7 +28,7 @@ picked in one line before you start work.
 - **Forced tier** (optional): `--tier quick|light|mix|standard|deep` anywhere in the arguments, or the user
   saying "just do it" / "full review please". An explicit tier always wins over the gate.
 - **`--resume`**: continue the stopped run recorded in `<projectDir>/.superpowers/sdd/run-state.json` —
-  skip sizing and go to [Resume](references/stop-report.md#resume).
+  skip sizing and go to step 4.
 - **Resolve output**: when `/agentic-sdd-flow:feature` handed over, reuse its `bin/resolve.py` output. Called
   directly, run it once, with the core root named in the `<core-contract>` block ("agentic-sdd-flow plugin
   root"):
@@ -38,28 +38,11 @@ picked in one line before you start work.
 
 ## 2. Size the change, then **propose the route** — do not just pick one
 
-🔴 **The gate spends at most two tool calls, then the sizing block.** The first is the sizing script:
-
-```
-python3 <coreRoot>/bin/size.py --pack-manifest <pack.manifest> --project-dir <projectDir> \
-  --brief '<description>' [--plan <plan.md>] [--cap <routing.maxAutoTier>]
-```
-
-It counts production files, projects and the pack's risk globs ([references/sizing.md](references/sizing.md))
-and prints `{ signals, route, ambiguous, candidates?, capped_from?, reasons }`. `route` is the recommendation:
-`quick` → A, `mix` → B, `standard` or `deep` → C.
-
-- `ambiguous` false → take `route`; no judgement of yours.
-- `ambiguous` true → choose between the two `candidates` only, by the Specification question in sizing.md;
-  the second tool call may be one lookup that settles it (one Grep for the symbol the brief names, or
-  `roslyn-query.py <project> get_endpoint_map`).
-- `capped_from` → the signals asked for more than `routing.maxAutoTier`: recommend that route in one line,
-  say what it would buy, and continue at `route` until the user answers.
-- Quote `reasons` in the Sizing line.
-
-Reading the services is the work of the route you pick, not of the gate — the gate must be cheaper than the
-work. Then **present three routes with what each costs, recommend one, and say why** — in this shape, at most
-ten lines, before any work starts:
+🔴 Read `<coreRoot>/skills/feature/references/sizing.md` and run its gate: `bin/size.py` with
+`--pack-manifest <pack.manifest>`, then the sizing block with three routes, their costs and your
+recommendation. `--tier quick|light|mix|standard|deep` or "just do it" skips the menu. .NET specifics —
+the risk paths, the lookup for an ambiguous result and the measured costs to quote — are in
+[references/sizing.md](references/sizing.md):
 
 ```
 Sizing (size.py): 4 production files, one project, no risk path — mix, not ambiguous.
@@ -70,29 +53,9 @@ Recommended B: one service, but a controller others call changes; the review, th
 verifier are what B adds over A. Say A or C to override.
 ```
 
-Rules for the proposal:
-
-- 🔴 **A repository's routing policy outranks the script.** `routing` in `.claude/agentic-sdd-flow.json`
-  (`default`, `maxAutoTier`) is injected into your context as a `<routing-policy>` block and comes back in the
-  resolve output. Where it is set, `default` is what you take unless the signals demand more, and you
-  **never** route above `maxAutoTier` on your own judgement. The policy never suspends a mandatory route
-  (review → `dotnet-code-review`, test authoring → `tests-writer`, contradiction → `evidence-reconciler`)
-  and never suspends the rules. **It does not forbid agents, only routes**: handing one job to the agent that
-  owns it — `tests-writer`, `code-reviewer`, `dotnet-architect` or the `architecture-design` workflow for a
-  design question, `debugger` for a root cause — is allowed at any tier when the work needs it; what the
-  ceiling stops is buying a plan-driven workflow's whole agent chain for the ticket unasked.
-- **The user's answer wins**, including "just do it" (→ A) and `--tier quick|light|mix|standard|deep` (→ that route).
-  `light` comes only this way: the script never returns it.
-- **Non-interactive or headless run** (no human to answer, a benchmark, a `-p` session): take the
-  recommendation, state it in one line, continue. Never block on the menu.
-- **Estimates come from [sizing.md](references/sizing.md)**, which carries the measured numbers. Do not invent
-  a figure; if a route has no measurement for this size, say `unmeasured`.
-- **One route up, never two**, and only on evidence found during the run:
-  - A → B when the change turns out to touch a third production file or a behaviour another service reads;
-  - B → C when a task needs a migration, a contract change, or the review finds a `critical`;
-  - C → `deep` **only with the user's word**.
-  Rerunning `size.py --plan` on a plan you wrote is such evidence.
-- De-escalation mid-run is not allowed: once the design pipeline has run, its spec is executed.
+The routing policy never suspends a mandatory route (review → `dotnet-code-review`, test authoring →
+`tests-writer`, contradiction → `evidence-reconciler`); handing one job to `tests-writer`, `code-reviewer`,
+`dotnet-architect` or `debugger` is allowed at any tier.
 
 🔴 **When the brief contradicts the repository, nobody picks a side.** If the budgeted look (or
 brainstorming, or the implementer) finds that a criterion in the brief states a behaviour that the code,
@@ -107,24 +70,9 @@ assertion or a consumer contract to match a ticket. Inside `dotnet-sdd` this hap
 
 ## Acceptance criteria, plan tasks and tests
 
-Every route that writes a design or a spec (brainstorming in 3q, 3m and 3s, the spec of 3d) ends it with an
-**`## Acceptance criteria`** section: one list item per criterion, numbered, in EARS form —
-
-```
-## Acceptance criteria
-- AC-1: When <trigger>, the <system> shall <response>.
-- AC-2: While <state>, the <system> shall <response>.
-- AC-3: If <unwanted condition>, then the <system> shall <response>.
-- AC-4: The <system> shall <response>.                  (always)
-- AC-5: Where <feature is enabled>, the <system> shall <response>.
-```
-
-- Every plan task carries an `AC:` line naming the criteria it implements (`AC: AC-1, AC-3`); every id of the
-  spec appears on at least one task. The plan reviewer runs `trace.py --plan` and blocks on a missing one.
-- Every test written for a criterion carries its id the pack's way — in .NET `[Trait("AC", "AC-1")]` on the
-  test method (`workflowArgs.acTag` is the pattern the scripts match).
-- Pass the spec to the workflow as `spec`: Analyze stops the run before Implement when it has no `AC-` ids,
-  and the final review reports each criterion without a tagged test as an important finding.
+Every design or spec ends with numbered EARS criteria and every plan task with an `AC:` line, as
+`<coreRoot>/skills/feature/references/acceptance-criteria.md` sets out. A .NET test written for a criterion
+carries its id as `[Trait("AC", "AC-1")]` on the test method.
 
 ## Route map
 
@@ -149,9 +97,8 @@ are already in force through the hooks (the injected contract, the write gate on
 3. Dispatch **no** plugin agent: no implementer, no `tests-writer`, no reviewer, no workflow. The write gate
    rejects a convention violation the moment it is written; the tests are yours to write, under the test
    contract in your context.
-4. Stage the change and trace it before the commit:
-   `python3 <coreRoot>/bin/trace.py --spec <design file> --diff <base> --project-dir <projectDir> --pattern '<workflowArgs.acTag>' --tests <workflowArgs.testGlobs…>`.
-   Each printed `AC-n has no test` gets its test first; exit 0 means every criterion has one.
+4. Stage the change and trace it before the commit (acceptance-criteria.md, *Trace before the commit*):
+   `python3 <coreRoot>/bin/trace.py --spec <design file> --diff <base> …`; each `AC-n has no test` gets its test first.
 5. Commit as `<TASK-KEY>: <Description>` on the current branch, report the branch and "not pushed", and stop.
 
 Measured on the benchmark's simple task (T5, Opus 5): this flow delivers 5/5 with an endpoint test in
@@ -251,43 +198,19 @@ a finished branch instead of three per plan task.
 `text`, `commands`, `acTag`, `testGlobs`, `packMaxParallel`, and from the repository config `maxParallel`
 and `gateMinutes` when set, and `extensions` = `{ extraReviewers }` when the repository has them — those
 reviewers then review next to the pack reviewer, and their findings go through the same verifier.
-`requireAc: false` goes in only when the user says the spec has no criteria to number.
 
 ## 4. Run state and resume
 
 🔴 **After every workflow return, whatever the `status`, write `<projectDir>/.superpowers/sdd/run-state.json`**
-from the result — `status`, `route`, `tasks`, `head`, `range`, `openFindings`, `openQuestions`, `waves`,
-`gates` — with `base` = `range.split('..')[0]` (the previous file's `base` when `range` is empty), and the call's args —
-before you write the report. `--resume`, and every answer to a stopping report, starts a
-fresh run from it with `args.resume = { approved, head, base, patches }`, `skipPlanReview: true`,
-and the answer as `args.answers` or `args.truth`; approved tasks are skipped, so editing a later task of the
-plan does not replay the earlier ones. The exact file, the args and the fallback to `resumeFromRunId` are in
-[references/stop-report.md](references/stop-report.md).
+before the report, with `call.name` = `asf-dotnet:dotnet-sdd`. `--resume`, and every answer to a stopping
+report, starts a fresh run from it with `args.resume`, `skipPlanReview: true` and the answer as `args.answers`
+or `args.truth`. The file, the args and the fallback to `resumeFromRunId` are in
+`<coreRoot>/skills/feature/references/stop-report.md`.
 
 ## 5. Stop report
 
-🔴 Read [references/stop-report.md](references/stop-report.md) before the first report of a run. One report
-per return, delivered only in this session — never to Slack, mail or any other channel. It opens with the
-header (`status`, `route`, `branch`, `range`, `tasks` with their commits, `gates`, `deferred`); then:
-
-| `status` | What the report adds | The user answers |
-|---|---|---|
-| `done` | runs `superpowers:finishing-a-development-branch` (merge, push and PR declined), offers the extensions; ends with the branch and "not pushed" | — |
-| `blocked` | each of `openQuestions` with its task and its ruling from `rulings` | `T<id>: <answer>` |
-| `blocked`, ruling `no_ac_ids` | the spec has no `AC-` ids | `number them` or `no AC` |
-| `blocked`, ruling `missing_commits` | the approved task whose commits left the branch | `restored` or `redo T<id>` |
-| `contradiction` | per entry of `reconciled`: `claim`, `observed`, `verdict`, `confidence`, `evidence`, `staleSources`, `questions` | `T<id>: brief` or `T<id>: code` |
-| `unstable` | the `unstable` tasks' `openFindings`, `parked` or `stalled` | `T<id>: fix`, `T<id>: park` or `stop` |
-| `plan_rejected` | `planVerdict` summary and each finding in `openQuestions` | `fix plan` or `run as is` |
-
-Each answer maps to `args.answers`, `args.truth` or `args.resume` as the reference sets out; then resume
-(step 4). With `code` on a contradiction the brief is wrong: say so in the final report — the ticket's author
-corrects it, and the repository's records stay as they are.
-
-**Project extensions** — the `<project-extensions>` block in your context, when there is one:
-- `texts`: write every text people will read (an MR or ticket description, a comment, a message) through
-  that skill.
-- After `done`, offer in the report, one line each, and run only what the user picks: `testing` (check
-  the change on a test environment or a device), `finalReview` (instead of the pack's final review, when
-  the user asks for a final review) and each `onDone` entry.
-- `handoffs`: a specialist's **Hand-offs** line naming a key goes to the skill or agent mapped to it.
+🔴 Read `<coreRoot>/skills/feature/references/stop-report.md` before the first report of a run and render
+every report from it: one per return, only in this session; `done` runs
+`superpowers:finishing-a-development-branch` and ends with the branch and "not pushed"; each stopping status
+lists its decisions with their exact answer forms. With a `<project-extensions>` block: `texts`, `testing`,
+`finalReview`, `onDone` and `handoffs` as that file sets out.

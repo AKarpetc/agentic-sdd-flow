@@ -1,46 +1,22 @@
-# Sizing a change
+# Sizing a change — .NET specifics
 
-The gate must be cheaper than the work it routes. `bin/size.py` of the core counts the signals below from the
-plan's Files blocks (before a plan: the repository paths the brief names, then the pack's `riskKeywords`) and
-applies the thresholds; you judge only when it returns `ambiguous`. Same brief, plan and commit, same route.
+The gate, the thresholds and the guards are the core's: `<coreRoot>/skills/feature/references/sizing.md`. This
+file adds what `asf-dotnet/pack.json` feeds them and what the routes cost on .NET.
 
-## Signals and thresholds
+## The pack's risk paths
 
-The route is the **highest** tier any row gives. `light` never comes from the script — only from `--tier light`.
+| Signal | Matches in a .NET repository |
+|---|---|
+| `risk.contract` | `*.proto`, a contracts project |
+| `risk.publicEntry` / `risk.internalEntry` | a new file under `Controllers/`, `*Endpoints*.cs`, `*Handler*.cs`, `*Consumer*.cs` |
+| `risk.store` | a `DbContext`, `Entities/` |
+| `risk.migration` | `Migrations/`, `*.sql` |
+| `risk.infra` | `Dockerfile`, `.helm/`, `*.gitlab-ci.yml`, `werf.yaml` |
+| `projectMarkers` | `*.sln`, `*.slnx` — two solutions are two projects |
 
-| Question | Signal `size.py` counts | Route |
-|---|---|---|
-| **Blast radius** | distinct production files (the pack's `testGlobs` excluded) | ≤ 2 → `quick` · 3–5 → `mix` · > 5 → `standard` |
-| **Surface** | a path matching `risk.contract` (`*.proto`, a contracts project) | `deep` |
-| | a **new file** matching `risk.publicEntry` or `risk.internalEntry` (`Create:` in the plan, or not on disk) | `mix` |
-| **Data** | a path matching `risk.store` (a `DbContext`, `Entities/`) | `standard` |
-| | a path matching `risk.migration` (`Migrations/`, `*.sql`) | `deep` |
-| **Reach** | ≥ 2 projects (nearest ancestor holding a `projectMarkers` file: `*.sln`, `*.slnx`) or a path matching `risk.infra` | `deep` |
-| **Specification** | not counted — the one question you answer when the result is ambiguous | — |
-
-An edit of an existing controller or handler is listed in `reasons` and does not raise the route: changing a
-status code or a guard adds no surface a consumer did not have. A new action inside an existing controller is
-caught by the file count. `risk.migration` is `deep` every time: the script cannot tell a migration of
-existing rows from a new table.
-
-## Ambiguous results
-
-`ambiguous: true` comes with `candidates`, two routes, when a count is within one of a threshold that changes
-the route, when the signals come from brief keywords only, or when the brief names a risk keyword its paths do
-not show and that keyword would raise the route. A single candidate is never ambiguous. Choose between the candidates,
-never outside them, by **Specification**: the *what* is decided (a stated rule, a named method, a fixed
-shape) → the lower one; the brief asks you to choose a structure ("design it so that…", "make it
-extensible") → the higher one. One repository lookup may settle it; that is the second of the gate's two
-tool calls.
-
-## Guards
-
-- **One tier up, never two.** A brief that only *smells* big is not evidence; escalation needs a signal the
-  run found (a plan file count, a contract or migration path, a `critical` review finding).
-- **The gate is reversible upwards, not downwards.** Cheap first, escalate on evidence.
-- **The repository's `routing.maxAutoTier` caps the result** (`--cap`); `capped_from` names the route the
-  signals asked for, which you recommend in one line while the run continues at the cap. A `light` cap
-  returns `quick`, the highest automatic route below it.
+An edit of an existing controller or handler does not raise the route; a new action inside an existing
+controller is caught by the file count. The lookup that may settle an ambiguous result is one Grep for the
+symbol the brief names, or `roslyn-query.py <project> get_endpoint_map`.
 
 ## Worked examples
 
