@@ -51,9 +51,11 @@ const TASKS = {
         kind: { enum: ['code', 'tests', 'verify'] },
         files: { type: 'array', items: { type: 'string' } },
         dependsOn: { type: 'array', items: { type: 'integer' } },
+        acIds: { type: 'array', items: { type: 'string' } },
       } } },
     conflicts: { type: 'array', items: { type: 'string' } },
     resumeMissing: { type: 'array', items: { type: 'integer' } },
+    acIds: { type: 'array', items: { type: 'string' } },
   },
 }
 // A test run the task agent reports: the test it ran and the literal tail of the output.
@@ -205,6 +207,16 @@ const runState = (headNow) => ({
   waves,
 })
 
+// Acceptance traceability: trace.py lives in the core plugin; the entry skill passes its root as coreRoot.
+const coreRoot = typeof workflowArgs.coreRoot === 'string' ? workflowArgs.coreRoot : ''
+const requireAc = Boolean(spec) && workflowArgs.requireAc !== false
+const acTagArg = workflowArgs.acTag
+const acPattern = typeof acTagArg === 'string' ? acTagArg : (acTagArg && typeof acTagArg.pattern === 'string' ? acTagArg.pattern : '')
+const testGlobs = (Array.isArray(workflowArgs.testGlobs) ? workflowArgs.testGlobs : []).filter(g => typeof g === 'string' && g)
+const sq = (text) => `'${String(text).split("'").join("'\\''")}'`
+const tracePlan = () => `python3 ${coreRoot}/bin/trace.py --spec ${spec} --plan ${plan}`
+const traceDiff = (range) => `python3 ${coreRoot}/bin/trace.py --spec ${spec} --diff ${range} --project-dir ${projectDir}${acPattern ? ' --pattern ' + sq(acPattern) : ''}${testGlobs.length ? ' --tests ' + testGlobs.map(sq).join(' ') : ''}`
+
 const missingArgs = [['project', project], ['projectDir', projectDir], ...(reviewOnly ? [['base', workflowArgs.base]] : [['plan', plan]]), ['taskKey', taskKey]]
   .filter(([, value]) => !value).map(([name]) => name)
 if (missingArgs.length) {
@@ -293,6 +305,8 @@ approved=true only when no critical or important findings remain. Give every fin
 const resumeCheck = resumed.length ? `
    This run resumes a stopped one${resumeArgs.head ? ` that ended at ${resumeArgs.head}` : ''}. Tasks approved before, with their commits: ${resumed.map(a => `task ${a.id}: ${a.commits.join(' ') || 'no commits'}`).join('; ')}.
    Check each of those commits in the same Bash call: it is on the branch when \`git -C ${projectDir} merge-base --is-ancestor <sha> HEAD\` succeeds, or when \`git -C ${projectDir} show <sha> | git patch-id --stable\` matches a patch-id of \`git -C ${projectDir} log -p --no-merges -n 500 HEAD | git patch-id --stable\` (the branch was rebased). Return as resumeMissing the ids of approved tasks with a commit found neither way, [] when all are there.` : ''
+const acRequest = `
+   For each task also return as acIds the acceptance-criterion ids (AC-1, AC-2, …) its "AC:" line lists, [] when it has none.${spec ? ` Read the spec ${spec} and return as the top-level acIds every distinct AC- id of its acceptance criteria (its "Acceptance criteria" section when it has one, else the whole spec), [] when it has none.` : ''}`
 phase('Analyze')
 const analysis = reviewOnly ? { tasks: [], conflicts: [], baseSha: workflowArgs.base } : await agent(
   `${RULES_PREAMBLE}Plan file: ${plan}. Working directory: ${projectDir}.
@@ -313,7 +327,7 @@ ${TEXT.contextSources.split('{project}').join(project)}
    For each task list the files it touches (from its Files block), the ids it depends on, and its kind:
    \`code\` when it changes production code, \`tests\` when the task only adds or repairs tests, \`verify\` when it only runs
    or inspects something already built (a smoke run, a coverage check, a documentation sweep with no code change).
-   Report conflicts between tasks (same file, contradictory instructions) as strings.${resumeCheck}`,
+   Report conflicts between tasks (same file, contradictory instructions) as strings.${acRequest}${resumeCheck}`,
   { schema: TASKS, label: 'analyze' })
 if (!analysis) {
   log('analyze agent returned nothing')
@@ -339,8 +353,18 @@ if (resumeMissing.length) {
   log(`resume: approved work of task(s) ${resumeMissing.join(', ')} is missing from the branch`)
   return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions, finalVerdict: null, range: '', ...runState(analysis.baseSha) }
 }
+// A criterion without an id cannot be traced to a task or a test: the spec is numbered before any code is written.
+if (requireAc && !reviewOnly && !(analysis.acIds || []).length) {
+  rulings.push({ stage: 'ac', status: 'no_ac_ids', spec })
+  openQuestions.push({ task: 0, question: `The spec ${spec} has no AC- ids: number its acceptance criteria AC-1, AC-2, … in EARS form ("When <trigger>, the <system> shall <response>"), list them on the tasks' AC: lines, and rerun — or rerun with args.requireAc = false.` })
+  log('spec has no AC- ids — stopping before Implement')
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions, finalVerdict: null, range: '', ...runState(analysis.baseSha) }
+}
 for (const c of analysis.conflicts) rulings.push({ stage: 'preflight', note: c })
 log(`${light ? 'light' : 'standard'} mode: ${tasks.length} tasks (${tasks.filter(t => t.kind !== 'code').length} test/verify-only), ${analysis.conflicts.length} preflight conflicts`)
+
+if (spec && !coreRoot) rulings.push({ stage: 'trace', status: 'not run', reason: 'no coreRoot' })
+const tracing = Boolean(spec && coreRoot)
 
 // The plan is reviewed by its own reviewer before any code exists; critical or important findings send it back to the author.
 let planVerdict = null
@@ -348,7 +372,8 @@ if (!skipPlanReview && !reviewOnly) {
   phase('Plan review')
   planVerdict = await agent(
     `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Plan: ${plan}. ${spec ? 'Spec: ' + spec + '.' : 'No spec file was given: review against the plan\'s own Goal/Context sections.'}
-     Review the plan per your agent instructions and return the JSON verdict.`,
+     Review the plan per your agent instructions and return the JSON verdict.${tracing ? `
+     Acceptance traceability: run in Bash \`${tracePlan()}\`. Every line it prints (such as "AC-4 is not referenced by any task") is a blocking finding: return it with severity important, area traceability and the printed line as the issue, and approved=false.` : ''}`,
     { agentType: AGENT.planReviewer, schema: PLAN_VERDICT, label: 'plan-review' })
   const blockingPlan = planVerdict ? planVerdict.findings.filter(f => f.severity !== 'minor') : []
   if (!planVerdict) rulings.push({ stage: 'plan-review', status: 'no_verdict' })
@@ -398,6 +423,7 @@ async function runTask(t, ctx) {
          Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${reportOf(t.id)}.
          ${inherited.length ? `This task depends on ${(t.dependsOn || []).join(', ')}; read their reports before you start rather than reading their code: ${inherited.join(', ')}.` : ''}
          ${rerunNote}
+         ${(t.acIds || []).length ? `Acceptance criteria this task implements: ${t.acIds.join(', ')}. Tag each test you write for one with its id, the way your conventions tag acceptance criteria.` : ''}
          ${TDD}
          ${commitRule}
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.
@@ -716,7 +742,8 @@ const runBase = resumeArgs.base || baseSha
 if (!aborted) {
   phase('Final review')
   finalVerdict = await review(
-    reviewPrompt(runBase, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.`),
+    reviewPrompt(runBase, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.${tracing ? `
+Acceptance traceability: run in Bash \`${traceDiff(`${runBase}..${finalHead}`)}\`. Every line it prints (such as "AC-3 has no test") is a finding of severity important and kind defect, file ${spec}, with the printed line as the issue: the fix wave adds that test, tagged with the criterion id.` : ''}`),
     { schema: VERDICT, label: 'final-review' })
   if (finalVerdict && reviewOnly) {
     // In review mode this is the only review there is, so its findings go through the verifier before the fix wave.

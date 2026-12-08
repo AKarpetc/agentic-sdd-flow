@@ -433,5 +433,103 @@ class Waves(unittest.TestCase):
         self.assertFalse([c["label"] for c in calls if c["label"].startswith("integrate")])
 
 
+SPEC = "/tmp/p/spec.md"
+CORE = "/core"
+AC_PATTERN = '\\[Trait\\("AC",\\s*"(AC-\\d+)"\\)\\]'
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Traceability(unittest.TestCase):
+    """Every acceptance criterion of the spec reaches a plan task and a tagged test."""
+
+    run_workflow = ReviewMode.run_workflow
+    analysis = PlanMode.analysis
+
+    def args(self, **extra):
+        return {**PlanMode.args(self), "spec": SPEC, "coreRoot": CORE, **extra}
+
+    def test_a_spec_without_ac_ids_stops_before_implement(self):
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [{**self.analysis(task(1)), "acIds": []}],
+        })
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual([c["label"] for c in calls], ["analyze"])
+        self.assertIn({"stage": "ac", "status": "no_ac_ids", "spec": SPEC}, result["rulings"])
+        self.assertIn("AC-1", result["openQuestions"][0]["question"])
+
+    def test_require_ac_false_lets_a_spec_without_ids_through(self):
+        result, calls = self.run_workflow(SDD, self.args(requireAc=False), {
+            "default": [{**self.analysis(task(1)), "acIds": []}],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["status"], "done", result["rulings"])
+        self.assertIn("impl#1", [c["label"] for c in calls])
+
+    def test_analyze_returns_the_ids_and_each_task_hands_its_own_to_the_task_agent(self):
+        resume = {"approved": [{"id": 9, "commits": ["c-h0"]}], "head": "h0"}
+        result, calls = self.run_workflow(SDD, self.args(resume=resume), {
+            "default": [{**self.analysis({**task(1), "acIds": ["AC-1", "AC-2"]}), "acIds": ["AC-1", "AC-2"],
+                         "resumeMissing": []}],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["status"], "done", result["rulings"])
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        analyze = prompts["analyze"]
+        self.assertIn(SPEC, analyze)
+        self.assertIn("acIds", analyze)
+        self.assertLess(analyze.index("acIds"), analyze.index("patch-id"))
+        self.assertIn("AC-1, AC-2", prompts["impl#1"])
+
+    def test_the_plan_reviewer_runs_trace_in_plan_mode_and_its_lines_block(self):
+        verdict = {"approved": False, "summary": "AC-4 has no task", "findings": [
+            {"id": "P1", "severity": "important", "area": "traceability", "issue": "AC-4 is not referenced by any task"}]}
+        result, calls = self.run_workflow(SDD, self.args(skipPlanReview=False), {
+            "default": [{**self.analysis(task(1)), "acIds": ["AC-1", "AC-4"]}],
+            "agentic-sdd-flow:plan-reviewer": [verdict],
+        })
+        prompt = [c["prompt"] for c in calls if c["label"] == "plan-review"][0]
+        self.assertIn("python3 /core/bin/trace.py --spec /tmp/p/spec.md --plan /tmp/p/plan.md", prompt)
+        self.assertIn("blocking finding", prompt)
+        self.assertEqual(result["status"], "plan_rejected")
+        self.assertIn("AC-4", result["openQuestions"][0]["question"])
+        self.assertNotIn("impl#1", [c["label"] for c in calls])
+
+    def test_the_final_review_runs_trace_on_the_branch_and_reports_each_line_as_important(self):
+        result, calls = self.run_workflow(SDD, self.args(acTag={"pattern": AC_PATTERN},
+                                                         testGlobs=["**/*Tests/**", "**/*Test*.cs"]), {
+            "default": [{**self.analysis(task(1)), "acIds": ["AC-1", "AC-3"]}],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["status"], "done", result["rulings"])
+        prompt = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
+        self.assertIn("python3 /core/bin/trace.py --spec /tmp/p/spec.md --diff b0..h1 --project-dir /tmp/p", prompt)
+        self.assertIn("--pattern '%s'" % AC_PATTERN, prompt)
+        self.assertIn("--tests '**/*Tests/**' '**/*Test*.cs'", prompt)
+        self.assertIn("AC-3 has no test", prompt)
+        self.assertIn("important", prompt)
+
+    def test_without_the_core_root_trace_is_recorded_as_not_run(self):
+        result, calls = self.run_workflow(SDD, self.args(coreRoot=None), {
+            "default": [{**self.analysis(task(1)), "acIds": ["AC-1"]}],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertIn({"stage": "trace", "status": "not run", "reason": "no coreRoot"}, result["rulings"])
+        self.assertFalse([c["label"] for c in calls if "trace.py" in c["prompt"]])
+        self.assertEqual(result["status"], "done")
+
+    def test_a_run_without_a_spec_traces_nothing(self):
+        result, calls = self.run_workflow(SDD, PlanMode.args(self, coreRoot=CORE), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual(result["status"], "done", result["rulings"])
+        self.assertFalse([c["label"] for c in calls if "trace.py" in c["prompt"]])
+        self.assertFalse([r for r in result["rulings"] if r.get("stage") in ("ac", "trace")])
+
 if __name__ == "__main__":
     unittest.main()
