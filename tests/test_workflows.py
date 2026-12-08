@@ -420,6 +420,25 @@ class ReviewSkip(unittest.TestCase):
                 _, calls = self.run_one(ac_ids=ac_ids, impl=[impl])
                 self.assertIn("review#1.0", [c["label"] for c in calls])
 
+    def test_a_process_criterion_needs_no_tagged_test_for_the_skip(self):
+        result, calls = self.run_workflow(SDD, self.args(spec=SPEC), {
+            "default": [{**self.analysis({**task(1), "acIds": ["AC-1", "AC-9"]}), "acIds": ["AC-1", "AC-9"],
+                         "processAcIds": ["AC-9"]}],
+            "pack:impl": [{**tagged_report("h1", "/tmp/p/r1.md"), "acIds": ["AC-1", "AC-9"]}],
+            "pack:rev": [APPROVED],
+        })
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "final-review"])
+        self.assertEqual(result["status"], "done", result["rulings"])
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("(process)", prompts["analyze"])
+        self.assertIn("processAcIds", prompts["analyze"])
+        self.assertIn("Acceptance criteria this task implements: AC-1.", prompts["impl#1"])
+        self.assertIn("AC-9 is a process criterion", prompts["impl#1"])
+
+    def test_a_process_id_the_analysis_did_not_mark_still_needs_its_tagged_test(self):
+        _, calls = self.run_one(ac_ids=("AC-1", "AC-9"))
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
     def test_a_report_with_concerns_keeps_the_review(self):
         _, calls = self.run_one(impl=[{**tagged_report("h1", "/tmp/p/r1.md"), "concerns": "the fixture is shared"}])
         self.assertIn("review#1.0", [c["label"] for c in calls])

@@ -12,6 +12,11 @@ ends it with an **`## Acceptance criteria`** section: one list item per criterio
 - AC-5: Where <feature is enabled>, the <system> shall <response>.
 ```
 
+- A criterion is a behaviour a test can observe. A rule about the process — the test suite passes, the commit
+  message format, a convention every change follows — goes into the plan's Global Constraints, or, when the spec
+  must list it, is marked `(process)`: `- AC-9 (process): The whole test suite passes.` `trace.py` skips a
+  process criterion in both modes and names it on stderr; no task needs it on its `AC:` line and no test carries
+  its tag. Never write one as an ordinary criterion: it becomes a test-tag finding no test can honestly close.
 - Every plan task carries an `AC:` line naming the criteria it implements (`AC: AC-1, AC-3`); every id of the
   spec appears on at least one task. The plan reviewer runs `trace.py --plan` and blocks on a missing one.
 - Every test written for a criterion carries its id in the pack's tag form, which the entry skill names;

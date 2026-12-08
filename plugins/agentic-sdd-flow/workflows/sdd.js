@@ -59,6 +59,7 @@ const TASKS = {
     conflicts: { type: 'array', items: { type: 'string' } },
     resumeMissing: { type: 'array', items: { type: 'integer' } },
     acIds: { type: 'array', items: { type: 'string' } },
+    processAcIds: { type: 'array', items: { type: 'string' } },
   },
 }
 // A test run the task agent reports: the test it ran, the literal tail of the output and whether it passed.
@@ -245,7 +246,7 @@ const sq = (text) => (/^[\w@%+=:,./-]+$/.test(String(text)) ? String(text) : `'$
 const tracePlan = () => `python3 ${sq(coreRoot + '/bin/trace.py')} --spec ${sq(spec)} --plan ${sq(plan)}`
 const traceDiff = (range) => `python3 ${sq(coreRoot + '/bin/trace.py')} --spec ${sq(spec)} --diff ${range} --project-dir ${sq(projectDir)}${acPattern ? ' --pattern ' + sq(acPattern) : ''}${testGlobs.length ? ' --tests ' + testGlobs.map(sq).join(' ') : ''}`
 // trace.py exits 1 when it prints missing ids and 2 on bad input; only the printed lines of an exit 1 are findings.
-const TRACE_EXIT = 'Only the lines it prints on stdout with exit code 1 count; exit code 0 means nothing is missing, and exit code 2 is bad input (its stderr says why), not a finding.'
+const TRACE_EXIT = 'Only the lines it prints on stdout with exit code 1 count; exit code 0 means nothing is missing, and exit code 2 is bad input (its stderr says why), not a finding. The process criteria it names on stderr need no test and no tag.'
 
 const missingArgs = [['project', project], ['projectDir', projectDir], ...(reviewOnly ? [['base', workflowArgs.base]] : [['plan', plan]]), ['taskKey', taskKey]]
   .filter(([, value]) => !value).map(([name]) => name)
@@ -350,7 +351,7 @@ const resumeCheck = resumed.length ? `
    This run resumes a stopped one${resumeArgs.head ? ` that ended at ${resumeArgs.head}` : ''}. Tasks approved before, with their commits: ${resumed.map(a => `task ${a.id}: ${a.commits.join(' ') || 'no commits'}`).join('; ')}.
    Check each of those commits in the same Bash call: it is on the branch when \`git -C ${projectDir} merge-base --is-ancestor <sha> HEAD\` succeeds, or when \`git -C ${projectDir} show <sha> | git patch-id --stable\` matches a patch-id of \`git -C ${projectDir} log -p --no-merges -n 500 HEAD | git patch-id --stable\` (the branch was rebased). Return as resumeMissing the ids of approved tasks with a commit found neither way, [] when all are there.` : ''
 const acRequest = `
-   For each task also return as acIds the acceptance-criterion ids (AC-1, AC-2, …) its "AC:" line lists, [] when it has none.${spec ? ` Read the spec ${spec} and return as the top-level acIds every distinct AC- id of its acceptance criteria (its "Acceptance criteria" section when it has one, else the whole spec), [] when it has none.` : ''}`
+   For each task also return as acIds the acceptance-criterion ids (AC-1, AC-2, …) its "AC:" line lists, [] when it has none.${spec ? ` Read the spec ${spec} and return as the top-level acIds every distinct AC- id of its acceptance criteria (its "Acceptance criteria" section when it has one, else the whole spec), [] when it has none, and as processAcIds the ids the spec marks "(process)" (\`AC-9 (process): …\`), [] when none is.` : ''}`
 phase('Analyze')
 const analysis = reviewOnly ? { tasks: [], conflicts: [], baseSha: workflowArgs.base } : await agent(
   `${RULES_PREAMBLE}Plan file: ${plan}. Working directory: ${projectDir}.
@@ -409,6 +410,9 @@ for (const c of analysis.conflicts) rulings.push({ stage: 'preflight', note: c }
 log(`${light ? 'light' : 'standard'} mode: ${tasks.length} tasks (${tasks.filter(t => t.kind !== 'code').length} test/verify-only), ${analysis.conflicts.length} preflight conflicts`)
 
 const specIds = analysis.acIds || []
+// A process criterion (test-suite status, commit format) is a rule of the run: no task test carries it.
+const processIds = new Set((analysis.processAcIds || []).filter(id => typeof id === 'string'))
+const realAcIds = (ids) => (ids || []).filter(id => !processIds.has(id))
 if (spec && !coreRoot) rulings.push({ stage: 'trace', status: 'not run', reason: 'no coreRoot' })
 else if (spec && !reviewOnly && !specIds.length) rulings.push({ stage: 'trace', status: 'not run', reason: 'the spec has no AC- ids' })
 const tracing = Boolean(spec && coreRoot && (reviewOnly || specIds.length))
@@ -458,7 +462,7 @@ const riskyPath = (path) => {
 }
 const skippedReview = []
 // Every AC id of the task, from the plan or the report, needs a named test in the report's acTests.
-const acTagged = (t, report) => [...new Set([...(t.acIds || []), ...(report.acIds || [])])]
+const acTagged = (t, report) => [...new Set(realAcIds([...(t.acIds || []), ...(report.acIds || [])]))]
   .every(id => (report.acTests || []).some(a => a && a.id === id && String(a.test || '').trim()))
 const reviewSkipReason = (t, report, firstGreen) => {
   if (light || taskReview === 'always' || !riskArg || !firstGreen || report.status !== 'done' || !ran(report.red)) return ''
@@ -508,7 +512,8 @@ async function runTask(t, ctx) {
          Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${reportOf(t.id)}.
          ${inherited.length ? `This task depends on ${(t.dependsOn || []).join(', ')}; read their reports before you start rather than reading their code: ${inherited.join(', ')}.` : ''}
          ${rerunNote}
-         ${(t.acIds || []).length ? `Acceptance criteria this task implements: ${t.acIds.join(', ')}. Tag each test you write for one with its id, the way your conventions tag acceptance criteria.` : ''}
+         ${realAcIds(t.acIds).length ? `Acceptance criteria this task implements: ${realAcIds(t.acIds).join(', ')}. Tag each test you write for one with its id, the way your conventions tag acceptance criteria.` : ''}
+         ${(t.acIds || []).filter(id => processIds.has(id)).map(id => `${id} is a process criterion: hold to it, and tag no test with it.`).join(' ')}
          ${TDD}
          ${commitRule}
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.

@@ -113,6 +113,28 @@ class DiffMode(TraceCase):
         self.assertEqual(proc.returncode, 2)
 
 
+class ProcessCriteria(TraceCase):
+    """A criterion marked `(process)` is a rule of the run, not a behaviour a test can carry."""
+
+    def test_process_criteria_need_no_test_and_are_listed_on_stderr(self):
+        head = self.commit({"tests/Orders.Tests/CancelTests.cs": tagged_case("AC-1") + tagged_case("AC-2")})
+        proc = self.diff_trace("spec-process.md", head)
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+        self.assertIn("AC-3", proc.stderr)
+        self.assertIn("AC-4", proc.stderr)
+        self.assertIn("process", proc.stderr)
+
+    def test_a_real_criterion_next_to_process_ones_still_needs_its_test(self):
+        head = self.commit({"tests/Orders.Tests/CancelTests.cs": tagged_case("AC-1")})
+        proc = self.diff_trace("spec-process.md", head)
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout.splitlines(), ["AC-2 has no test"])
+
+    def test_no_plan_task_has_to_reference_a_process_criterion(self):
+        proc = self.trace("spec-process.md", "--plan", os.path.join(FIXTURES, "plan.md"), tests=None)
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+
+
 class PythonTags(TraceCase):
     """asf-python tags a test by marker or by method name; both normalise to the spec's `AC-n`."""
 

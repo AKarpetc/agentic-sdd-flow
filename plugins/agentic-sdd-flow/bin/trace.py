@@ -2,6 +2,8 @@
 """List acceptance criteria (AC-n) of a spec that no test in a branch diff, or no plan task, carries.
 
 Diff mode prints `AC-3 has no test` per uncovered id; plan mode prints `AC-3 is not referenced by any task`.
+A criterion marked `(process)` (`- AC-9 (process): the whole suite passes`) is a rule of the run that no test
+or task carries: both modes skip it and list it on stderr.
 Exit 0 when nothing is printed, 1 when something is, 2 on bad input (a spec without AC- ids included).
 """
 
@@ -14,6 +16,7 @@ AC_ID = re.compile(r"\bAC-\d+\b")
 HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 SECTION_TITLE = re.compile(r"acceptance criteria", re.IGNORECASE)
 LEADING_ID = re.compile(r"^\s*(?:(?:[-*+]|\d+\.)\s+|\|\s*)[*_`\[]*(AC-\d+)\b")
+PROCESS_ID = re.compile(r"\b(AC-\d+)\b[*_`\]]*\s*\(process\)", re.IGNORECASE)
 PLAN_AC_LINE = re.compile(r"^\s*(?:[-*+]\s+)?[*_]*AC[*_]*\s*:", re.IGNORECASE)
 
 
@@ -56,8 +59,13 @@ def prose_lines(text):
 
 def spec_ids(text):
     """Ids leading a list item or table row of an Acceptance criteria section; every id in the spec otherwise."""
+    return spec_criteria(text)[0]
+
+
+def spec_criteria(text):
+    """(every criterion id, the ids marked `(process)`), read from the same lines."""
     lines = list(prose_lines(text))
-    found, level = set(), None
+    found, process, level = set(), set(), None
     for line in lines:
         heading = HEADING.match(line)
         if heading:
@@ -71,9 +79,11 @@ def spec_ids(text):
             leading = LEADING_ID.match(line)
             if leading:
                 found.add(leading.group(1))
+                process.update(m for m in PROCESS_ID.findall(line) if m == leading.group(1))
     if not found:
         found = {m for line in lines for m in AC_ID.findall(line)}
-    return found
+        process = {m for line in lines for m in PROCESS_ID.findall(line)}
+    return found, process
 
 
 def plan_ids(text):
@@ -156,9 +166,10 @@ def main(argv=None):
         parser.error("give exactly one of --diff or --plan")
 
     try:
-        wanted = spec_ids(read(args.spec))
+        wanted, process = spec_criteria(read(args.spec))
         if not wanted:
             raise ValueError("%s has no AC- ids: number the acceptance criteria AC-1, AC-2, ..." % args.spec)
+        wanted -= process
         if args.plan:
             missing = wanted - plan_ids(read(args.plan))
             message = "%s is not referenced by any task"
@@ -168,6 +179,8 @@ def main(argv=None):
     except (OSError, ValueError, re.error) as error:
         print("trace.py: %s" % error, file=sys.stderr)
         return 2
+    for ac_id in sorted(process, key=ac_key):
+        print("%s is a process criterion: not traced" % ac_id, file=sys.stderr)
     for ac_id in sorted(missing, key=ac_key):
         print(message % ac_id)
     return 1 if missing else 0
