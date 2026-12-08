@@ -139,6 +139,72 @@ class ResolveTests(unittest.TestCase):
         repo = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "py"), "--packs-dir", packs]).stdout)
         self.assertEqual(repo["roles"]["gapTests"], "team-gap")
 
+    def _dotnet_like_pack(self):
+        return self._write("packs/asf-dotnet/pack.json", json.dumps({
+            "name": "asf-dotnet", "version": "0.1.0", "detect": ["*.sln"],
+            "roles": {"implementer": "asf-dotnet:impl", "reviewer": "asf-dotnet:rev", "tests": "asf-dotnet:tests"},
+            "commands": {"coverageDiff": "cov {packRoot}", "mutationDiff": "mut {packRoot}"},
+            "workflowText": {"review": "review it"},
+            "testGlobs": ["**/*Tests/**"],
+            "acTag": {"pattern": "AC\\((AC-\\d+)\\)"},
+            "maxParallel": 2,
+        }))
+
+    def test_the_core_and_pack_roots_are_in_the_output(self):
+        manifest = self._dotnet_like_pack()
+        self._write("svc/App.sln", "")
+        data = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "svc"),
+                                     "--packs-dir", os.path.join(self.tmp, "packs")]).stdout)
+        self.assertEqual(data["coreRoot"], _paths.CORE_ROOT)
+        self.assertEqual(data["packRoot"], os.path.dirname(manifest))
+
+    def test_workflow_args_carry_what_the_sdd_workflow_reads_from_the_pack(self):
+        manifest = self._dotnet_like_pack()
+        self._write("svc/App.sln", "")
+        self._write("svc/.claude/agentic-sdd-flow.json", json.dumps({"extensions": {"extraReviewers": ["team-rev"]}}))
+        data = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "svc"),
+                                     "--packs-dir", os.path.join(self.tmp, "packs")]).stdout)
+        wf = data["workflowArgs"]
+        self.assertEqual(wf["coreRoot"], _paths.CORE_ROOT)
+        self.assertEqual(wf["packRoot"], os.path.dirname(manifest))
+        self.assertEqual(wf["roles"], data["roles"])
+        self.assertEqual(wf["roles"]["gapTests"], "asf-dotnet:tests")
+        self.assertEqual(wf["text"], {"review": "review it"})
+        self.assertEqual(wf["commands"], {"coverageDiff": "cov {packRoot}", "mutationDiff": "mut {packRoot}"})
+        self.assertEqual(wf["acTag"], "AC\\((AC-\\d+)\\)")
+        self.assertEqual(wf["testGlobs"], ["**/*Tests/**"])
+        self.assertEqual(wf["packMaxParallel"], 2)
+        self.assertEqual(wf["extensions"], {"extraReviewers": ["team-rev"]})
+        self.assertNotIn("maxParallel", wf)
+        self.assertNotIn("gateMinutes", wf)
+
+    def test_workflow_args_take_parallelism_and_the_gate_budget_from_the_repository(self):
+        self._dotnet_like_pack()
+        self._write("svc/App.sln", "")
+        self._write("svc/.claude/agentic-sdd-flow.json", json.dumps({
+            "maxParallel": 1, "gateMinutes": 30, "routing": {"default": "quick", "maxAutoTier": "mix"}}))
+        data = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "svc"),
+                                     "--packs-dir", os.path.join(self.tmp, "packs")]).stdout)
+        self.assertEqual(data["workflowArgs"]["maxParallel"], 1)
+        self.assertEqual(data["workflowArgs"]["gateMinutes"], 30)
+        self.assertNotIn("extensions", data["workflowArgs"])
+        self.assertEqual(data["routing"], {"default": "quick", "maxAutoTier": "mix"})
+
+    def test_a_pack_without_tracing_keys_leaves_them_out(self):
+        self._make_pack("asf-dotnet", ["*.sln"])
+        self._write("svc/App.sln", "")
+        data = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "svc"),
+                                     "--packs-dir", os.path.join(self.tmp, "packs")]).stdout)
+        for key in ("acTag", "testGlobs", "packMaxParallel"):
+            self.assertNotIn(key, data["workflowArgs"])
+        self.assertEqual(data["routing"], {})
+
+    def test_the_config_schema_accepts_parallelism_and_the_gate_budget(self):
+        with open(os.path.join(_paths.CORE_ROOT, "schemas", "agentic-sdd-flow.schema.json"), encoding="utf-8") as handle:
+            props = json.load(handle)["properties"]
+        self.assertEqual(props["maxParallel"]["type"], "integer")
+        self.assertEqual(props["gateMinutes"]["type"], "number")
+
     def test_check_extensions_valid_and_typo_suggestion(self):
         self._make_pack("asf-dotnet", ["*.sln"])
         proj = os.path.join(self.tmp, "proj3")

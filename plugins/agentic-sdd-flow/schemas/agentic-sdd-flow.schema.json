@@ -43,6 +43,16 @@
         "note": { "type": "string" }
       }
     },
+    "maxParallel": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Most plan tasks the sdd workflow runs at once; the pack's maxParallel still caps it."
+    },
+    "gateMinutes": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Time budget per quality gate in minutes (default 15)."
+    },
     "extensions": {
       "type": "object",
       "additionalProperties": false,

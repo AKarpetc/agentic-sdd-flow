@@ -145,6 +145,31 @@ def resolve_roles(pack, extensions):
     return roles, None
 
 
+def workflow_args(pack, roles, extensions, cfg):
+    """The sdd workflow args that come from the pack, the repository config and the core, ready to spread into a call."""
+    args = {
+        "coreRoot": PLUGIN_ROOT,
+        "packRoot": pack["root"],
+        "roles": roles,
+        "text": pack.get("workflowText") or {},
+        "commands": pack.get("commands") or {},
+    }
+    ac_tag = pack.get("acTag")
+    pattern = ac_tag.get("pattern") if isinstance(ac_tag, dict) else ac_tag
+    if isinstance(pattern, str) and pattern:
+        args["acTag"] = pattern
+    if isinstance(pack.get("testGlobs"), list) and pack["testGlobs"]:
+        args["testGlobs"] = pack["testGlobs"]
+    for source, key, target in ((pack, "maxParallel", "packMaxParallel"), (cfg, "maxParallel", "maxParallel"),
+                                (cfg, "gateMinutes", "gateMinutes")):
+        value = source.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            args[target] = value
+    if extensions.get("extraReviewers"):
+        args["extensions"] = {"extraReviewers": extensions["extraReviewers"]}
+    return args
+
+
 def _list_objects(base_dir):
     """Return {name: kind} for skills, agents, and workflows under base_dir."""
     objects = {}
@@ -294,10 +319,14 @@ def main(argv=None):
             "manifest": pack["manifest"],
             "root": pack["root"],
         },
+        "coreRoot": PLUGIN_ROOT,
+        "packRoot": pack["root"],
         "roles": roles,
         "commands": pack.get("commands") or {},
         "workflowText": pack.get("workflowText") or {},
         "extensions": extensions,
+        "routing": asf_config.routing_policy(cfg),
+        "workflowArgs": workflow_args(pack, roles, extensions, cfg),
         "warnings": warnings,
     }
     print(json.dumps(result, indent=2))
