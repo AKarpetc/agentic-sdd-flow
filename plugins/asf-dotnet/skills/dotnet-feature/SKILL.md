@@ -116,8 +116,8 @@ The fastest writer and the gate the writer does not have. Nothing else.
 3. Gate it, with the design file as `spec` so the final review traces the criteria:
    `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { ...workflowArgs, project, projectDir, taskKey, mode: 'review', base, spec } })`.
    Review mode has no plan and no tasks: it reviews the whole branch once at full effort, sends every
-   critical or important defect through `findings-verifier`, runs one fix wave and a scoped re-review, and
-   returns the same result shape as any other run.
+   critical/important finding and every `defect` through `findings-verifier`, runs one fix wave and a
+   scoped re-review, and returns the same result shape as any other run.
 4. Continue at step 4 (run state and resume).
 
 Use it when the change lives in one service but somebody else's code depends on its behaviour — the
