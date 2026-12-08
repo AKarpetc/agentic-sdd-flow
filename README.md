@@ -194,7 +194,7 @@ roles, wording, traceability and gate settings and the repository's parallelism 
 | `commands` | the pack's `coverageDiff` and `mutationDiff`; without both there is no Quality gates phase |
 | `packRoot` | fills `{packRoot}` in those commands |
 | `gateMinutes` | time budget per gate, default 15; a gate past it is `not run: budget` |
-| `resume` | `{ approved: [{ id, commits }], head, base }` from `run-state.json`: approved tasks whose commits are still on the branch are skipped |
+| `resume` | `{ approved: [{ id, commits }], head, base, patches }` from `run-state.json`: approved tasks whose commits are still on the branch are skipped; a stopped task applies its patch first |
 
 Specs written by the entry skill list `## Acceptance criteria` as `AC-1…` in EARS form, every plan task names
 its criteria on an `AC:` line, and every test for a criterion carries its id the pack's way (`[Trait("AC",
@@ -210,11 +210,13 @@ with the branch name and "not pushed".
 
 After the last task the gates run on the branch diff; surviving mutants and uncovered changed lines get one
 `gapTests` wave and a rerun on those files, and what stays open reaches the final review as important findings.
+The rerun decides only the gates whose failures it measured line by line; a gate it could not run, a complexity
+failure and a failure without listed lines keep the first run's state.
 The result's `gates` is `{ coverage, mutation, crap?, reason, survivors, uncovered, findings }`, each gate
 `pass`, `fail` or `not run` — a gate that could not run is never `pass`.
 
 `dotnet-implementer` works test-first: it writes the failing test, reports the red run, writes the code
-and reports the green run. A code task gets no separate `tests-writer` run; `tests-writer` takes
+and reports the green run with `passed: true`; a task never seen green ends `unstable`. A code task gets no separate `tests-writer` run; `tests-writer` takes
 test-only and verification-only tasks and the `gapTests` role.
 
 Plugin agents and workflows register at session start: restart Claude Code after installing or
