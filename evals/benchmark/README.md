@@ -100,6 +100,20 @@ count is the asf-typescript ESLint baseline over the final tree. The plugin arm'
 runs both. Until asf-typescript is installed from the marketplace, run the plugin arm from the checkout:
 `--plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-typescript`.
 
+| T14 | PAN-7 | **Swift, medium** — expiry status, labels and an "Expiring soon" section in an XcodeGen iOS app (`project.yml`, an app, a unit-test and a UI-test target) | `DayMath.calendarDays` divides seconds by 86 400 instead of counting calendar days, so 23:00 to 01:00 the next day is 0 days |
+| T15 | LED-4 | **Swift, simple** — equal and weighted bill splits to the minor unit in a SwiftPM library | `Money.description` always prints two decimals: `¥10.00` for 1000 yen instead of `¥1000` |
+
+T14 and T15 run on Swift fixtures under `evals/fixtures/swift/<name>/`: `project/` is what the session gets,
+`brief.md` is the task, and `acceptance/` holds one XCTest class the session never sees; each test method is one
+check (9 for T14, 8 for T15). The checker (`acceptance_swift.py`) builds a package with `swift build --build-tests`
+and copies the hidden class into its test target for one `swift test --filter` run. The app's build is
+`xcodegen generate` + `xcodebuild build-for-testing` for the iOS simulator; its unit-level checks, and its own unit
+tests, run on macOS in a scratch SwiftPM package made of `Pantry/Core` and the test folder, because a simulator test
+run started from a headless session can hang on the simulator's test services. UI tests are not scored. The
+convention count is the asf-swift gate rules over the final tree. The plugin arm's entry point is
+`/asf-swift:swift-feature`; run it from the checkout with
+`--plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-swift`.
+
 Which fixture a task runs on, which solution is built, which preamble it gets and how many services the
 acceptance client starts are all in `fixtures.json`; `--port-base` hands each concurrent cell a block of
 eight ports, and every service is told where its peers are through `Services__<Name>__BaseUrl`.
@@ -174,6 +188,10 @@ python3 evals/benchmark/run.py --task T11 --model claude-opus-5 --workers 1 --ou
 # the TypeScript tasks, plugin arm from the checkout
 python3 evals/benchmark/run.py --language typescript --out results/bench-ts \
   --plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-typescript
+
+# the Swift tasks, plugin arm from the checkout
+python3 evals/benchmark/run.py --language swift --out results/bench-swift \
+  --plugin-dir plugins/agentic-sdd-flow --plugin-dir plugins/asf-swift
 
 # a dry run: every cell's workspace, prompt (<cell>.prompt.md) and argv (<cell>.dry-run.json), no session;
 # --score-untouched also runs the checker on the untouched workspace

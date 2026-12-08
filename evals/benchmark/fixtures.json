@@ -68,5 +68,34 @@
     "testCommand": "npm test",
     "baselineBlocking": 0,
     "services": []
+  },
+  "xcodegen-app": {
+    "kind": "swift",
+    "language": "swift",
+    "layout": "xcodegen",
+    "path": "../fixtures/swift/xcodegen-app/project",
+    "acceptance": "../fixtures/swift/xcodegen-app/acceptance",
+    "preamble": "_preamble.swift.md",
+    "entrySkill": "/asf-swift:swift-feature",
+    "testCommand": "xcodegen generate",
+    "module": "Pantry",
+    "scheme": "Pantry",
+    "core": "Pantry/Core",
+    "unitTests": "PantryTests",
+    "baselineBlocking": 0,
+    "services": []
+  },
+  "swiftpm-package": {
+    "kind": "swift",
+    "language": "swift",
+    "layout": "package",
+    "path": "../fixtures/swift/swiftpm-package/project",
+    "acceptance": "../fixtures/swift/swiftpm-package/acceptance",
+    "preamble": "_preamble.swift.md",
+    "entrySkill": "/asf-swift:swift-feature",
+    "testCommand": "swift test",
+    "unitTests": "Tests/BillSplitTests",
+    "baselineBlocking": 0,
+    "services": []
   }
 }

@@ -93,5 +93,25 @@
     "brief": "../fixtures/typescript/react-component/brief.md",
     "planted": "prices use two-digit cents: $12.05 and €3.00",
     "summary": "search box, stock filter and status line on a React list; prices through the one formatter that drops the leading zero today"
+  },
+  "T14": {
+    "key": "PAN-7",
+    "class": "medium",
+    "language": "swift",
+    "expectedTier": "mix",
+    "fixture": "xcodegen-app",
+    "brief": "../fixtures/swift/xcodegen-app/brief.md",
+    "planted": "test_calendarDaysIgnoreTheTimeOfDay",
+    "summary": "expiry status, labels and an expiring-soon list in an XcodeGen iOS app; day counting through the one helper that divides seconds by 86 400 today"
+  },
+  "T15": {
+    "key": "LED-4",
+    "class": "simple",
+    "language": "swift",
+    "expectedTier": "quick",
+    "fixture": "swiftpm-package",
+    "brief": "../fixtures/swift/swiftpm-package/brief.md",
+    "planted": "test_aYenShareHasNoDecimals",
+    "summary": "equal and weighted bill splits to the minor unit in a SwiftPM library; amounts through the one formatter that always prints two decimals today"
   }
 }
