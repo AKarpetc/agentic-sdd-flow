@@ -1,0 +1,66 @@
+{
+  "status": "blocked",
+  "mode": "standard",
+  "done": [
+    {
+      "task": 1,
+      "rounds": 0,
+      "commits": [
+        "ch1"
+      ]
+    }
+  ],
+  "rulings": [
+    {
+      "task": 2,
+      "status": "blocked",
+      "concerns": ""
+    }
+  ],
+  "reconciled": [],
+  "deferred": [],
+  "openQuestions": [
+    {
+      "task": 2,
+      "question": "Should a cancelled order release its reserved stock?"
+    }
+  ],
+  "planVerdict": null,
+  "finalVerdict": null,
+  "range": "a1b2c3d..h1",
+  "route": "standard",
+  "tasks": [
+    {
+      "id": 1,
+      "status": "approved",
+      "commits": [
+        "ch1"
+      ]
+    },
+    {
+      "id": 2,
+      "status": "blocked",
+      "commits": []
+    },
+    {
+      "id": 3,
+      "status": "skipped",
+      "commits": []
+    }
+  ],
+  "head": "h1",
+  "openFindings": [],
+  "waves": [
+    [
+      1
+    ],
+    [
+      2
+    ]
+  ],
+  "gates": {
+    "coverage": "not run",
+    "mutation": "not run",
+    "reason": "run stopped before the gates"
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "status": "blocked",
+  "mode": "standard",
+  "done": [],
+  "rulings": [
+    {
+      "task": 1,
+      "stage": "resume",
+      "status": "missing_commits",
+      "commits": [
+        "ch1"
+      ]
+    }
+  ],
+  "deferred": [],
+  "openQuestions": [
+    {
+      "task": 1,
+      "question": "Task 1 was approved in the stopped run, but its commits (ch1) are on the branch neither as commits nor by patch-id — was the branch squashed or reset? Restore them, or resume without task 1 in resume.approved to redo it."
+    }
+  ],
+  "finalVerdict": null,
+  "range": "",
+  "route": "standard",
+  "tasks": [
+    {
+      "id": 1,
+      "status": "blocked",
+      "commits": [
+        "ch1"
+      ]
+    },
+    {
+      "id": 2,
+      "status": "skipped",
+      "commits": []
+    },
+    {
+      "id": 3,
+      "status": "skipped",
+      "commits": []
+    }
+  ],
+  "head": "a1b2c3d",
+  "openFindings": [],
+  "waves": [],
+  "gates": {
+    "coverage": "not run",
+    "mutation": "not run",
+    "reason": "run stopped before the gates"
+  }
+}

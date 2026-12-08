@@ -1,0 +1,118 @@
+{
+  "status": "contradiction",
+  "mode": "standard",
+  "done": [
+    {
+      "task": 1,
+      "rounds": 0,
+      "commits": [
+        "ch1"
+      ]
+    }
+  ],
+  "rulings": [
+    {
+      "task": 2,
+      "status": "contradiction",
+      "reconciled": [
+        {
+          "task": 2,
+          "claim": "A shipped order cannot be cancelled.",
+          "observed": "CancelOrderHandler.cs:52 cancels a shipped order within 24 hours",
+          "verdict": "code",
+          "confidence": "high",
+          "evidence": [
+            {
+              "source": "tests/Orders.Tests/CancelOrderTests.cs:41",
+              "tier": "executed",
+              "supports": "code"
+            },
+            {
+              "source": "docs/adr/0007-cancellation.md",
+              "tier": "decided",
+              "supports": "code"
+            }
+          ],
+          "rationale": "A test and an ADR keep a shipped order cancellable for 24 hours.",
+          "action": "Ask the brief's author whether the 24-hour window still holds.",
+          "staleSources": [],
+          "questions": [
+            "Is the 24-hour window for shipped orders still wanted?"
+          ]
+        }
+      ]
+    }
+  ],
+  "reconciled": [
+    {
+      "task": 2,
+      "claim": "A shipped order cannot be cancelled.",
+      "observed": "CancelOrderHandler.cs:52 cancels a shipped order within 24 hours",
+      "verdict": "code",
+      "confidence": "high",
+      "evidence": [
+        {
+          "source": "tests/Orders.Tests/CancelOrderTests.cs:41",
+          "tier": "executed",
+          "supports": "code"
+        },
+        {
+          "source": "docs/adr/0007-cancellation.md",
+          "tier": "decided",
+          "supports": "code"
+        }
+      ],
+      "rationale": "A test and an ADR keep a shipped order cancellable for 24 hours.",
+      "action": "Ask the brief's author whether the 24-hour window still holds.",
+      "staleSources": [],
+      "questions": [
+        "Is the 24-hour window for shipped orders still wanted?"
+      ]
+    }
+  ],
+  "deferred": [],
+  "openQuestions": [
+    {
+      "task": 2,
+      "question": "[code/high] \"A shipped order cannot be cancelled.\" vs \"CancelOrderHandler.cs:52 cancels a shipped order within 24 hours\" — A test and an ADR keep a shipped order cancellable for 24 hours. Questions: Is the 24-hour window for shipped orders still wanted? Rerun with args.truth[\"2\"] = \"brief\" | \"code\"."
+    }
+  ],
+  "planVerdict": null,
+  "finalVerdict": null,
+  "range": "a1b2c3d..h1",
+  "route": "standard",
+  "tasks": [
+    {
+      "id": 1,
+      "status": "approved",
+      "commits": [
+        "ch1"
+      ]
+    },
+    {
+      "id": 2,
+      "status": "blocked",
+      "commits": []
+    },
+    {
+      "id": 3,
+      "status": "skipped",
+      "commits": []
+    }
+  ],
+  "head": "h1",
+  "openFindings": [],
+  "waves": [
+    [
+      1
+    ],
+    [
+      2
+    ]
+  ],
+  "gates": {
+    "coverage": "not run",
+    "mutation": "not run",
+    "reason": "run stopped before the gates"
+  }
+}

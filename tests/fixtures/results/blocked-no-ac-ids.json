@@ -1,0 +1,47 @@
+{
+  "status": "blocked",
+  "mode": "standard",
+  "done": [],
+  "rulings": [
+    {
+      "stage": "ac",
+      "status": "no_ac_ids",
+      "spec": "/work/orders-service/docs/spec.md"
+    }
+  ],
+  "deferred": [],
+  "openQuestions": [
+    {
+      "task": 0,
+      "question": "The spec /work/orders-service/docs/spec.md has no AC- ids: number its acceptance criteria AC-1, AC-2, … in EARS form (\"When <trigger>, the <system> shall <response>\"), list them on the tasks' AC: lines, and rerun — or rerun with args.requireAc = false."
+    }
+  ],
+  "finalVerdict": null,
+  "range": "",
+  "route": "standard",
+  "tasks": [
+    {
+      "id": 1,
+      "status": "skipped",
+      "commits": []
+    },
+    {
+      "id": 2,
+      "status": "skipped",
+      "commits": []
+    },
+    {
+      "id": 3,
+      "status": "skipped",
+      "commits": []
+    }
+  ],
+  "head": "a1b2c3d",
+  "openFindings": [],
+  "waves": [],
+  "gates": {
+    "coverage": "not run",
+    "mutation": "not run",
+    "reason": "run stopped before the gates"
+  }
+}

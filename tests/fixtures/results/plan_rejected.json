@@ -1,0 +1,53 @@
+{
+  "status": "plan_rejected",
+  "mode": "standard",
+  "done": [],
+  "rulings": [],
+  "deferred": [],
+  "openQuestions": [
+    {
+      "task": 0,
+      "question": "[P1] traceability: AC-4 is not referenced by any task"
+    }
+  ],
+  "planVerdict": {
+    "approved": false,
+    "summary": "AC-4 has no task",
+    "findings": [
+      {
+        "id": "P1",
+        "severity": "important",
+        "area": "traceability",
+        "issue": "AC-4 is not referenced by any task"
+      }
+    ]
+  },
+  "finalVerdict": null,
+  "range": "",
+  "route": "standard",
+  "tasks": [
+    {
+      "id": 1,
+      "status": "skipped",
+      "commits": []
+    },
+    {
+      "id": 2,
+      "status": "skipped",
+      "commits": []
+    },
+    {
+      "id": 3,
+      "status": "skipped",
+      "commits": []
+    }
+  ],
+  "head": "a1b2c3d",
+  "openFindings": [],
+  "waves": [],
+  "gates": {
+    "coverage": "not run",
+    "mutation": "not run",
+    "reason": "run stopped before the gates"
+  }
+}

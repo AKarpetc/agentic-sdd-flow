@@ -1,0 +1,85 @@
+{
+  "status": "unstable",
+  "mode": "standard",
+  "done": [
+    {
+      "task": 1,
+      "rounds": 0,
+      "commits": [
+        "ch1"
+      ]
+    }
+  ],
+  "rulings": [
+    {
+      "task": 2,
+      "status": "unstable",
+      "parked": [
+        {
+          "id": "F1",
+          "file": "src/Orders/T2.cs",
+          "line": 14,
+          "severity": "important",
+          "kind": "defect",
+          "issue": "a cancelled order can be cancelled again"
+        }
+      ]
+    }
+  ],
+  "reconciled": [],
+  "deferred": [],
+  "openQuestions": [],
+  "planVerdict": null,
+  "finalVerdict": {
+    "approved": true,
+    "findings": [],
+    "addressed": []
+  },
+  "range": "a1b2c3d..h3",
+  "route": "standard",
+  "tasks": [
+    {
+      "id": 1,
+      "status": "approved",
+      "commits": [
+        "ch1"
+      ]
+    },
+    {
+      "id": 2,
+      "status": "unstable",
+      "commits": [
+        "ch2",
+        "ch3"
+      ]
+    }
+  ],
+  "head": "h3",
+  "openFindings": [
+    {
+      "task": 2,
+      "id": "F1",
+      "file": "src/Orders/T2.cs",
+      "line": 14,
+      "severity": "important",
+      "kind": "defect",
+      "issue": "a cancelled order can be cancelled again"
+    }
+  ],
+  "waves": [
+    [
+      1
+    ],
+    [
+      2
+    ]
+  ],
+  "gates": {
+    "coverage": "pass",
+    "mutation": "pass",
+    "reason": "",
+    "survivors": [],
+    "uncovered": [],
+    "findings": []
+  }
+}

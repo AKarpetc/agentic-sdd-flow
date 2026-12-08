@@ -1,0 +1,85 @@
+{
+  "status": "done",
+  "mode": "standard",
+  "done": [
+    {
+      "task": 1,
+      "rounds": 0,
+      "commits": [
+        "ch1"
+      ]
+    },
+    {
+      "task": 2,
+      "rounds": 0,
+      "commits": [
+        "ch2"
+      ]
+    }
+  ],
+  "rulings": [],
+  "reconciled": [],
+  "deferred": [
+    {
+      "task": 0,
+      "id": "M1",
+      "file": "src/Orders/T1.cs",
+      "line": 3,
+      "severity": "minor",
+      "kind": "style",
+      "issue": "rename `res` to `result`"
+    }
+  ],
+  "openQuestions": [],
+  "planVerdict": null,
+  "finalVerdict": {
+    "approved": true,
+    "addressed": [],
+    "findings": [
+      {
+        "id": "M1",
+        "file": "src/Orders/T1.cs",
+        "line": 3,
+        "severity": "minor",
+        "kind": "style",
+        "issue": "rename `res` to `result`"
+      }
+    ]
+  },
+  "range": "a1b2c3d..h2",
+  "route": "standard",
+  "tasks": [
+    {
+      "id": 1,
+      "status": "approved",
+      "commits": [
+        "ch1"
+      ]
+    },
+    {
+      "id": 2,
+      "status": "approved",
+      "commits": [
+        "ch2"
+      ]
+    }
+  ],
+  "head": "h2",
+  "openFindings": [],
+  "waves": [
+    [
+      1
+    ],
+    [
+      2
+    ]
+  ],
+  "gates": {
+    "coverage": "pass",
+    "mutation": "pass",
+    "reason": "",
+    "survivors": [],
+    "uncovered": [],
+    "findings": []
+  }
+}
