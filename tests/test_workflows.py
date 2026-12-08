@@ -21,11 +21,11 @@ def finding(fid, file="src/A.cs", line=3, issue="null dereference", severity="im
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class ReviewMode(unittest.TestCase):
-    def run_workflow(self, script, args, answers):
+    def run_workflow(self, script, args, answers, by_label=None):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "scenario.json")
             with open(path, "w", encoding="utf-8") as handle:
-                json.dump({"args": args, "answers": answers}, handle)
+                json.dump({"args": args, "answers": answers, "byLabel": by_label or {}}, handle)
             proc = subprocess.run(["node", HARNESS, script, path], capture_output=True, text=True, timeout=60)
         out = json.loads(proc.stdout)
         self.assertNotIn("error", out, out.get("error"))
@@ -72,9 +72,9 @@ class ReviewMode(unittest.TestCase):
 APPROVED = {"approved": True, "findings": [], "addressed": []}
 
 
-def task(tid, kind="code", depends=None):
-    return {"id": tid, "title": "Task %d" % tid, "briefPath": "/tmp/p/brief-%d.md" % tid, "files": ["src/T%d.cs" % tid],
-            "kind": kind, "dependsOn": depends or []}
+def task(tid, kind="code", depends=None, files=None):
+    return {"id": tid, "title": "Task %d" % tid, "briefPath": "/tmp/p/brief-%d.md" % tid,
+            "files": files or ["src/T%d.cs" % tid], "kind": kind, "dependsOn": depends or []}
 
 
 RED = {"test": "OrdersTests.Rejects_empty_cart", "output": "Failed: expected 400, got 200"}
@@ -225,6 +225,27 @@ class PlanMode(unittest.TestCase):
         self.assertEqual(self.agents(calls), ["default", "pack:tests", "pack:rev"])
         self.assertEqual([c["label"] for c in calls][-1], "final-review")
         self.assertEqual(result["range"], "b0..h1")
+
+    def test_light_mode_hands_a_task_report_to_its_dependants(self):
+        _, calls = self.run_workflow(SDD, self.args(mode="light"), {
+            "default": [self.analysis(task(1), task(2, depends=[1]))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md"), report("h2", "/tmp/p/r2.md")],
+            "pack:rev": [APPROVED],
+        })
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("/tmp/p/r1.md", prompts["impl#2"])
+
+    def test_report_and_diagnosis_files_live_in_the_main_checkout(self):
+        _, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [without(report("h1", "/tmp/p/r1.md"), "green"), report("h2", "/tmp/p/r1.md")],
+            "agentic-sdd-flow:debugger": [{"rootCause": "x", "confidence": "high", "evidence": "e", "fixBrief": "f",
+                                           "files": ["src/A.cs"], "verification": "v"}],
+            "pack:rev": [APPROVED],
+        })
+        prompts = {c["label"]: c["prompt"] for c in calls}
+        self.assertIn("/tmp/p/.superpowers/sdd/task-1-report.md", prompts["impl#1"])
+        self.assertIn("/tmp/p/.superpowers/sdd/task-1-diagnosis.md", prompts["debug#1"])
 
 
 if __name__ == "__main__":

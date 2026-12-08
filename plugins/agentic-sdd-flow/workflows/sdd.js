@@ -208,7 +208,10 @@ const sha = (label) => agent(
 // The one thing agents can share in this harness is a file. The pack is produced once in Analyze and
 // replaces the project graph / package / endpoint / test-home orientation each agent would otherwise redo.
 let contextPack = ''
-const JOURNAL = `${projectDir}/.superpowers/sdd/journal.md`
+// Reports, diagnoses and patches stay in the main checkout, so they outlive a task's worktree.
+const SDD_DIR = `${projectDir}/.superpowers/sdd`
+const reportOf = (id) => `${SDD_DIR}/task-${id}-report.md`
+const JOURNAL = `${SDD_DIR}/journal.md`
 // The workflow script cannot touch the filesystem, so the shared state lives in files the agents write:
 // the pack (orientation, written once) and the journal (an append-only line per agent — what it did and
 // what it learned that the pack could not predict). Together they are this run's State object; the prompt
@@ -326,7 +329,7 @@ async function runTask(t, ctx) {
     for (let attempt = 0; attempt < 2 && !report; attempt++) {
       const r = await agent(
         `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task key: ${taskKey}.
-         Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${dir}/.superpowers/sdd/task-${t.id}-report.md.
+         Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Report file: ${reportOf(t.id)}.
          ${inherited.length ? `This task depends on ${(t.dependsOn || []).join(', ')}; read their reports before you start rather than reading their code: ${inherited.join(', ')}.` : ''}
          ${TDD}
          Commit on the branch that is already checked out — never create or switch a branch. Write only inside ${dir}.
@@ -388,7 +391,7 @@ async function runTask(t, ctx) {
     head = report.headSha || head
   } else {
     // A test-only or verification-only task has nothing to implement and nothing of its own to review.
-    report = { status: 'done', commits: [], headSha: head, files: t.files, concerns: '', questions: [], reportPath: `${dir}/.superpowers/sdd/task-${t.id}-report.md` }
+    report = { status: 'done', commits: [], headSha: head, files: t.files, concerns: '', questions: [], reportPath: reportOf(t.id) }
     log(`task ${t.id}: kind ${t.kind} — no implementer, no per-task review`)
   }
 
@@ -418,7 +421,7 @@ async function runTask(t, ctx) {
       : `The tests-writer could not get the tests green: ${tests ? tests.summary : 'no report'}.`
     const diagnosis = await agent(
       `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
-       ${symptom} Diagnose to root cause per your agent instructions, write ${dir}/.superpowers/sdd/task-${t.id}-diagnosis.md and return the DIAGNOSIS JSON.`,
+       ${symptom} Diagnose to root cause per your agent instructions, write ${SDD_DIR}/task-${t.id}-diagnosis.md and return the DIAGNOSIS JSON.`,
       { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}` })
     if (diagnosis && diagnosis.confidence !== 'low') {
       phase('Fix')
@@ -452,7 +455,7 @@ async function runTask(t, ctx) {
   // In light mode, and for tasks that produced no production diff, the whole-branch final review is the only gate.
   if (light || t.kind !== 'code') {
     done.push({ task: t.id, rounds: 0, commits: report.commits })
-    return { aborted: false, head }
+    return { aborted: false, head, reportPath: code ? report.reportPath : undefined }
   }
 
   const tddEvidence = ran(report.red)
@@ -524,7 +527,7 @@ async function runTask(t, ctx) {
       const diagnosis = await agent(
         `${RULES_PREAMBLE}${PACK()}Working directory: ${dir}. Project: ${project}. Task ${t.id}: ${t.title}. Brief: ${t.briefPath}. Implementer report: ${report.reportPath}.
          The last fix round closed none of these review findings:\n${blocking.map(describe).join('\n')}
-         Find out why (wrong root cause, wrong file, a test pinning the old behaviour, a finding that is not real) per your agent instructions, write ${dir}/.superpowers/sdd/task-${t.id}-r${round}-diagnosis.md and return the DIAGNOSIS JSON.`,
+         Find out why (wrong root cause, wrong file, a test pinning the old behaviour, a finding that is not real) per your agent instructions, write ${SDD_DIR}/task-${t.id}-r${round}-diagnosis.md and return the DIAGNOSIS JSON.`,
         { agentType: AGENT.debugger, schema: DIAGNOSIS, label: `debug#${t.id}.${round}` })
       if (diagnosis) {
         diagnosisNote = `Diagnosis (${diagnosis.confidence}): ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Verify with: ${diagnosis.verification}.`

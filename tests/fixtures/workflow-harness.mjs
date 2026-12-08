@@ -1,15 +1,19 @@
-// Runs a Workflow script with stubbed runtime globals: `agent` answers from a scripted list keyed by agentType.
+// Runs a Workflow script with stubbed runtime globals: `agent` answers from a scripted list keyed by label
+// (`byLabel`, checked first) or by agentType; the last answer of a list repeats.
 import fs from 'node:fs'
 
 const [, , scriptPath, scenarioPath] = process.argv
 const scenario = JSON.parse(fs.readFileSync(scenarioPath, 'utf8'))
 const source = fs.readFileSync(scriptPath, 'utf8').replace(/^export const meta = \{[\s\S]*?\n\}\n/m, '')
 const calls = []
-const queues = Object.fromEntries(Object.entries(scenario.answers || {}).map(([k, v]) => [k, [...v]]))
+const copy = (lists) => Object.fromEntries(Object.entries(lists || {}).map(([k, v]) => [k, [...v]]))
+const queues = copy(scenario.answers)
+const labelQueues = copy(scenario.byLabel)
 const agent = async (prompt, opts = {}) => {
   const key = opts.agentType || 'default'
-  calls.push({ agentType: key, label: opts.label || '', prompt })
-  const queue = queues[key] || []
+  const label = opts.label || ''
+  calls.push({ agentType: key, label, prompt })
+  const queue = labelQueues[label] || queues[key] || []
   return queue.length > 1 ? queue.shift() : (queue[0] ?? null)
 }
 const parallel = async (thunks) => Promise.all(thunks.map(t => t()))
