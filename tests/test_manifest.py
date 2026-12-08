@@ -499,7 +499,7 @@ class Tiers(unittest.TestCase):
 
     def test_shas_ride_on_the_reports_instead_of_their_own_agents(self):
         text = self.sdd()
-        self.assertLessEqual(text.count("await sha("), 3, "a git rev-parse per task per round was 35 % of the workflow's tokens; the survivors are fallbacks only")
+        self.assertLessEqual(text.count("await sha("), 4, "a git rev-parse per task per round was 35 % of the workflow's tokens; the survivors are fallbacks only")
         self.assertIn("report.headSha", text)
         self.assertIn("tests.headSha", text)
         self.assertIn("baseSha: { type: 'string' }", text, "the analyze agent already runs Bash: it returns the base SHA")

@@ -797,6 +797,24 @@ const settleGates = (r) => {
   if (r.crap) settled.crap = !gateNotRun('coverage') && GATE_STATES.includes(r.crap) ? r.crap : 'not run'
   return settled
 }
+// A rerun narrowed to the gap files speaks for the whole branch only where the first run's failure was all in
+// those files: a gate it could not run, or one whose failure was not listed line by line, keeps the first state.
+const mergeGates = (first, rerun) => {
+  const merged = { reason: '' }, kept = []
+  for (const [gate, list] of [['coverage', 'uncovered'], ['mutation', 'survivors'], ['crap', null]]) {
+    const a = first[gate], b = rerun[gate]
+    if (a === undefined && b === undefined) continue
+    if (list) merged[list] = b === 'not run' || a === 'not run' ? first[list] : rerun[list]
+    if (a === undefined || a === 'not run' || b === undefined || b === 'not run') { merged[gate] = a || 'not run'; kept.push(gate); continue }
+    const listed = list && !(a === 'fail' && !first[list].length)
+    merged[gate] = listed || b === 'fail' ? b : a
+    if (merged[gate] === a && a !== 'pass') kept.push(gate)
+  }
+  const parts = (text) => String(text || '').split('; ').filter(Boolean)
+  const reasons = [...parts(rerun.reason), ...(kept.some(g => merged[g] !== 'pass') ? parts(first.reason) : [])]
+  merged.reason = reasons.filter((r, i) => reasons.indexOf(r) === i).join('; ')
+  return merged
+}
 let gateFindings = []
 if (!aborted && noGateCommands) {
   gates = { coverage: 'not run', mutation: 'not run', reason: 'pack has no gate commands' }
@@ -821,17 +839,21 @@ if (!aborted && noGateCommands) {
     if (!gap || gap.status === 'blocked') {
       rulings.push({ stage: 'gates', status: gap ? 'gap_tests_blocked' : 'gap_tests_no_report', note: gap ? gap.summary : 'gap-tests agent returned nothing' })
     } else {
-      finalHead = gap.headSha || finalHead
+      finalHead = gap.headSha || await sha('gap-head')
       phase('Quality gates')
       const files = [...new Set([...first.survivors, ...first.uncovered].map(g => g.file))]
       const rerun = await agent(gatePrompt(runBase, finalHead, files), { schema: GATES, label: 'gates.rerun' })
-      measured = rerun ? settleGates(rerun) : { ...first, reason: [first.reason, 'the gate rerun returned nothing'].filter(Boolean).join('; ') }
+      measured = rerun ? mergeGates(first, settleGates(rerun)) : { ...first, reason: [first.reason, 'the gate rerun returned nothing'].filter(Boolean).join('; ') }
     }
   }
   // What the gap-tests wave left open goes to the final review as important findings.
+  const unlisted = (gate, list, what) => measured[gate] === 'fail' && !measured[list].length
+    ? [{ file: GATE_OUT, issue: `${what} gate failed without listing the lines: ${measured.reason || 'see the gate report'}` }] : []
   gateFindings = [
     ...measured.survivors.map(m => ({ file: m.file, line: m.line, issue: `surviving mutant${m.mutator ? ` (${m.mutator})` : ''}: no test fails when this changed line is mutated` })),
     ...measured.uncovered.map(u => ({ file: u.file, line: u.line, issue: 'changed line no test covers' })),
+    ...unlisted('coverage', 'uncovered', 'diff coverage'),
+    ...unlisted('mutation', 'survivors', 'mutation'),
     ...(measured.crap === 'fail' ? [{ file: GATE_OUT, issue: `complexity gate failed on a changed method: ${measured.reason || 'see the gate report'}` }] : [])]
     .map((f, i) => ({ id: `G${i + 1}`, file: f.file, ...(Number.isInteger(f.line) ? { line: f.line } : {}), severity: 'important', kind: 'defect', issue: f.issue }))
   gates = { ...measured, findings: gateFindings }

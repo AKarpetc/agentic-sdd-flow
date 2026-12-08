@@ -663,6 +663,56 @@ class QualityGates(unittest.TestCase):
         })
         self.assertEqual(result["gates"]["coverage"], "fail")
 
+    GAP_DONE = {"status": "done", "summary": "Passed 5", "headSha": "h2"}
+
+    def test_a_narrowed_rerun_keeps_a_complexity_failure_it_did_not_measure(self):
+        first = {**GATE_PASS, "mutation": "fail", "crap": "fail", "reason": "crap 42 on B.Calc",
+                 "survivors": [{"file": "src/A.cs", "line": 3}]}
+        result, calls = self.run_one_task(self.args(), {
+            "gates": [first], "gap-tests": [self.GAP_DONE], "gates.rerun": [{**GATE_PASS, "crap": "pass"}]})
+        gates = result["gates"]
+        self.assertEqual((gates["coverage"], gates["mutation"], gates["crap"]), ("pass", "pass", "fail"))
+        self.assertIn("crap 42 on B.Calc", gates["reason"])
+        self.assertEqual(len(gates["findings"]), 1)
+        self.assertIn("crap 42 on B.Calc", [c["prompt"] for c in calls if c["label"] == "final-review"][0])
+
+    def test_a_rerun_that_cannot_run_keeps_the_first_survivors_as_findings(self):
+        survivors = [{"file": "src/A.cs", "line": 3}, {"file": "src/A.cs", "line": 9}]
+        result, calls = self.run_one_task(self.args(), {
+            "gates": [{**GATE_PASS, "mutation": "fail", "survivors": survivors}],
+            "gap-tests": [self.GAP_DONE],
+            "gates.rerun": [{**GATE_PASS, "coverage": "not run", "mutation": "not run", "reason": "budget"}]})
+        gates = result["gates"]
+        self.assertEqual(gates["mutation"], "fail")
+        self.assertEqual(gates["coverage"], "pass")
+        self.assertEqual(gates["survivors"], survivors)
+        self.assertIn("budget", gates["reason"])
+        self.assertEqual([(f["file"], f["line"]) for f in gates["findings"]], [("src/A.cs", 3), ("src/A.cs", 9)])
+        self.assertIn("src/A.cs:3", [c["prompt"] for c in calls if c["label"] == "final-review"][0])
+
+    def test_a_narrowed_rerun_never_passes_a_gate_the_first_run_could_not_run(self):
+        first = {**GATE_PASS, "coverage": "not run", "mutation": "fail",
+                 "reason": "coverage: integration tests need a database", "survivors": [{"file": "src/A.cs", "line": 3}]}
+        result, _ = self.run_one_task(self.args(), {
+            "gates": [first], "gap-tests": [self.GAP_DONE], "gates.rerun": [GATE_PASS]})
+        self.assertEqual((result["gates"]["coverage"], result["gates"]["mutation"]), ("not run", "pass"))
+        self.assertIn("integration tests need a database", result["gates"]["reason"])
+
+    def test_a_coverage_failure_without_listed_lines_is_an_important_finding(self):
+        result, calls = self.run_one_task(self.args(), {
+            "gates": [{**GATE_PASS, "coverage": "fail", "reason": "diff coverage 61% < 80%"}]})
+        self.assertNotIn("gap-tests", [c["label"] for c in calls])
+        self.assertEqual([f["severity"] for f in result["gates"]["findings"]], ["important"])
+        self.assertIn("diff coverage 61% < 80%", result["gates"]["findings"][0]["issue"])
+
+    def test_a_gap_tests_report_without_a_head_asks_git_for_it(self):
+        survivor = {**GATE_PASS, "mutation": "fail", "survivors": [{"file": "src/A.cs", "line": 12}]}
+        result, calls = self.run_one_task(self.args(), {
+            "gates": [survivor], "gap-tests": [{"status": "done", "summary": "Passed 5"}],
+            "gap-head": [{"sha": "h7"}], "gates.rerun": [GATE_PASS]})
+        self.assertIn("b0..h7", [c["prompt"] for c in calls if c["label"] == "gates.rerun"][0])
+        self.assertEqual(result["range"], "b0..h7")
+
     def test_review_mode_runs_the_gates_when_the_pack_has_commands(self):
         args = {**ReviewMode.args(self), "roles": {**ROLES, "gapTests": "pack:gap"}, "commands": COMMANDS,
                 "packRoot": "/pack"}
