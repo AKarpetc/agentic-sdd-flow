@@ -289,6 +289,8 @@ class Delegation(unittest.TestCase):
     """The contract names every specialist a top-level session must hand a whole job to."""
 
     WORKFLOW_INTERNAL = {"design-simplicity", "design-scalability", "design-boundaries", "design-judge"}
+    # Core fallbacks for a workflow role; a pack's contract names its own agent for the job.
+    ROLE_FALLBACKS = {"implementer"}
 
     def section(self):
         text = read(os.path.join(_paths.DOTNET_RULES, "RULES-CONTRACT.md"))
@@ -297,7 +299,7 @@ class Delegation(unittest.TestCase):
 
     def test_every_dispatchable_agent_is_in_the_table(self):
         section = self.section()
-        agents = {os.path.basename(p)[:-3] for p in markdown_files("agents")} - self.WORKFLOW_INTERNAL
+        agents = {os.path.basename(p)[:-3] for p in markdown_files("agents")} - self.WORKFLOW_INTERNAL - self.ROLE_FALLBACKS
         missing = {a for a in agents if "`%s`" % a not in section}
         self.assertEqual(missing, set())
 
@@ -529,6 +531,20 @@ class Tiers(unittest.TestCase):
         tests_writer = read(os.path.join(DOTNET, "agents", "tests-writer.md"))
         self.assertIn("git rev-parse HEAD", tests_writer)
         self.assertIn("Cut the padding", tests_writer)
+
+    def test_the_task_agents_work_test_first(self):
+        core = read(os.path.join(CORE, "agents", "implementer.md"))
+        dotnet = read(os.path.join(DOTNET, "agents", "dotnet-implementer.md"))
+        for text in (core, dotnet):
+            self.assertIn("test green before change", text)
+            self.assertIn('"red": {', text)
+            self.assertIn('"green": {', text)
+            self.assertIn('"acIds"', text)
+            self.assertIn("Commit on the branch that is already checked out", text)
+            self.assertIn("contradictions", text)
+            self.assertNotIn("Do not write tests", text)
+        self.assertEqual(re.findall(r"dotnet|roslyn|nuget|csproj|xunit", core, re.IGNORECASE), [])
+        self.assertIn("roslyn-query.py", dotnet)
 
     def test_agents_share_one_context_pack_instead_of_re_deriving(self):
         text = self.sdd()
