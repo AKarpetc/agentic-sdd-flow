@@ -50,7 +50,7 @@
         "roles": {
           "type": "object",
           "additionalProperties": { "type": "string" },
-          "description": "Overrides for workflow roles (implementer, reviewer, testsWriter, etc.)."
+          "description": "Overrides for workflow roles (implementer, reviewer, tests, gapTests, verifier, …)."
         },
         "extraReviewers": {
           "type": "array",

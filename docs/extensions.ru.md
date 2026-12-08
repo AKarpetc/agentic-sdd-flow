@@ -7,7 +7,7 @@
 
 | Точка | Значение | Когда срабатывает |
 |---|---|---|
-| `roles.<role>` | одно имя на роль (`implementer`, `reviewer`, `tests`, `verifier`, `debugger`, `planReviewer`, `reconciler`, `security`) | заменяет агента пакета или ядра в этой роли |
+| `roles.<role>` | одно имя на роль (`implementer`, `reviewer`, `tests`, `gapTests`, `verifier`, `debugger`, `planReviewer`, `reconciler`, `security`) | заменяет агента пакета или ядра в этой роли |
 | `extraReviewers` | список агентов | ревьюят рядом с ревьюером пакета в каждой фазе ревью; их находки получают префикс `X<n>-`, дубли (тот же файл, строка и суть) объединяются, все проходят `findings-verifier` |
 | `finalReview` | один скил или workflow | предлагается в отчёте вместо итогового ревью пакета, когда пользователь просит итоговое ревью |
 | `onDone` | список скилов или workflow | предлагаются в отчёте после `done` (открыть merge request, развернуть превью, …) |

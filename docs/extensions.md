@@ -7,7 +7,7 @@ A repository plugs its own skills, agents and workflows into the flow through `e
 
 | Point | Value | When it runs |
 |---|---|---|
-| `roles.<role>` | one name per role (`implementer`, `reviewer`, `tests`, `verifier`, `debugger`, `planReviewer`, `reconciler`, `security`) | replaces the pack's or the core's agent for that role |
+| `roles.<role>` | one name per role (`implementer`, `reviewer`, `tests`, `gapTests`, `verifier`, `debugger`, `planReviewer`, `reconciler`, `security`) | replaces the pack's or the core's agent for that role |
 | `extraReviewers` | list of agents | review next to the pack reviewer in every review phase; their findings get an `X<n>-` id prefix, duplicates (same file, line and issue) merge, and all of them go through `findings-verifier` |
 | `finalReview` | one skill or workflow | offered in the stop report instead of the pack's final review, when the user asks for a final review |
 | `onDone` | list of skills or workflows | offered in the stop report after `done` (open a merge request, deploy a preview, …) |

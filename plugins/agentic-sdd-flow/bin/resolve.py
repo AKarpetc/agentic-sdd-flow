@@ -28,6 +28,7 @@ DEFAULT_PRIORITIES = {
 }
 
 CORE_FALLBACK_ROLES = {
+    "implementer": "agentic-sdd-flow:implementer",
     "verifier": "agentic-sdd-flow:findings-verifier",
     "debugger": "agentic-sdd-flow:debugger",
     "planReviewer": "agentic-sdd-flow:plan-reviewer",
@@ -126,7 +127,7 @@ def select_pack(project_dir, packs, forced_pack=None):
 
 
 def resolve_roles(pack, extensions):
-    """Merge roles: repo extensions -> pack manifest -> core fallback."""
+    """Merge roles: repo extensions -> pack manifest -> core fallback; gapTests falls back to tests."""
     roles = dict(CORE_FALLBACK_ROLES)
     pack_roles = pack.get("roles") if isinstance(pack.get("roles"), dict) else {}
     for role, agent in pack_roles.items():
@@ -135,6 +136,8 @@ def resolve_roles(pack, extensions):
     for role, agent in (extensions.get("roles") or {}).items():
         if isinstance(agent, str) and agent.strip():
             roles[role] = agent.strip()
+    if not roles.get("gapTests") and roles.get("tests"):
+        roles["gapTests"] = roles["tests"]
 
     missing = [role for role in REQUIRED_ROLES if not roles.get(role)]
     if missing:

@@ -117,6 +117,28 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(data["roles"]["implementer"], "asf-python:impl")
         self.assertEqual(data["extensions"]["extraReviewers"], ["sec-audit"])
 
+    def test_gap_tests_comes_from_the_repo_then_the_pack_then_the_tests_role(self):
+        self._make_pack("asf-dotnet", ["*.sln"], roles={"implementer": "asf-dotnet:impl", "reviewer": "asf-dotnet:rev",
+                                                        "tests": "asf-dotnet:tests"})
+        self._make_pack("asf-python", ["pyproject.toml"], roles={"reviewer": "asf-python:rev",
+                                                                 "gapTests": "asf-python:gap"})
+        self._write("dn/App.sln", "")
+        self._write("py/pyproject.toml", "")
+        packs = os.path.join(self.tmp, "packs")
+
+        dotnet = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "dn"), "--packs-dir", packs]).stdout)
+        self.assertEqual(dotnet["roles"]["tests"], "asf-dotnet:tests")
+        self.assertEqual(dotnet["roles"]["gapTests"], "asf-dotnet:tests")
+
+        python = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "py"), "--packs-dir", packs]).stdout)
+        self.assertEqual(python["roles"]["gapTests"], "asf-python:gap")
+        self.assertNotIn("tests", python["roles"])
+        self.assertEqual(python["roles"]["implementer"], "agentic-sdd-flow:implementer")
+
+        self._write("py/.claude/agentic-sdd-flow.json", json.dumps({"extensions": {"roles": {"gapTests": "team-gap"}}}))
+        repo = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "py"), "--packs-dir", packs]).stdout)
+        self.assertEqual(repo["roles"]["gapTests"], "team-gap")
+
     def test_check_extensions_valid_and_typo_suggestion(self):
         self._make_pack("asf-dotnet", ["*.sln"])
         proj = os.path.join(self.tmp, "proj3")
