@@ -112,7 +112,7 @@ If a third production file opens, or brainstorming concludes the change is not b
    and tell it to run `python3 <coreRoot>/bin/trace.py --spec <spec> --plan <plan>`; apply its critical and
    important findings yourself. When it approves, pass `skipPlanReview: true`.
 4. `Workflow({ name: 'asf-python:py-sdd', args: { ...workflowArgs, project, projectDir, plan, taskKey, spec, skipPlanReview: true } })`.
-   Independent tasks run in parallel waves of up to `min(maxParallel, packMaxParallel)`. If the runtime does not
+   On a plan of six tasks or more, independent tasks run in parallel waves of up to `min(maxParallel, packMaxParallel)`. If the runtime does not
    know the name, the pack was installed during this session: ask the user to restart Claude Code. Continue at step
    4 (run state and resume).
 

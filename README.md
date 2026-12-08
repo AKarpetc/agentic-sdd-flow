@@ -185,6 +185,7 @@ roles, wording, traceability and gate settings and the repository's parallelism 
 | `text` | the pack's `workflowText`, the language-specific wording of the prompts |
 | `extensions` | `{ extraReviewers }` from the repository config; they review next to the pack reviewer |
 | `packMaxParallel` | the pack's `maxParallel`; independent tasks run in waves of up to `min(maxParallel ?? 3, packMaxParallel)` |
+| `waves` | `'auto'` (default) runs parallel waves only on a plan of six tasks or more, otherwise one task at a time in the main checkout with no worktree and no integrate agent; `'always'` or `'never'` decides regardless of the count |
 | `maxParallel` | the repository's `maxParallel`, when set |
 | `spec` | spec with `AC-n` acceptance criteria; Analyze returns the ids, and a spec without any stops the run before Implement |
 | `requireAc` | `false` lets a spec without AC ids through (default `true` when `spec` is given) |

@@ -1,7 +1,7 @@
 export const meta = {
   name: 'swift-sdd',
   description: 'Execute an implementation plan: test-first implementation, review, verify findings, bounded fix loop, final review',
-  whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill, which passes roles from bin/resolve.py; a pack alias (<pack>:<language>-sdd) carries the pack\'s roles and wording itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature. Independent plan tasks run in waves of up to min(args.maxParallel ?? 3, args.packMaxParallel), each in its own worktree; args.resume = { approved: [{ id, commits }], head, base?, patches? } skips tasks a stopped run already approved and hands a stopped task its patch. With args.spec, Analyze returns the AC- ids and the run stops before Implement when the spec has none (args.requireAc = false lets it through); args.coreRoot (this plugin\'s root) lets the plan and final reviewers run bin/trace.py with args.acTag (the pack\'s tag pattern) and args.testGlobs. args.commands.coverageDiff / mutationDiff run as the Quality gates phase after the last task, with {packRoot} = args.packRoot, within args.gateMinutes (default 15) per gate; the result carries gates. In standard mode a small code task, test-first and green on its first report, with no path under args.risk contract/migration/store/infra globs, skips its per-task review (args.taskReview = "always" keeps it).',
+  whenToUse: 'After brainstorming + writing-plans produced a plan file. Usually launched by a language pack\'s entry skill, which passes roles from bin/resolve.py; a pack alias (<pack>:<language>-sdd) carries the pack\'s roles and wording itself. mode: "review" gates a branch somebody else already wrote (no plan, no tasks), "light" a small single-project change, "standard" (default) a feature. Independent plan tasks run in waves of up to min(args.maxParallel ?? 3, args.packMaxParallel), each in its own worktree, when the plan has six tasks or more (args.waves = "always" | "never" overrides); args.resume = { approved: [{ id, commits }], head, base?, patches? } skips tasks a stopped run already approved and hands a stopped task its patch. With args.spec, Analyze returns the AC- ids and the run stops before Implement when the spec has none (args.requireAc = false lets it through); args.coreRoot (this plugin\'s root) lets the plan and final reviewers run bin/trace.py with args.acTag (the pack\'s tag pattern) and args.testGlobs. args.commands.coverageDiff / mutationDiff run as the Quality gates phase after the last task, with {packRoot} = args.packRoot, within args.gateMinutes (default 15) per gate; the result carries gates. In standard mode a small code task, test-first and green on its first report, with no path under args.risk contract/migration/store/infra globs, skips its per-task review (args.taskReview = "always" keeps it).',
   phases: [
     { title: 'Analyze', detail: 'split the plan into task briefs' },
     { title: 'Plan review', detail: 'plan-reviewer gates the plan against the spec and the conventions' },
@@ -775,7 +775,12 @@ const settleTask = (t, outcome, patch) => {
 // Waves keep plan order: a task joins the current wave only when no task in it depends on it or is depended on by
 // it, and it shares no file with them. A test-only or verification-only task works on what came before it, so it
 // starts a wave of its own.
-const maxParallel = Math.max(1, Math.min(Number(workflowArgs.maxParallel ?? 3) || 1, Number(workflowArgs.packMaxParallel ?? Infinity) || 1))
+// args.waves: 'auto' (default) runs parallel waves only on a plan of WAVE_MIN_TASKS or more, where the time saved
+// outweighs the worktrees and the integrate agent; 'always' and 'never' decide regardless of the count.
+const WAVE_MIN_TASKS = 6
+const wavesMode = ['always', 'never'].includes(String(workflowArgs.waves).toLowerCase()) ? String(workflowArgs.waves).toLowerCase() : 'auto'
+const parallelWaves = wavesMode === 'always' || (wavesMode === 'auto' && tasks.length >= WAVE_MIN_TASKS)
+const maxParallel = !parallelWaves ? 1 : Math.max(1, Math.min(Number(workflowArgs.maxParallel ?? 3) || 1, Number(workflowArgs.packMaxParallel ?? Infinity) || 1))
 const planWaves = (list) => list.reduce((acc, t) => {
   const current = acc[acc.length - 1]
   const fits = current && current.length < maxParallel && t.kind === 'code'

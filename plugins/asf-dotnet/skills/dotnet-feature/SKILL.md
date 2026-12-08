@@ -159,7 +159,7 @@ a finished branch instead of three per plan task.
 4. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { ...workflowArgs, project, projectDir, plan, taskKey, spec, skipPlanReview: true } })`.
    (This skill's instructions are the user's opt-in for the Workflow tool.) If the runtime reports the name
    as unknown, the plugin was installed during this session — ask the user to restart Claude Code, then retry.
-   Independent tasks run in parallel waves of up to `min(maxParallel, packMaxParallel)`; the quality gates
+   On a plan of six tasks or more, independent tasks run in parallel waves of up to `min(maxParallel, packMaxParallel)`; the quality gates
    run after the last task within `gateMinutes`. Continue at step 4 (run state and resume).
 
 ## 3d. `deep` — the design pipeline first

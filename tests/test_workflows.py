@@ -537,8 +537,10 @@ class Waves(unittest.TestCase):
     """Independent tasks run together, each in its own worktree, and land on the branch in plan order."""
 
     run_workflow = ReviewMode.run_workflow
-    args = PlanMode.args
     analysis = PlanMode.analysis
+
+    def args(self, **extra):
+        return PlanMode.args(self, **{"waves": "always", **extra})
 
     def integration(self, head, integrated, rerun=(), patches=None, commits=None):
         return {"head": head, "integrated": list(integrated), "rerun": list(rerun), "patches": patches or {},
@@ -735,6 +737,43 @@ AC_PATTERN = '\\[Trait\\("AC",\\s*"(AC-\\d+)"\\)\\]'
 GATE_PASS = {"coverage": "pass", "mutation": "pass", "reason": "", "survivors": [], "uncovered": []}
 COMMANDS = {"coverageDiff": "cover {repo} --base {base} --out {out}/cov",
             "mutationDiff": "python3 {packRoot}/mutate.py --repo {repo} --base {base} --out {out}"}
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class WaveMode(unittest.TestCase):
+    """Parallel waves pay for their worktrees and integrate agents only on a plan of six tasks or more."""
+
+    run_workflow = ReviewMode.run_workflow
+    analysis = PlanMode.analysis
+    args = PlanMode.args
+
+    def run_plan(self, count, **extra):
+        integrations = {"integrate#%s" % ",".join(str(i) for i in ids): [Waves.integration(self, "i%d" % ids[-1], ids)]
+                        for ids in ([1, 2, 3], [4, 5, 6], [1, 2])}
+        return self.run_workflow(SDD, self.args(**extra), {
+            "default": [self.analysis(*[task(i) for i in range(1, count + 1)])],
+            "pack:impl": [report("h1", "/tmp/p/r.md")],
+            "pack:rev": [APPROVED],
+        }, by_label=integrations)
+
+    def test_a_plan_below_six_tasks_runs_one_task_per_wave_without_worktrees(self):
+        result, calls = self.run_plan(5)
+        self.assertEqual(result["waves"], [[1], [2], [3], [4], [5]])
+        self.assertFalse([c for c in calls if c["label"].startswith("integrate")])
+        self.assertFalse([c for c in calls if "worktree add" in c["prompt"]])
+        self.assertEqual(result["status"], "done", result["rulings"])
+
+    def test_a_plan_of_six_tasks_runs_parallel_waves(self):
+        result, calls = self.run_plan(6)
+        self.assertEqual(result["waves"], [[1, 2, 3], [4, 5, 6]])
+        self.assertEqual([c["label"] for c in calls if c["label"].startswith("integrate")],
+                         ["integrate#1,2,3", "integrate#4,5,6"])
+
+    def test_never_and_always_override_the_task_count(self):
+        result, _ = self.run_plan(6, waves="never")
+        self.assertEqual(result["waves"], [[i] for i in range(1, 7)])
+        result, _ = self.run_plan(2, waves="always")
+        self.assertEqual(result["waves"], [[1, 2]])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
