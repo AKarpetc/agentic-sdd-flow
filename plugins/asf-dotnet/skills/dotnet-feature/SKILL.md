@@ -27,49 +27,60 @@ picked in one line before you start work.
 - **Description**: the rest of the arguments.
 - **Forced tier** (optional): `--tier quick|light|standard|deep` anywhere in the arguments, or the user
   saying "just do it" / "full review please". An explicit tier always wins over the gate.
+- **Resolve output**: when `/agentic-sdd-flow:feature` handed over, reuse its `bin/resolve.py` output. Called
+  directly, run it once, with the core root named in the `<core-contract>` block ("agentic-sdd-flow plugin
+  root"):
+  `python3 <coreRoot>/bin/resolve.py --project-dir <projectDir> --pack asf-dotnet --pack-tag '<asf-pack … />'`.
+  It gives `coreRoot`, `pack.manifest`, `routing` and `workflowArgs` — the pack's roles, wording, gate
+  commands, AC tag, test globs and parallelism, ready to spread into every workflow call below.
 
 ## 2. Size the change, then **propose the route** — do not just pick one
 
-Answer the five questions in [references/sizing.md](references/sizing.md) from the brief plus a **budgeted**
-look at the repository: 🔴 **at most two tool calls, then the sizing block** (for example one
-`roslyn-query.py <project> get_endpoint_map` and one Grep for the symbol the brief names). A brief that names
-a migration, an external contract or several services answers those questions by itself; reading the
-services is the work of the route you pick, not of the gate — the gate must be cheaper than the work.
+🔴 **The gate spends at most two tool calls, then the sizing block.** The first is the sizing script:
 
-Then **present three routes with what each costs, recommend one, and say why** — in this shape, at most
+```
+python3 <coreRoot>/bin/size.py --pack-manifest <pack.manifest> --project-dir <projectDir> \
+  --brief '<description>' [--plan <plan.md>] [--cap <routing.maxAutoTier>]
+```
+
+It counts production files, projects and the pack's risk globs ([references/sizing.md](references/sizing.md))
+and prints `{ signals, route, ambiguous, candidates?, capped_from?, reasons }`. `route` is the recommendation:
+`quick` → A, `mix` → B, `standard` or `deep` → C.
+
+- `ambiguous` false → take `route`; no judgement of yours.
+- `ambiguous` true → choose between the two `candidates` only, by the Specification question in sizing.md;
+  the second tool call may be one lookup that settles it (one Grep for the symbol the brief names, or
+  `roslyn-query.py <project> get_endpoint_map`).
+- `capped_from` → the signals asked for more than `routing.maxAutoTier`: recommend that route in one line,
+  say what it would buy, and continue at `route` until the user answers.
+- Quote `reasons` in the Sizing line.
+
+Reading the services is the work of the route you pick, not of the gate — the gate must be cheaper than the
+work. Then **present three routes with what each costs, recommend one, and say why** — in this shape, at most
 ten lines, before any work starts:
 
 ```
-Sizing: 3 files, one internal endpoint, no store, no contract, behaviour specified.
-  A. superpowers      brainstorming → TDD in this session, no plugin agent   ≈ $2–4,  4–8 min   ← recommended
-  B. mix              A, then the plugin's verified review gate on the branch ≈ $6–10, 12–20 min
+Sizing (size.py): 4 production files, one project, no risk path — mix, not ambiguous.
+  A. superpowers      brainstorming → TDD in this session, no plugin agent   ≈ $2–4,  4–8 min
+  B. mix              A, then the plugin's verified review gate on the branch ≈ $6–10, 12–20 min   ← recommended
   C. agentic (light)  plan → dotnet-sdd, implement/tests per task + review    ≈ $9–14, 20–25 min
-Recommended A: the rules gate runs either way through the hooks, and on this size the measured
-difference between A and C was cost only — same files, same tests. Say B or C to override.
+Recommended B: one service, but a controller others call changes; the review, the defect floor and the
+verifier are what B adds over A. Say A or C to override.
 ```
-
-**Recommend by the table below** — it is what the measurements support, not a preference:
-
-| The change | Recommend | Why |
-|---|---|---|
-| one or two files, behaviour specified | **A `superpowers`** | measured parity with the plugin on the simple task at a third of the cost |
-| inside one service: several files, new types, state, an internal endpoint | **B `mix`** | the flow that writes code fastest, plus the one thing it has no equivalent for — a verified review with the defect floor |
-| a data store, a migration on existing rows, an external contract (gRPC, public endpoint, published event), two or more projects, new infrastructure | **C `agentic`** (`standard`, or `deep` when the design itself is open) | a plan, a per-task gate and a design record are worth their price only where a mistake reaches another team |
-| the brief contradicts the repository (a doc, an ADR, a test, CI, a consumer note) | any route **plus** `evidence-reconciler` first | never let a route decide a contradiction |
 
 Rules for the proposal:
 
-- 🔴 **A repository's routing policy outranks the table.** `routing` in `.claude/agentic-sdd-flow.json`
-  (`default`, `maxAutoTier`) is injected into your context as a `<routing-policy>` block. Where it is set,
-  `default` is what you take unless the brief demands more, and you **never** route above `maxAutoTier`
-  on your own judgement — recommend the higher route in one line, say what it would buy, and continue at
-  the ceiling until the user answers. The policy never suspends a mandatory route (review →
-  `dotnet-code-review`, test authoring → `tests-writer`, contradiction → `evidence-reconciler`) and never
-  suspends the rules. **It does not forbid agents, only routes**: handing one job to the agent that owns it
-  — `tests-writer`, `code-reviewer`, `dotnet-architect` or the `architecture-design` workflow for a design
-  question, `debugger` for a root cause — is allowed at any tier when the work needs it; what the ceiling
-  stops is buying a plan-driven workflow's whole agent chain for the ticket unasked.
+- 🔴 **A repository's routing policy outranks the script.** `routing` in `.claude/agentic-sdd-flow.json`
+  (`default`, `maxAutoTier`) is injected into your context as a `<routing-policy>` block and comes back in the
+  resolve output. Where it is set, `default` is what you take unless the signals demand more, and you
+  **never** route above `maxAutoTier` on your own judgement. The policy never suspends a mandatory route
+  (review → `dotnet-code-review`, test authoring → `tests-writer`, contradiction → `evidence-reconciler`)
+  and never suspends the rules. **It does not forbid agents, only routes**: handing one job to the agent that
+  owns it — `tests-writer`, `code-reviewer`, `dotnet-architect` or the `architecture-design` workflow for a
+  design question, `debugger` for a root cause — is allowed at any tier when the work needs it; what the
+  ceiling stops is buying a plan-driven workflow's whole agent chain for the ticket unasked.
 - **The user's answer wins**, including "just do it" (→ A) and `--tier quick|light|standard|deep` (→ that route).
+  `light` comes only this way: the script never returns it.
 - **Non-interactive or headless run** (no human to answer, a benchmark, a `-p` session): take the
   recommendation, state it in one line, continue. Never block on the menu.
 - **Estimates come from [sizing.md](references/sizing.md)**, which carries the measured numbers. Do not invent
@@ -78,6 +89,7 @@ Rules for the proposal:
   - A → B when the change turns out to touch a third production file or a behaviour another service reads;
   - B → C when a task needs a migration, a contract change, or the review finds a `critical`;
   - C → `deep` **only with the user's word**.
+  Rerunning `size.py --plan` on a plan you wrote is such evidence.
 - De-escalation mid-run is not allowed: once the design pipeline has run, its spec is executed.
 
 🔴 **When the brief contradicts the repository, nobody picks a side.** If the budgeted look (or
@@ -90,6 +102,27 @@ at the root and correct the stale comment/doc. `code` or `undecided` → the bri
 split: show the evidence table to the user and **stop until they rule** — never "fix" an ADR, a CI
 assertion or a consumer contract to match a ticket. Inside `dotnet-sdd` this happens on its own
 (Reconcile phase; the workflow returns `status: 'contradiction'` for you to act on).
+
+## Acceptance criteria, plan tasks and tests
+
+Every route that writes a design or a spec (brainstorming in 3q, 3m and 3s, the spec of 3d) ends it with an
+**`## Acceptance criteria`** section: one list item per criterion, numbered, in EARS form —
+
+```
+## Acceptance criteria
+- AC-1: When <trigger>, the <system> shall <response>.
+- AC-2: While <state>, the <system> shall <response>.
+- AC-3: If <unwanted condition>, then the <system> shall <response>.
+- AC-4: The <system> shall <response>.                  (always)
+- AC-5: Where <feature is enabled>, the <system> shall <response>.
+```
+
+- Every plan task carries an `AC:` line naming the criteria it implements (`AC: AC-1, AC-3`); every id of the
+  spec appears on at least one task. The plan reviewer runs `trace.py --plan` and blocks on a missing one.
+- Every test written for a criterion carries its id the pack's way — in .NET `[Trait("AC", "AC-1")]` on the
+  test method (`workflowArgs.acTag` is the pattern the scripts match).
+- Pass the spec to the workflow as `spec`: Analyze stops the run before Implement when it has no `AC-` ids,
+  and the final review reports each criterion without a tagged test as an important finding.
 
 ## Route map
 
@@ -106,14 +139,18 @@ assertion or a consumer contract to match a ticket. Inside `dotnet-sdd` this hap
 A one- or two-file change does not need the plugin's machinery; it needs the plugin's *rules*, and those
 are already in force through the hooks (the injected contract, the write gate on `.cs`/`.csproj`). So:
 
-1. Invoke `superpowers:brainstorming` and let it size the change itself; when it concludes spike or
-   bounded (it will, for a `quick` change), continue with `superpowers:test-driven-development` in this
-   session — red test, code, green, refactor — for every branch the brief names, including the entry point
-   (endpoint, handler) once.
-2. Dispatch **no** plugin agent: no implementer, no `tests-writer`, no reviewer, no workflow. The write gate
+1. Record the branch point: `git -C <projectDir> rev-parse HEAD` → `base`.
+2. Invoke `superpowers:brainstorming` and let it size the change itself; its design carries the
+   `## Acceptance criteria` list. When it concludes spike or bounded (it will, for a `quick` change),
+   continue with `superpowers:test-driven-development` in this session — red test, code, green, refactor —
+   for every criterion, including the entry point (endpoint, handler) once, each test tagged with its id.
+3. Dispatch **no** plugin agent: no implementer, no `tests-writer`, no reviewer, no workflow. The write gate
    rejects a convention violation the moment it is written; the tests are yours to write, under the test
    contract in your context.
-3. Commit as `<TASK-KEY>: <Description>` on the current branch, report the branch, and stop.
+4. Stage the change and trace it before the commit:
+   `python3 <coreRoot>/bin/trace.py --spec <design file> --diff <base> --project-dir <projectDir> --pattern '<workflowArgs.acTag>' --tests <workflowArgs.testGlobs…>`.
+   Each printed `AC-n has no test` gets its test first; exit 0 means every criterion has one.
+5. Commit as `<TASK-KEY>: <Description>` on the current branch, report the branch and "not pushed", and stop.
 
 Measured on the benchmark's simple task (T5, Opus 5): this flow delivers 5/5 with an endpoint test in
 ≈ 4 minutes for ≈ $2; the same change through `light` cost $7 and 16 minutes for the same tree. If a
@@ -125,10 +162,10 @@ fourth production file opens, or brainstorming itself concludes the change is no
 The fastest writer and the gate the writer does not have. Nothing else.
 
 1. Record the branch point first: `git -C <projectDir> rev-parse HEAD` → `base`.
-2. Do the work exactly as in **3q** (brainstorming → `superpowers:test-driven-development`), committing as
-   you go. No implementer, no `tests-writer`, no plan.
-3. Gate it:
-   `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, taskKey, mode: 'review', base, extensions } })`.
+2. Do the work exactly as in **3q** (brainstorming → `superpowers:test-driven-development` → trace),
+   committing as you go. No implementer, no `tests-writer`, no plan.
+3. Gate it, with the design file as `spec` so the final review traces the criteria:
+   `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { ...workflowArgs, project, projectDir, taskKey, mode: 'review', base, spec } })`.
    Review mode has no plan and no tasks: it reviews the whole branch once at full effort, sends every
    critical/important finding and every `defect` through `findings-verifier`, runs one fix wave and a
    scoped re-review, and returns the same result shape as any other run.
@@ -141,9 +178,10 @@ a finished branch instead of three per plan task.
 ## 3l. `light` — plan, then the light workflow
 
 1. Skip `superpowers:brainstorming`. Write the plan yourself as `<plansDir>/<YYYY-MM-DD>-<TASK-KEY>.md`
-   with `### Task N` headings, a Files block and a test line per task — the same shape `writing-plans`
-   produces, only shorter (usually two or three tasks). Do **not** dispatch `plan-reviewer`.
-2. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, plan, taskKey, mode: 'light', extensions } })`.
+   with `### Task N` headings, a Files block, an `AC:` line when the brief states criteria, and a test line
+   per task — the same shape `writing-plans` produces, only shorter (usually two or three tasks). Do **not**
+   dispatch `plan-reviewer`.
+2. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { ...workflowArgs, project, projectDir, plan, taskKey, mode: 'light' } })`.
    Light mode implements and tests each task, then reviews the **whole branch once** at the end with one
    fix wave — there is no per-task review loop and no plan review.
 3. Continue at step 5.
@@ -151,11 +189,13 @@ a finished branch instead of three per plan task.
 ## 3s. `standard` — brainstorm, plan, full workflow
 
 1. **Design** — invoke `superpowers:brainstorming` with the description and keep its approval gate. Its own
-   steps 4–5 (propose 2–3 approaches, present the design) carry the design; the design pipeline is for `deep`.
-   If brainstorming itself concludes **spike** or **bounded**, drop to `quick` and finish in this session.
-2. **Plan** — invoke `superpowers:writing-plans`. Save the plan as `<plansDir>/<YYYY-MM-DD>-<TASK-KEY>.md`
-   (`plansDir` from config, default `temp/plans/`, resolved from the repository root — never inside the
-   target project's tracked tree). When the skill offers its **Execution Handoff** menu, do not show it.
+   steps 4–5 (propose 2–3 approaches, present the design) carry the design and its `## Acceptance criteria`;
+   the design pipeline is for `deep`. If brainstorming itself concludes **spike** or **bounded**, drop to
+   `quick` and finish in this session.
+2. **Plan** — invoke `superpowers:writing-plans`, with an `AC:` line on every task. Save the plan as
+   `<plansDir>/<YYYY-MM-DD>-<TASK-KEY>.md` (`plansDir` from config, default `temp/plans/`, resolved from the
+   repository root — never inside the target project's tracked tree). When the skill offers its
+   **Execution Handoff** menu, do not show it.
 3. **Plan review — at most twice, and the second one is the last.** Dispatch
    `agentic-sdd-flow:plan-reviewer` with the plan path and the spec path; apply every critical and important
    finding to the plan yourself and dispatch the reviewer once more (it verdicts the prior ids first).
@@ -165,10 +205,11 @@ a finished branch instead of three per plan task.
    on the 2026-09-08 deep run, on a plan whose implementation was then cut short by the budget.
    When it approves, pass `skipPlanReview: true` to the workflow — the workflow's own Plan review phase
    would otherwise review the same plan a second time.
-4. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { project, projectDir, plan, taskKey, spec, skipPlanReview: true, extensions } })`.
+4. `Workflow({ name: 'asf-dotnet:dotnet-sdd', args: { ...workflowArgs, project, projectDir, plan, taskKey, spec, skipPlanReview: true } })`.
    (This skill's instructions are the user's opt-in for the Workflow tool.) If the runtime reports the name
    as unknown, the plugin was installed during this session — ask the user to restart Claude Code, then retry.
-   If it returns `status: plan_rejected`, its `openQuestions` are the findings — fix the plan and rerun.
+   Independent tasks run in parallel waves of up to `min(maxParallel, packMaxParallel)`; the quality gates
+   run after the last task within `gateMinutes`. Continue at step 5.
 
 ## 3d. `deep` — the design pipeline first
 
@@ -183,7 +224,7 @@ a finished branch instead of three per plan task.
    the data review. `compact` runs one judge focus instead of five and keeps the three lenses.
 4. First run (read-only):
    `Workflow({ name: 'agentic-sdd-flow:architecture-design', args: { brief, projects, nfrs, workDir, adrDir, specsDir, slug, scope, trustBoundaryChange, dataChange, roles: { security: 'asf-dotnet:security-auditor' }, text } })`,
-   where `text` is the `workflowText` object of `<asf-dotnet plugin root>/pack.json`.
+   where `text` is `workflowArgs.text`, the pack's `workflowText`.
    If the name is unknown, run it via `scriptPath: '<agentic-sdd-flow plugin root>/workflows/architecture-design.js'`.
 5. Present to the user, verbatim from the result: the winner and runner-up (`decision.winnerId`,
    `decision.runnerUpId`, their summaries and estimates), the decision table, `decision.openDecisions`,
@@ -202,9 +243,11 @@ a finished branch instead of three per plan task.
    write ADRs from a different decision table.
 7. Continue at step 3s with that spec (plan → one plan review → the workflow).
 
-`extensions` is `{ extraReviewers }` from the `<project-extensions>` block in your context (leave it out when
-the block has none): the repository's own reviewers then review next to the pack reviewer, and their
-findings go through the same verifier.
+`workflowArgs` comes from `bin/resolve.py` (step 1): `coreRoot`, `packRoot`, `roles` (with `gapTests`),
+`text`, `commands`, `acTag`, `testGlobs`, `packMaxParallel`, and from the repository config `maxParallel`
+and `gateMinutes` when set, and `extensions` = `{ extraReviewers }` when the repository has them — those
+reviewers then review next to the pack reviewer, and their findings go through the same verifier.
+`requireAc: false` goes in only when the user says the spec has no criteria to number.
 
 ## 4. Resuming a workflow
 

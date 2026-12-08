@@ -1,0 +1,92 @@
+"""The entry skills size with size.py, write numbered criteria, and pass the resolved workflow args on."""
+
+import os
+import re
+import unittest
+
+import _paths
+
+FEATURE_DIR = os.path.join(_paths.DOTNET_ROOT, "skills", "dotnet-feature")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def feature():
+    return read(os.path.join(FEATURE_DIR, "SKILL.md"))
+
+
+def sizing():
+    return read(os.path.join(FEATURE_DIR, "references", "sizing.md"))
+
+
+class Sizing(unittest.TestCase):
+    def test_the_gate_runs_size_py_with_the_pack_manifest_and_the_routing_cap(self):
+        text = feature()
+        self.assertIn("bin/size.py --pack-manifest", text)
+        self.assertIn("--cap <routing.maxAutoTier>", text)
+        for word in ("`ambiguous`", "`candidates`", "`capped_from`", "`reasons`"):
+            self.assertIn(word, text)
+        self.assertIn("at most two tool calls, then the sizing block", text)
+
+    def test_the_five_question_judgement_is_gone(self):
+        self.assertNotIn("Answer the five questions", feature())
+        self.assertNotIn("the five questions", sizing())
+
+    def test_the_reference_carries_the_script_thresholds_and_the_worked_examples(self):
+        text = sizing()
+        for threshold in ("≤ 2", "3–5", "> 5", "risk.store", "risk.contract", "risk.migration", "risk.infra",
+                          "≥ 2 projects", "new file"):
+            self.assertIn(threshold, text)
+        rows = {
+            "returns 500 when the order is missing": "`quick`",
+            "orders/total": "`mix`",
+            "Cancel an order": "`standard`",
+            "Add promotions to pricing": "`standard`",
+            "gRPC contract": "`deep`",
+            "`Archived` flag": "`deep`",
+        }
+        for brief, route in rows.items():
+            line = next((ln for ln in text.splitlines() if brief in ln and ln.startswith("|")), "")
+            self.assertTrue(line, brief)
+            self.assertTrue(line.rstrip().rstrip("|").strip().endswith(route), line)
+
+    def test_the_measured_cost_tables_stay(self):
+        text = sizing()
+        for figure in ("$2.23", "$7.38", "$31.51", "≈ $25–32"):
+            self.assertIn(figure, text)
+
+
+class AcceptanceCriteria(unittest.TestCase):
+    def test_the_spec_lists_ears_criteria_and_the_plan_tasks_name_them(self):
+        text = feature()
+        self.assertIn("## Acceptance criteria", text)
+        self.assertIn("AC-1: When <trigger>, the <system> shall <response>", text)
+        self.assertIn("EARS", text)
+        self.assertIn("AC: AC-1, AC-3", text)
+        self.assertIn('[Trait("AC", "AC-1")]', text)
+
+    def test_the_quick_route_traces_before_its_commit(self):
+        text = feature()
+        quick = text.split("## 3q.", 1)[1].split("## 3m.", 1)[0]
+        self.assertIn("bin/trace.py --spec", quick)
+        self.assertLess(quick.index("trace.py"), quick.index("Commit as"))
+
+
+class WorkflowArgs(unittest.TestCase):
+    def test_every_sdd_call_spreads_the_resolved_workflow_args(self):
+        calls = re.findall(r"Workflow\(\{ name: 'asf-dotnet:dotnet-sdd', args: \{[^}]*\} \}\)", feature())
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(call.count("...workflowArgs") == 1 for call in calls), calls)
+
+    def test_the_pack_skill_resolves_on_its_own_when_called_directly(self):
+        text = feature()
+        self.assertIn("bin/resolve.py", text)
+        self.assertIn("agentic-sdd-flow plugin root", text)
+
+    def test_the_core_skill_hands_the_resolve_output_over(self):
+        text = read(os.path.join(_paths.CORE_ROOT, "skills", "feature", "SKILL.md"))
+        for key in ("coreRoot", "packRoot", "workflowArgs", "routing", "pack.manifest", "--resume"):
+            self.assertIn(key, text)

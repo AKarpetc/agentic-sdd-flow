@@ -1,35 +1,57 @@
-# Sizing a change — the five questions
+# Sizing a change
 
-The gate must be cheaper than the work it routes. Answer these five from the brief and at most one
-repository lookup; when an answer is genuinely unknown, answer it the **cheap** way and let the
-escalation rules in the skill move the run up.
+The gate must be cheaper than the work it routes. `bin/size.py` of the core counts the signals below from the
+plan's Files blocks (before a plan: the repository paths the brief names, then the pack's `riskKeywords`) and
+applies the thresholds; you judge only when it returns `ambiguous`. Same brief, plan and commit, same route.
 
-| # | Question | Answer that raises the tier |
+## Signals and thresholds
+
+The route is the **highest** tier any row gives. `light` never comes from the script — only from `--tier light`.
+
+| Question | Signal `size.py` counts | Route |
 |---|---|---|
-| 1 | **Blast radius** — how many files does the change plausibly touch? | 1–2 → `quick` · ≤ 5 → `light` · more → `standard` |
-| 2 | **Surface** — does it add or change an endpoint, a gRPC service, a published event, a NuGet-published contract, or a public API of a shared package? | an external contract → `deep`; a new internal endpoint → at least `light` |
-| 3 | **Data** — does it add or change a table, a migration on existing rows, a stored procedure, a cache key others read? | any → at least `standard`; a migration on existing rows or a hot table → `deep` |
-| 4 | **Reach** — does it span two or more projects/solutions, or add infrastructure (queue, cache, service, job host)? | any → `deep` |
-| 5 | **Specification** — is the *what* already decided (a stated rule, a named method, a fixed shape), or does the brief ask you to choose a structure? | already decided → the tier from 1–4 · "design it so that…", "make it extensible", "the way you would for a service that lives for years" → at least `standard`, and `deep` only when 2, 3 or 4 also say so |
+| **Blast radius** | distinct production files (the pack's `testGlobs` excluded) | ≤ 2 → `quick` · 3–5 → `mix` · > 5 → `standard` |
+| **Surface** | a path matching `risk.contract` (`*.proto`, a contracts project) | `deep` |
+| | a **new file** matching `risk.publicEntry` or `risk.internalEntry` (`Create:` in the plan, or not on disk) | `mix` |
+| **Data** | a path matching `risk.store` (a `DbContext`, `Entities/`) | `standard` |
+| | a path matching `risk.migration` (`Migrations/`, `*.sql`) | `deep` |
+| **Reach** | ≥ 2 projects (nearest ancestor holding a `projectMarkers` file: `*.sln`, `*.slnx`) or a path matching `risk.infra` | `deep` |
+| **Specification** | not counted — the one question you answer when the result is ambiguous | — |
 
-## Deciding
+An edit of an existing controller or handler is listed in `reasons` and does not raise the route: changing a
+status code or a guard adds no surface a consumer did not have. A new action inside an existing controller is
+caught by the file count. `risk.migration` is `deep` every time: the script cannot tell a migration of
+existing rows from a new table.
 
-Take the **highest** tier any question produces, then apply the two guards from the skill:
+## Ambiguous results
 
-- **One tier up, never two.** A brief that only *smells* big is not evidence. `deep` needs a concrete
-  yes on question 2, 3 or 4 — "extensibility" alone is a `standard`, not a design pipeline.
+`ambiguous: true` comes with `candidates`, two neighbouring routes, when a count is within one of a threshold
+that changes the route, or when the signals come from brief keywords only. Choose between the candidates,
+never outside them, by **Specification**: the *what* is decided (a stated rule, a named method, a fixed
+shape) → the lower one; the brief asks you to choose a structure ("design it so that…", "make it
+extensible") → the higher one. One repository lookup may settle it; that is the second of the gate's two
+tool calls.
+
+## Guards
+
+- **One tier up, never two.** A brief that only *smells* big is not evidence; escalation needs a signal the
+  run found (a plan file count, a contract or migration path, a `critical` review finding).
 - **The gate is reversible upwards, not downwards.** Cheap first, escalate on evidence.
+- **The repository's `routing.maxAutoTier` caps the result** (`--cap`); `capped_from` names the route the
+  signals asked for, which you recommend in one line while the run continues at the cap.
 
 ## Worked examples
 
-| Brief | Answers | Tier |
+`size.py` output on the plans in `tests/fixtures/size/plans/`.
+
+| Brief | Signals | Route |
 |---|---|---|
-| "`GET /orders/{id}` returns 500 when the order is missing — should be 404" | 1 file, no new surface, no data, one project, specified | `quick` |
-| "Add `GET /api/customers/{id}/orders/total`, sum through the repository, logic in the service layer" | ~4 files, new internal endpoint, no data, one project, specified | `light` |
-| "Cancel an order: 204/409/404, persist the status, publish to an outbox others can read" | ~8 files, new endpoint + an event surface others consume, state change, one project | `standard` |
-| "Add promotions to pricing, configurable by marketing, new kinds addable without touching the calculation" | many files, no external contract, no store, one project, **structure is the ask** | `standard` |
-| "Move product search off the Server call onto the ProductSearch gRPC contract and keep the iOS wire format" | two solutions, a contract change, wire compatibility | `deep` |
-| "Add an `Archived` flag to orders with a migration and a backfill" | one project but a migration on existing rows | `deep` |
+| "`GET /orders/{id}` returns 500 when the order is missing — should be 404" | 1 file, an edit of an existing controller, one project | `quick` |
+| "Add `GET /api/customers/{id}/orders/total`, sum through the repository, logic in the service layer" | 4 files, one project; the controller already exists | `mix` |
+| "Cancel an order: 204/409/404, persist the status, publish to an outbox others can read" | 8 files, a `DbContext` edit, a new handler | `standard` |
+| "Add promotions to pricing, configurable by marketing, new kinds addable without touching the calculation" | 9 files, no risk path, one project | `standard` |
+| "Move catalog search onto the search service's gRPC contract and keep the mobile wire format" | a contracts project, two solutions | `deep` |
+| "Add an `Archived` flag to orders with a migration and a backfill" | a migration, an entity | `deep` |
 
 ## What each route costs — measured, not projected
 

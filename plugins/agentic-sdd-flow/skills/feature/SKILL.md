@@ -22,9 +22,12 @@ description: >
    with `--pack`. No `<asf-pack>` tag in context means no language pack is enabled: name the packs
    (`asf-dotnet`) and stop.
 2. Read `pack.root`/`pack.json`: `entrySkill` is the pack's entry skill, `roles` its agents.
-3. Load the entry skill and follow it with the same arguments, passing on `roles`, `workflowText` and
-   `extensions.extraReviewers` from the resolve output wherever the skill calls a workflow (`args.roles`,
-   `args.text`, `args.extensions`). The entry skill's report offers `testing`, `finalReview` and `onDone`,
-   and writes text for people through `texts`. The entry skill owns sizing, the route
-   and the stop report.
+3. Load the entry skill and follow it with the same arguments (`--tier`, `--resume` included), handing it the
+   whole resolve output: `coreRoot` (this plugin's root, for `bin/size.py` and `bin/trace.py`), `packRoot`,
+   `pack.manifest` (the sizing script reads the pack's risk globs from it), `routing` (`maxAutoTier` caps the
+   sizing) and `workflowArgs` — `coreRoot`, `packRoot`, `roles`, `text`, `commands`, `acTag`, `testGlobs`,
+   `packMaxParallel`, and `maxParallel`, `gateMinutes` and `extensions` when the repository sets them — which
+   the entry skill spreads into every workflow call. The entry skill's report offers `testing`,
+   `finalReview` and `onDone`, and writes text for people through `texts`. The entry skill owns sizing, the
+   route, the run state and the stop report.
 4. Print the resolve `warnings` (for example a top-level `handoffs` map that belongs under `extensions`) once, at the start.

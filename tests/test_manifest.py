@@ -274,7 +274,8 @@ class Skills(unittest.TestCase):
         text = read(os.path.join(DOTNET, "skills", "dotnet-feature", "SKILL.md"))
         calls = re.findall(r"Workflow\(\{ name: 'asf-dotnet:dotnet-sdd', args: \{[^}]*\} \}\)", text)
         self.assertEqual(len(calls), 3)
-        self.assertTrue(all("extensions" in call for call in calls), calls)
+        self.assertTrue(all("...workflowArgs" in call for call in calls), calls)
+        self.assertIn("`extensions` = `{ extraReviewers }`", text)
         for point in ("`texts`", "`testing`", "`finalReview`", "`onDone`", "`handoffs`"):
             self.assertIn(point, text)
 
