@@ -165,6 +165,7 @@ class ResolveTests(ResolveCase):
             "testGlobs": ["**/*Tests/**"],
             "acTag": {"pattern": "AC\\((AC-\\d+)\\)"},
             "maxParallel": 2,
+            "risk": {"migration": ["**/Migrations/**"]},
         }))
 
     def test_the_core_and_pack_roots_are_in_the_output(self):
@@ -191,6 +192,7 @@ class ResolveTests(ResolveCase):
         self.assertEqual(wf["acTag"], "AC\\((AC-\\d+)\\)")
         self.assertEqual(wf["testGlobs"], ["**/*Tests/**"])
         self.assertEqual(wf["packMaxParallel"], 2)
+        self.assertEqual(wf["risk"], {"migration": ["**/Migrations/**"]})
         self.assertEqual(wf["extensions"], {"extraReviewers": ["team-rev"]})
         self.assertNotIn("maxParallel", wf)
         self.assertNotIn("gateMinutes", wf)
@@ -212,7 +214,7 @@ class ResolveTests(ResolveCase):
         self._write("svc/App.sln", "")
         data = json.loads(self._run(["--project-dir", os.path.join(self.tmp, "svc"),
                                      "--packs-dir", os.path.join(self.tmp, "packs")]).stdout)
-        for key in ("acTag", "testGlobs", "packMaxParallel"):
+        for key in ("acTag", "testGlobs", "packMaxParallel", "risk"):
             self.assertNotIn(key, data["workflowArgs"])
         self.assertEqual(data["routing"], {})
 

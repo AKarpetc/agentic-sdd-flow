@@ -336,6 +336,83 @@ class PlanMode(unittest.TestCase):
         self.assertIn("/tmp/p/.superpowers/sdd/task-1-diagnosis.md", prompts["debug#1"])
 
 
+RISK = {"contract": ["**/*.proto", "**/*Contracts*/**"], "migration": ["**/Migrations/**", "**/*.sql"],
+        "store": ["**/Entities/**"], "publicEntry": ["**/Controllers/**"], "infra": ["**/Dockerfile", ".gitlab-ci.yml"]}
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class ReviewSkip(unittest.TestCase):
+    """A small, test-first, green task without a risky file leaves its review to the whole-branch review."""
+
+    run_workflow = ReviewMode.run_workflow
+    analysis = PlanMode.analysis
+
+    def args(self, **extra):
+        return PlanMode.args(self, risk=RISK, **extra)
+
+    def run_one(self, files=None, impl=None, **extra):
+        return self.run_workflow(SDD, self.args(**extra), {
+            "default": [self.analysis(task(1, files=files))],
+            "pack:impl": impl or [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+        })
+
+    def test_a_small_green_task_skips_its_review_and_the_final_review_covers_it(self):
+        result, calls = self.run_one(files=["src/Controllers/OrdersController.cs", "tests/OrdersTests.cs"])
+        self.assertEqual([c["label"] for c in calls], ["analyze", "impl#1", "final-review"])
+        skipped = [r for r in result["rulings"] if r.get("stage") == "review"]
+        self.assertEqual(len(skipped), 1, result["rulings"])
+        self.assertEqual({k: skipped[0][k] for k in ("task", "stage", "status")},
+                         {"task": 1, "stage": "review", "status": "skipped"})
+        self.assertTrue(skipped[0]["reason"])
+        self.assertEqual([d["task"] for d in result["done"]], [1])
+        self.assertEqual(result["tasks"][0]["status"], "approved")
+        final = [c["prompt"] for c in calls if c["label"] == "final-review"][0]
+        self.assertIn("task 1", final.lower())
+        self.assertIn("skipped the per-task review", final)
+        self.assertEqual(result["status"], "done")
+
+    def test_a_file_matching_a_contract_migration_store_or_infra_glob_keeps_the_review(self):
+        for path in ("src/Api/orders.proto", "src/Orders.Contracts/OrderDto.cs", "db/Migrations/001_Add.cs",
+                     "db/seed.sql", "src/Entities/Order.cs", "Dockerfile", "svc/.gitlab-ci.yml"):
+            with self.subTest(path):
+                _, calls = self.run_one(files=[path])
+                self.assertIn("review#1.0", [c["label"] for c in calls])
+
+    def test_more_than_five_files_keep_the_review(self):
+        _, calls = self.run_one(files=["src/F%d.cs" % i for i in range(6)])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
+    def test_a_task_without_red_evidence_keeps_the_review(self):
+        _, calls = self.run_one(impl=[without(report("h1", "/tmp/p/r1.md"), "red")])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
+    def test_a_task_with_concerns_or_a_repaired_green_keeps_the_review(self):
+        concerned = {**report("h1", "/tmp/p/r1.md"), "status": "done_with_concerns", "concerns": "slow test"}
+        _, calls = self.run_one(impl=[concerned])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+        result, calls = self.run_workflow(SDD, self.args(), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [without(report("h1", "/tmp/p/r1.md"), "green"), report("h2", "/tmp/p/r1.md")],
+            "agentic-sdd-flow:debugger": [{"rootCause": "x", "confidence": "high", "evidence": "e", "fixBrief": "f",
+                                           "files": ["src/A.cs"], "verification": "v"}],
+            "pack:rev": [APPROVED],
+        })
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
+    def test_task_review_always_and_a_run_without_risk_globs_keep_the_review(self):
+        _, calls = self.run_one(taskReview="always")
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+        _, calls = self.run_workflow(SDD, PlanMode.args(self), {
+            "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
+    def test_the_changed_files_the_report_names_count_too(self):
+        risky = {**report("h1", "/tmp/p/r1.md"), "files": ["src/T1.cs", "src/Entities/Order.cs"]}
+        _, calls = self.run_one(impl=[risky])
+        self.assertIn("review#1.0", [c["label"] for c in calls])
+
+
 def labels_of(calls, tid):
     """Labels of the dispatches made for one task: impl#1, review#1.0, verify#1.0, fix#1.1, …"""
     pattern = re.compile(r"#%d(\.|\+|$)" % tid)

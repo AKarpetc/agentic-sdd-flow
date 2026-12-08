@@ -119,7 +119,7 @@ Run `Workflow({ name: 'agentic-sdd-flow:architecture-design', args: { …, text 
 until the user approves one; then continue at **3s** with the spec it wrote.
 
 `workflowArgs` comes from `bin/resolve.py` (step 1): `coreRoot`, `packRoot`, `roles` (with `gapTests`), `text`,
-`commands`, `acTag`, `testGlobs`, `packMaxParallel`, and from the repository config `maxParallel` and
+`commands`, `acTag`, `testGlobs`, `risk`, `packMaxParallel`, and from the repository config `maxParallel` and
 `gateMinutes` when set, and `extensions` = `{ extraReviewers }` when the repository has them.
 
 ## 4. Run state and resume

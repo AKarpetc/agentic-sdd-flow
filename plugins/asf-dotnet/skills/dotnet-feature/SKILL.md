@@ -195,7 +195,7 @@ a finished branch instead of three per plan task.
 7. Continue at step 3s with that spec (plan → one plan review → the workflow).
 
 `workflowArgs` comes from `bin/resolve.py` (step 1): `coreRoot`, `packRoot`, `roles` (with `gapTests`),
-`text`, `commands`, `acTag`, `testGlobs`, `packMaxParallel`, and from the repository config `maxParallel`
+`text`, `commands`, `acTag`, `testGlobs`, `risk`, `packMaxParallel`, and from the repository config `maxParallel`
 and `gateMinutes` when set, and `extensions` = `{ extraReviewers }` when the repository has them — those
 reviewers then review next to the pack reviewer, and their findings go through the same verifier.
 

@@ -162,6 +162,8 @@ def workflow_args(pack, roles, extensions, cfg):
         args["acTag"] = pattern
     if isinstance(pack.get("testGlobs"), list) and pack["testGlobs"]:
         args["testGlobs"] = pack["testGlobs"]
+    if isinstance(pack.get("risk"), dict) and pack["risk"]:
+        args["risk"] = pack["risk"]
     for source, key, target in ((pack, "maxParallel", "packMaxParallel"), (cfg, "maxParallel", "maxParallel"),
                                 (cfg, "gateMinutes", "gateMinutes")):
         value = source.get(key)

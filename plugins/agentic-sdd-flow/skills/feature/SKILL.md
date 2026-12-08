@@ -25,7 +25,7 @@ description: >
 3. Load the entry skill and follow it with the same arguments (`--tier`, `--resume` included), handing it the
    whole resolve output: `coreRoot` (this plugin's root, for `bin/size.py` and `bin/trace.py`), `packRoot`,
    `pack.manifest` (the sizing script reads the pack's risk globs from it), `routing` (`maxAutoTier` caps the
-   sizing) and `workflowArgs` — `coreRoot`, `packRoot`, `roles`, `text`, `commands`, `acTag`, `testGlobs`,
+   sizing) and `workflowArgs` — `coreRoot`, `packRoot`, `roles`, `text`, `commands`, `acTag`, `testGlobs`, `risk`,
    `packMaxParallel`, and `maxParallel`, `gateMinutes` and `extensions` when the repository sets them — which
    the entry skill spreads into every workflow call. The entry skill's report offers `testing`,
    `finalReview` and `onDone`, and writes text for people through `texts`. The entry skill owns sizing, the

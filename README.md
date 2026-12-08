@@ -166,7 +166,7 @@ verdicts the decision table after the judge panel (Design review) and the writte
 ADRs (Spec review, one fix pass by the spec author, scoped re-review); `plan-reviewer` gates the plan
 inside `dotnet-sdd` before the first implementer run (Plan review — a critical or important finding
 returns `status: plan_rejected` with the findings as open questions, the author fixes the plan and
-reruns with `resumeFromRunId`); `code-reviewer` reviews every task and the whole branch, with
+reruns with `resumeFromRunId`); `code-reviewer` reviews each task that is not small and green (see `risk` below) and the whole branch, with
 `findings-verifier` filtering noise before the fix loop. All three return the same verdict shape:
 `approved`, severity-ranked `findings` with stable ids, and a scoped re-review on the next round.
 
@@ -191,6 +191,8 @@ roles, wording, traceability and gate settings and the repository's parallelism 
 | `coreRoot` | the core plugin root; the plan reviewer and the final reviewer run `bin/trace.py` from it, and without it trace is recorded as `not run` |
 | `acTag` | the pack's `acTag.pattern`, the regex that finds a criterion id in a test |
 | `testGlobs` | the pack's test-file globs for `trace.py --tests` |
+| `risk` | the pack's risk globs; in `standard` mode a code task with red and passing green runs on its first report, at most 5 files and none under `contract`, `migration`, `store` or `infra` skips the per-task review (ruling `stage: 'review', status: 'skipped'`) and the final review covers it; without `risk` every task is reviewed |
+| `taskReview` | `'always'` reviews every code task; default `'auto'` applies the skip above |
 | `commands` | the pack's `coverageDiff` and `mutationDiff`; without both there is no Quality gates phase |
 | `packRoot` | fills `{packRoot}` in those commands |
 | `gateMinutes` | time budget per gate, default 15; a gate past it is `not run: budget` |
