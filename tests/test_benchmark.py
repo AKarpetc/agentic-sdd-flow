@@ -185,6 +185,19 @@ class Benchmark(unittest.TestCase):
             self.assertEqual(command[:2], ["claude", "-p"])
             self.assertFalse(any("Orders.Api" in part for part in command), "a neighbour's pkill -f by project name would SIGTERM the session")
 
+    def test_the_plugin_arm_may_use_the_lsp_tool_the_packs_navigate_with(self):
+        run = load("run")
+        arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
+        allowed = {}
+        for name, arm in arms.items():
+            command = run.session_command(arm, 120)
+            start = command.index("--allowedTools") + 1
+            end = next((i for i in range(start, len(command)) if command[i].startswith("--")), len(command))
+            allowed[name] = command[start:end]
+        self.assertIn("LSP", allowed["plugin"])
+        self.assertNotIn("LSP", allowed["baseline"], "the baseline arm runs without the packs and their language servers")
+        self.assertEqual([t for t in allowed["plugin"] if t != "LSP"], allowed["baseline"])
+
     def test_checker_parses_the_vstest_summary_in_english_only(self):
         acceptance = load("acceptance")
         self.assertEqual(acceptance.ENV.get("DOTNET_CLI_UI_LANGUAGE"), "en", "a localized SDK prints 'Пройдено!' and the summary regex misses it")

@@ -27,7 +27,8 @@ Both arms get the identical prompt: the same preamble (`tasks/_preamble.md`: non
 the recommended option at every gate, commit on `main`, never push, end with `STATUS/COMMITS/NOTES`),
 the same task brief, and one arm-specific "process for this run" line from `tasks/arms.json`.
 Sessions are headless `claude -p` with `--permission-mode acceptEdits`, `--max-turns 120` and a
-90-minute wall clock. Every event is streamed to disk with an arrival timestamp so stage timing can be
+90-minute wall clock; the plugin arm's `extraTools` add `LSP` to its `--allowedTools`, so the packs' language
+servers answer navigation. Every event is streamed to disk with an arrival timestamp so stage timing can be
 reconstructed for either arm. Three runner details come from the first measurement
 (`results/bench-2026-09-06/report.md`): the prompt is passed on **stdin**, not argv — with it in argv every
 session's command line contains `Orders.Api`, and a neighbouring session's `pkill -f "Orders.Api"` after a

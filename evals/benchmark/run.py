@@ -139,8 +139,9 @@ def session_command(arm, max_turns, model=None):
     neighbouring session's `pkill -f "Orders.Api"` after a smoke test SIGTERMs this session too (exit 143,
     the background workflow aborted mid-agent) — that is how four plugin-arm runs died in the first measurement.
     """
+    tools = TOOLS + [t for t in arm.get("extraTools", []) if t not in TOOLS]
     command = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-turns", str(max_turns),
-               "--no-session-persistence", "--permission-mode", "acceptEdits", "--allowedTools", *TOOLS]
+               "--no-session-persistence", "--permission-mode", "acceptEdits", "--allowedTools", *tools]
     if model:
         command += ["--model", model]
     if arm.get("settings"):
