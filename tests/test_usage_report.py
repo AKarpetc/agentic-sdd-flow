@@ -60,6 +60,19 @@ class Summarise(unittest.TestCase):
     def test_empty_input_has_zero_cache_share(self):
         self.assertEqual(report.summarise([rec(status="not measured")])["cacheShare"], 0.0)
 
+    def test_wrongly_shaped_records_count_as_not_measured(self):
+        good = rec(input=10, cost=1.0)
+        models_not_a_list = dict(rec(), models={"model": "claude-sonnet-5-5"})
+        row_not_a_dict = dict(rec(), models=["claude-sonnet-5-5"])
+        token_not_an_int = rec()
+        token_not_an_int["models"][0]["input"] = "many"
+        cost_not_a_number = rec()
+        cost_not_a_number["models"][0]["costUsd"] = "free"
+        s = report.summarise([good, models_not_a_list, row_not_a_dict, token_not_an_int, cost_not_a_number])
+        self.assertEqual((s["agents"], s["measured"], s["notMeasured"]), (5, 1, 4))
+        self.assertEqual((s["tokens"]["input"], s["costByModel"]), (10, {"claude-sonnet-5-5": 1.0}))
+        self.assertEqual([entry["agentId"] for entry in s["top"]], [good["agentId"]])
+
 
 class Cli(unittest.TestCase):
     def setUp(self):

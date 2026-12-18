@@ -15,6 +15,7 @@ import os
 import sys
 
 TOP_AGENTS = 5
+TOKEN_FIELDS = ("input", "cacheRead", "cacheWrite5m", "cacheWrite1h", "output")
 
 
 def usage_dir() -> str:
@@ -40,19 +41,35 @@ def read_journal(path: str) -> list[dict]:
     return records
 
 
+def is_number(value: object, integral: bool) -> bool:
+    kinds = int if integral else (int, float)
+    return isinstance(value, kinds) and not isinstance(value, bool)
+
+
+def well_formed(record: dict) -> bool:
+    """A list of model rows whose token counts are ints and whose cost is a number or null."""
+    rows = record.get("models")
+    if not isinstance(rows, list):
+        return False
+    return all(isinstance(row, dict)
+               and all(row.get(name) is None or is_number(row[name], True) for name in TOKEN_FIELDS)
+               and (row.get("costUsd") is None or is_number(row["costUsd"], False)) for row in rows)
+
+
 def record_cost(record: dict) -> float | None:
     costs = [row.get("costUsd") for row in record.get("models") or []]
     return None if None in costs else sum(costs)
 
 
 def summarise(records: list[dict]) -> dict:
-    """One agent per (session, agentId), the last line winning when SubagentStop fired twice."""
+    """One agent per (session, agentId), the last line winning when SubagentStop fired twice; a wrongly shaped
+    record counts as not measured."""
     agents: dict[object, dict] = {}
     for index, record in enumerate(records):
         key = (record.get("session"), record["agentId"]) if record.get("agentId") else index
         agents.pop(key, None)
         agents[key] = record
-    measured = [record for record in agents.values() if record.get("status") == "measured"]
+    measured = [record for record in agents.values() if record.get("status") == "measured" and well_formed(record)]
     tokens = {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0}
     cost_by_model: dict[str, float] = {}
     unknown = set()
