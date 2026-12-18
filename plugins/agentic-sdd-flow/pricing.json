@@ -1,0 +1,13 @@
+{
+  "asOf": "2026-11-03",
+  "source": "Anthropic API pricing",
+  "unit": "USD per 1M tokens",
+  "models": {
+    "claude-opus-5-5": {"input": 4.00, "output": 20.00, "cacheRead": 0.20, "cacheWrite5m": 5.00, "cacheWrite1h": 8.00},
+    "claude-opus-5": {"input": 5.00, "output": 25.00, "cacheRead": 0.50, "cacheWrite5m": 6.25, "cacheWrite1h": 10.00},
+    "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cacheRead": 0.10, "cacheWrite5m": 2.50, "cacheWrite1h": 4.00},
+    "claude-sonnet-5": {"input": 2.00, "output": 10.00, "cacheRead": 0.20, "cacheWrite5m": 2.50, "cacheWrite1h": 4.00},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cacheRead": 0.01, "cacheWrite5m": 0.125, "cacheWrite1h": 0.20},
+    "claude-fable-5-2": {"input": 8.00, "output": 40.00, "cacheRead": 0.20, "cacheWrite5m": 10.00, "cacheWrite1h": 16.00}
+  }
+}
