@@ -47,6 +47,11 @@ class ReadTranscript(UsageCase):
         self.assertEqual(rows, [{"model": "claude-opus-5-5", "input": 8, "cacheRead": 153396,
                                  "cacheWrite5m": 57962, "cacheWrite1h": 0, "output": 1895}])
 
+    def test_message_with_all_zero_usage_adds_no_row(self):
+        line = {"type": "assistant", "message": {"id": "msg_s", "model": "<synthetic>", "usage": {
+            "input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 0}}}
+        self.assertEqual(usage.read_transcript(self.write_transcript(json.dumps(line) + "\n")), [])
+
     def test_cache_write_without_ttl_split_counts_as_5m(self):
         line = {"type": "assistant", "message": {"id": "msg_a", "model": "claude-haiku-5-5", "usage": {
             "input_tokens": 3, "cache_read_input_tokens": 7, "cache_creation_input_tokens": 900, "output_tokens": 11}}}

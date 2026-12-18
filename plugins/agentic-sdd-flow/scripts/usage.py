@@ -33,7 +33,8 @@ def _tokens(usage: dict) -> dict:
 
 
 def read_transcript(path: str) -> list[dict]:
-    """One row per model; a message streamed as several lines with one id counts once (the last line wins)."""
+    """One row per model; a message streamed as several lines with one id counts once (the last line wins), and a
+    message with all-zero usage (Claude Code's `<synthetic>` lines) adds no row."""
     messages: dict[str, tuple[str, dict]] = {}
     with open(path, encoding="utf-8", errors="replace") as handle:
         for number, line in enumerate(handle):
@@ -46,8 +47,11 @@ def read_transcript(path: str) -> list[dict]:
             message = entry.get("message")
             if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
                 continue
+            tokens = _tokens(message["usage"])
+            if not any(tokens.values()):
+                continue
             key = str(message.get("id") or f"line-{number}")
-            messages[key] = (str(message.get("model") or "unknown"), _tokens(message["usage"]))
+            messages[key] = (str(message.get("model") or "unknown"), tokens)
     rows: dict[str, dict] = {}
     for model, tokens in messages.values():
         row = rows.setdefault(model, dict({"model": model}, **{name: 0 for name in TOKEN_FIELDS}))
