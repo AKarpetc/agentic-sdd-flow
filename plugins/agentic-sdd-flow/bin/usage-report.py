@@ -120,7 +120,9 @@ def select(args: argparse.Namespace, directory: str) -> tuple[list[dict], str]:
         return read_journal(path), "session %s" % os.path.basename(path)[: -len(".jsonl")]
     records = [record for path in sorted(journals) for record in read_journal(path) if record.get("runId") == args.run]
     if not records:
-        raise ValueError("no usage journal has records of run %s in %s" % (args.run, directory))
+        raise ValueError("no usage journal has records of run %s in %s; the hook takes runId from the project's"
+                         " .superpowers/sdd/active-pack.json and writes runId null when that file is absent"
+                         % (args.run, directory))
     return records, "run %s" % args.run
 
 
@@ -129,7 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--session", help="session id whose journal to summarise")
     scope.add_argument("--latest", action="store_true", help="the most recently written journal")
-    scope.add_argument("--run", help="run id; its records are collected from every journal")
+    scope.add_argument("--run", help="records whose runId the hook read from .superpowers/sdd/active-pack.json,"
+                                      " collected from every journal; without that file records carry runId null")
     parser.add_argument("--format", choices=("md", "line", "json"), default="md")
     parser.add_argument("--usage-dir", help="journal directory; default ASF_USAGE_DIR or ~/.agentic-sdd-flow/usage")
     args = parser.parse_args(argv)

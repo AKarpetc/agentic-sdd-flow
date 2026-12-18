@@ -337,12 +337,12 @@ never writes to the model's context; a broken pulse costs nothing but the line.
 
 When a subagent finishes, the `SubagentStop` hook reads its transcript and appends one JSON line to
 `~/.agentic-sdd-flow/usage/<session>.jsonl` (`ASF_USAGE_DIR` overrides the directory): the agent type, the
-sdd run id, and per model the input, cache-read, cache-write and output tokens with their cost. Prices come
+`runId` read from the project's `.superpowers/sdd/active-pack.json` (`null` without that file), and per model the input, cache-read, cache-write and output tokens with their cost. Prices come
 from `plugins/agentic-sdd-flow/pricing.json`; a model missing there keeps its tokens with `costUsd: null`
 and is reported as unpriced. An agent whose transcript cannot be read is recorded as `not measured`.
 
-`bin/usage-report.py` summarises `--session <id>`, `--latest` (the newest journal) or `--run <id>` (that
-run's records from every journal) as `--format md` (default: tokens, cost per model, top five agents),
+`bin/usage-report.py` summarises `--session <id>`, `--latest` (the newest journal) or `--run <id>` (the
+records with that `runId` from every journal) as `--format md` (default: tokens, cost per model, top five agents),
 `line` (the `Usage:` line of the stop report) or `json`:
 
 ```

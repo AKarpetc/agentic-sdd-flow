@@ -120,6 +120,12 @@ class Cli(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("no usage journal", proc.stderr)
 
+    def test_unknown_run_names_active_pack_as_the_source_of_run_ids(self):
+        proc = self.run_cli_raw("--run", "nope")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(".superpowers/sdd/active-pack.json", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
     def test_truncated_journal_line_is_skipped(self):
         with open(os.path.join(self.dir, "s1.jsonl"), "a", encoding="utf-8") as handle:
             handle.write('{"agentId": "half", "sta')
