@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,9 +10,25 @@ import unittest
 from unittest import mock
 
 import _paths
+import usage
 
 SCRIPT = os.path.join(_paths.CORE_SCRIPTS, "agent-pulse.py")
 pulse = _paths.load_module("agent_pulse", SCRIPT)
+USAGE_FIXTURES = os.path.join(_paths.REPO_ROOT, "tests", "fixtures", "usage")
+EXPECTED_MODEL = "claude-opus-5-5"
+
+
+def fixture(name):
+    return os.path.join(USAGE_FIXTURES, name)
+
+
+def stop_payload(transcript=None, agent="a1", **extra):
+    payload = {"hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": agent,
+               "agent_type": "asf-dotnet:dotnet-implementer"}
+    if transcript is not None:
+        payload["agent_transcript_path"] = transcript
+    payload.update(extra)
+    return payload
 
 
 class PulseCase(unittest.TestCase):
@@ -19,7 +36,8 @@ class PulseCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = os.path.join(self._tmp.name, "pulse")
-        patch = mock.patch.dict(os.environ, {"ASF_PULSE_DIR": self.dir})
+        self.usage_dir = os.path.join(self._tmp.name, "usage")
+        patch = mock.patch.dict(os.environ, {"ASF_PULSE_DIR": self.dir, "ASF_USAGE_DIR": self.usage_dir})
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -37,6 +55,10 @@ class PulseCase(unittest.TestCase):
     def state(self, session="s1"):
         with open(os.path.join(self.dir, session + ".json"), encoding="utf-8") as handle:
             return json.load(handle)["agents"]
+
+    def usage_lines(self, session="s1"):
+        with open(os.path.join(self.usage_dir, session + ".jsonl"), encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle]
 
     def event(self, name, agent="a1", agent_type="asf-dotnet:tests-writer", **extra):
         payload = {"hook_event_name": name, "session_id": "s1", "agent_id": agent, "agent_type": agent_type}
@@ -105,6 +127,71 @@ class Rendering(PulseCase):
         line = self.render()
         self.assertIn("  |  ", line)
         self.assertLess(line.index("tests-writer"), line.index("code-reviewer"))
+
+
+class UsageJournal(PulseCase):
+    def test_subagent_stop_appends_one_usage_line(self):
+        self.note(stop_payload(transcript=fixture("subagent-transcript.jsonl")))
+        lines = self.usage_lines("s1")
+        self.assertEqual([(l["agentId"], l["status"], l["models"][0]["model"]) for l in lines],
+                         [("a1", "measured", EXPECTED_MODEL)])
+
+    def test_usage_line_carries_tokens_cost_and_agent(self):
+        self.note(stop_payload(transcript=fixture("subagent-transcript.jsonl")))
+        line = self.usage_lines("s1")[0]
+        expected_cost = usage.cost_usd(usage.read_transcript(fixture("subagent-transcript.jsonl"))[0], usage.load_pricing())
+        self.assertEqual((line["session"], line["runId"], line["agentType"]), ("s1", None, "dotnet-implementer"))
+        self.assertEqual(line["models"][0]["output"], 2428)
+        self.assertAlmostEqual(line["models"][0]["costUsd"], expected_cost)
+        self.assertIsInstance(line["finishedAt"], float)
+
+    def test_missing_transcript_is_recorded_as_not_measured(self):
+        self.note(stop_payload(transcript="/nonexistent.jsonl"))
+        line = self.usage_lines("s1")[0]
+        self.assertEqual((line["status"], line["models"]), ("not measured", []))
+        self.assertIn("/nonexistent.jsonl", line["reason"])
+
+    def test_transcript_path_is_derived_when_the_payload_has_none(self):
+        project = os.path.join(self._tmp.name, "projects", "p")
+        subagents = os.path.join(project, "s1", "subagents")
+        os.makedirs(subagents)
+        shutil.copy(fixture("subagent-transcript.jsonl"), os.path.join(subagents, "agent-a1.jsonl"))
+        self.note(stop_payload(transcript_path=os.path.join(project, "s1.jsonl")))
+        line = self.usage_lines("s1")[0]
+        self.assertEqual((line["status"], line["models"][0]["model"]), ("measured", EXPECTED_MODEL))
+
+    def test_run_id_comes_from_the_active_pack_in_cwd(self):
+        pack_dir = os.path.join(self._tmp.name, "repo", ".superpowers", "sdd")
+        os.makedirs(pack_dir)
+        with open(os.path.join(pack_dir, "active-pack.json"), "w", encoding="utf-8") as handle:
+            json.dump({"runId": "run-7"}, handle)
+        self.note(stop_payload(transcript=fixture("subagent-transcript.jsonl"), cwd=os.path.join(self._tmp.name, "repo")))
+        self.assertEqual(self.usage_lines("s1")[0]["runId"], "run-7")
+
+    def test_pulse_entry_carries_the_cost_or_null(self):
+        self.note(stop_payload(transcript=fixture("subagent-transcript.jsonl")))
+        self.note(stop_payload(transcript="/nonexistent.jsonl", agent="a2"))
+        agents = self.state()
+        self.assertGreater(agents["a1"]["usage"], 0)
+        self.assertIsNone(agents["a2"]["usage"])
+
+    def test_parallel_stops_write_whole_lines(self):
+        procs = [subprocess.Popen([sys.executable, SCRIPT, "note"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env=dict(os.environ))
+                 for _ in range(8)]
+        for number, proc in enumerate(procs):
+            proc.stdin.write(json.dumps(stop_payload(transcript=fixture("subagent-transcript.jsonl"), agent="a%d" % number)))
+            proc.stdin.close()
+        for proc in procs:
+            self.assertEqual(proc.wait(timeout=60), 0, proc.stderr.read())
+            proc.stdout.close()
+            proc.stderr.close()
+        lines = self.usage_lines("s1")
+        self.assertEqual(sorted(l["agentId"] for l in lines), ["a%d" % n for n in range(8)])
+
+    def test_pre_tool_use_writes_no_usage(self):
+        self.note({"session_id": "s1", "agent_id": "a1", "hook_event_name": "PreToolUse", "tool_name": "Read"})
+        self.assertFalse(os.path.exists(os.path.join(self.usage_dir, "s1.jsonl")))
 
 
 class Summaries(unittest.TestCase):

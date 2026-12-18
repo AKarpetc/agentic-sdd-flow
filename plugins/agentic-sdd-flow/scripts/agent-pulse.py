@@ -4,6 +4,8 @@
 Hook mode (`note`) — bound to PreToolUse, SubagentStart and SubagentStop. Reads the hook payload
 on stdin; when it carries an `agent_id` (the call happened inside a subagent) it records the agent
 type, start time, tool count and the last action in ${CLAUDE_PLUGIN_DATA}/pulse/<session_id>.json.
+On SubagentStop it also appends the agent's token usage and cost as one JSON line to
+${ASF_USAGE_DIR:-~/.agentic-sdd-flow/usage}/<session_id>.jsonl.
 Never blocks, never writes to stdout: exit 0 on every path.
 
 Render mode (`render`) — a status line command. Reads the status-line JSON on stdin, finds the
@@ -35,6 +37,59 @@ def pulse_dir():
 def pulse_file(session_id):
     safe = "".join(ch for ch in str(session_id) if ch.isalnum() or ch in "-_") or "unknown"
     return os.path.join(pulse_dir(), safe + ".json")
+
+
+def usage_file(session_id):
+    path = os.environ.get("ASF_USAGE_DIR") or os.path.join(os.path.expanduser("~"), ".agentic-sdd-flow", "usage")
+    os.makedirs(path, exist_ok=True)
+    safe = "".join(ch for ch in str(session_id) if ch.isalnum() or ch in "-_") or "unknown"
+    return os.path.join(path, safe + ".jsonl")
+
+
+def agent_transcript(payload):
+    """The payload's own path, else `<dir of transcript_path>/<session_id>/subagents/agent-<agent_id>.jsonl`."""
+    if payload.get("agent_transcript_path"):
+        return str(payload["agent_transcript_path"])
+    if not payload.get("transcript_path"):
+        raise ValueError("the payload has neither agent_transcript_path nor transcript_path")
+    return os.path.join(os.path.dirname(str(payload["transcript_path"])), str(payload.get("session_id")),
+                        "subagents", "agent-%s.jsonl" % payload.get("agent_id"))
+
+
+def run_id(cwd):
+    if not cwd:
+        return None
+    try:
+        with open(os.path.join(str(cwd), ".superpowers", "sdd", "active-pack.json"), encoding="utf-8") as handle:
+            pack = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return pack.get("runId") if isinstance(pack, dict) else None
+
+
+def record_usage(payload):
+    """Appends one usage line for the finished agent; returns its total cost, None when unknown."""
+    record = {"session": payload.get("session_id"), "runId": run_id(payload.get("cwd")),
+              "agentId": payload.get("agent_id"),
+              "agentType": str(payload.get("agent_type") or "agent").split(":")[-1],
+              "finishedAt": time.time()}
+    try:  # an unmeasurable agent is still a line in the journal, never a failed hook
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import usage
+
+        pricing = usage.load_pricing()
+        models = [dict(row, costUsd=usage.cost_usd(row, pricing)) for row in usage.read_transcript(agent_transcript(payload))]
+        record.update(status="measured", models=models)
+    except Exception as error:
+        record.update(status="not measured", models=[], reason="%s: %s" % (type(error).__name__, error))
+    costs = [row["costUsd"] for row in record["models"]]
+    total = sum(costs) if record["status"] == "measured" and None not in costs else None
+    with open(usage_file(payload.get("session_id")), "a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.write(json.dumps(record) + "\n")
+    return total
 
 
 def summarise(tool, tool_input):
@@ -84,6 +139,7 @@ def note(payload):
     event = payload.get("hook_event_name")
     now = time.time()
     agent_type = str(payload.get("agent_type") or "agent").split(":")[-1]
+    cost = record_usage(payload) if event == "SubagentStop" else None
 
     def mutate(agents):
         entry = agents.setdefault(agent_id, {"type": agent_type, "started": now, "tools": 0, "action": "starting", "status": "running"})
@@ -91,6 +147,7 @@ def note(payload):
         if event == "SubagentStop":
             entry["status"] = "done"
             entry["action"] = "done"
+            entry["usage"] = cost
         elif event in ("PreToolUse", "PostToolUse"):
             entry["tools"] += 1
             entry["action"] = summarise(payload.get("tool_name"), payload.get("tool_input"))
