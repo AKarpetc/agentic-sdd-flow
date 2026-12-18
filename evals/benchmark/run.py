@@ -302,16 +302,21 @@ def pulse_for(stream_path):
 
 
 def usage_for(stream_path):
-    """The plugin arm's usage journal: `usage` is its summary, `usageAgents` its records; None without a journal."""
-    session = stream_session(stream_path)
-    if not session:
+    """The plugin arm's usage journal: `usage` is its summary, `usageAgents` its records; None without a journal
+    or when reading it fails, so the cell result is kept."""
+    try:
+        session = stream_session(stream_path)
+        if not session:
+            return None
+        report = load_usage_report()
+        path = os.path.join(report.usage_dir(), report.safe_name(session) + ".jsonl")
+        if not os.path.exists(path):
+            return None
+        records = report.read_journal(path)
+        return {"usage": report.summarise(records), "usageAgents": records}
+    except Exception as exc:
+        print("usage not read for %s: %r" % (stream_path, exc), file=sys.stderr, flush=True)
         return None
-    report = load_usage_report()
-    path = os.path.join(report.usage_dir(), report.safe_name(session) + ".jsonl")
-    if not os.path.exists(path):
-        return None
-    records = report.read_journal(path)
-    return {"usage": report.summarise(records), "usageAgents": records}
 
 
 def load_usage_report():

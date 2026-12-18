@@ -315,6 +315,22 @@ class AgentUsage(unittest.TestCase):
             os.remove(os.path.join(tmp.name, "sess-42.jsonl"))
             self.assertIsNone(run.usage_for(stream))
 
+    def test_usage_for_returns_none_and_says_why_when_reading_the_journal_fails(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stream = os.path.join(tmp.name, "T1-plugin.stream.jsonl")
+        with open(stream, "w", encoding="utf-8") as handle:
+            handle.write('{"t": 0.1}\t{"type": "system", "session_id": "sess-42"}\n')
+        with open(os.path.join(tmp.name, "sess-42.jsonl"), "w", encoding="utf-8") as handle:
+            handle.write("{}\n")
+        run = load("run")
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"ASF_USAGE_DIR": tmp.name}), \
+                mock.patch.object(run, "load_usage_report", side_effect=RuntimeError("broken report module")), \
+                contextlib.redirect_stderr(err):
+            self.assertIsNone(run.usage_for(stream))
+        self.assertIn("broken report module", err.getvalue())
+
 
 NODE_TASKS = {t: m for t, m in MANIFEST.items() if m.get("language") == "typescript"}
 NODE_MODULES = all(os.path.isdir(os.path.join(BENCH, load("run").fixture_for(t)["path"], "node_modules")) for t in NODE_TASKS)
