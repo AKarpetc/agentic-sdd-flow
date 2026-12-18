@@ -163,6 +163,13 @@ class Manifests(unittest.TestCase):
         self.assertIn("inject-rules.py", core["SessionStart"][0]["hooks"][0]["command"])
         self.assertIn("inject-pack.py", dotnet["SessionStart"][0]["hooks"][0]["command"])
 
+    def test_subagent_stop_hook_has_time_to_read_a_large_transcript(self):
+        hooks = self.hooks(CORE)
+        self.assertEqual([h["timeout"] for h in hooks["SubagentStop"][0]["hooks"]], [15])
+        others = [h["timeout"] for event, groups in hooks.items() if event != "SubagentStop"
+                  for group in groups for h in group["hooks"] if "agent-pulse.py" in h["command"]]
+        self.assertEqual(others, [5, 5])
+
     def test_mcp_servers_resolve(self):
         core = json.loads(read(os.path.join(CORE, ".mcp.json")))["mcpServers"]
         dotnet = json.loads(read(os.path.join(DOTNET, ".mcp.json")))["mcpServers"]
