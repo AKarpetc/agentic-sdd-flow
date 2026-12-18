@@ -175,6 +175,16 @@ class UsageJournal(PulseCase):
         self.assertGreater(agents["a1"]["usage"], 0)
         self.assertIsNone(agents["a2"]["usage"])
 
+    def test_unwritable_journal_still_marks_the_agent_finished(self):
+        blocker = os.path.join(self._tmp.name, "not-a-dir")
+        with open(blocker, "w", encoding="utf-8") as handle:
+            handle.write("x")
+        self.note(self.event("SubagentStart"))
+        with mock.patch.dict(os.environ, {"ASF_USAGE_DIR": blocker}):
+            self.note(stop_payload(transcript=fixture("subagent-transcript.jsonl")))
+        entry = self.state()["a1"]
+        self.assertEqual((entry["status"], entry["usage"]), ("done", None))
+
     def test_parallel_stops_write_whole_lines(self):
         procs = [subprocess.Popen([sys.executable, SCRIPT, "note"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, env=dict(os.environ))

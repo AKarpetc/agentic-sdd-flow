@@ -139,7 +139,6 @@ def note(payload):
     event = payload.get("hook_event_name")
     now = time.time()
     agent_type = str(payload.get("agent_type") or "agent").split(":")[-1]
-    cost = record_usage(payload) if event == "SubagentStop" else None
 
     def mutate(agents):
         entry = agents.setdefault(agent_id, {"type": agent_type, "started": now, "tools": 0, "action": "starting", "status": "running"})
@@ -147,12 +146,18 @@ def note(payload):
         if event == "SubagentStop":
             entry["status"] = "done"
             entry["action"] = "done"
-            entry["usage"] = cost
+            entry["usage"] = None
         elif event in ("PreToolUse", "PostToolUse"):
             entry["tools"] += 1
             entry["action"] = summarise(payload.get("tool_name"), payload.get("tool_input"))
 
     update(pulse_file(payload.get("session_id")), mutate)
+    if event == "SubagentStop":
+        # The agent is marked done before the journal write, so a failed write leaves only the cost unknown.
+        cost = record_usage(payload)
+        if cost is not None:
+            update(pulse_file(payload.get("session_id")),
+                   lambda agents: agents[agent_id].update(usage=cost) if agent_id in agents else None)
 
 
 def prune_files():
