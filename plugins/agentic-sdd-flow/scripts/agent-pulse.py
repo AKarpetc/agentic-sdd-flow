@@ -81,7 +81,10 @@ def record_usage(payload):
 
         pricing = usage.load_pricing()
         models = [dict(row, costUsd=usage.cost_usd(row, pricing)) for row in usage.read_transcript(agent_transcript(payload))]
-        record.update(status="measured", models=models)
+        if models:
+            record.update(status="measured", models=models)
+        else:
+            record.update(status="not measured", models=[], reason="no usage rows")
     except Exception as error:
         record.update(status="not measured", models=[], reason="%s: %s" % (type(error).__name__, error))
     costs = [row["costUsd"] for row in record["models"]]

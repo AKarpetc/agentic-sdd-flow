@@ -151,6 +151,45 @@ class UsageJournal(PulseCase):
         self.assertEqual((line["status"], line["models"]), ("not measured", []))
         self.assertIn("/nonexistent.jsonl", line["reason"])
 
+    def write_transcript(self, text):
+        path = os.path.join(self._tmp.name, "agent-transcript.jsonl")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def assert_not_measured(self, transcript, reason=None):
+        self.note(stop_payload(transcript=transcript))
+        line = self.usage_lines("s1")[0]
+        self.assertEqual((line["status"], line["models"]), ("not measured", []))
+        if reason is not None:
+            self.assertEqual(line["reason"], reason)
+        self.assertIsNone(self.state()["a1"]["usage"])
+
+    def test_empty_transcript_is_recorded_as_not_measured(self):
+        self.assert_not_measured(self.write_transcript(""), reason="no usage rows")
+
+    def test_transcript_cut_inside_its_only_line_is_recorded_as_not_measured(self):
+        with open(fixture("subagent-transcript.jsonl"), encoding="utf-8") as handle:
+            first = handle.readline()
+        self.assert_not_measured(self.write_transcript(first[:len(first) // 2]), reason="no usage rows")
+
+    def test_transcript_cut_after_good_lines_is_measured_from_them(self):
+        with open(fixture("subagent-transcript.jsonl"), encoding="utf-8") as handle:
+            text = handle.read()
+        cut = '{"type": "assistant", "message": {"id": "msg_cut", "model": "claude-opus-5-5", "usage": {"input_tok'
+        self.note(stop_payload(transcript=self.write_transcript(text + cut)))
+        line = self.usage_lines("s1")[0]
+        self.assertEqual((line["status"], line["models"][0]["output"]), ("measured", 2428))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a mode-000 file")
+    def test_unreadable_transcript_is_recorded_as_not_measured(self):
+        with open(fixture("subagent-transcript.jsonl"), encoding="utf-8") as handle:
+            path = self.write_transcript(handle.read())
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        self.assert_not_measured(path)
+        self.assertIn("PermissionError", self.usage_lines("s1")[0]["reason"])
+
     def test_transcript_path_is_derived_when_the_payload_has_none(self):
         project = os.path.join(self._tmp.name, "projects", "p")
         subagents = os.path.join(project, "s1", "subagents")
