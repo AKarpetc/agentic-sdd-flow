@@ -102,8 +102,9 @@ def headline(summary: dict) -> str:
     counts = "%d measured" % summary["measured"]
     if summary["notMeasured"]:
         counts += ", %d not measured" % summary["notMeasured"]
+    cost = money(sum(summary["costByModel"].values())) if summary["measured"] else "n/a"
     text = "Agents: %d (%s) · cache %d%% of input · %s" % (
-        summary["agents"], counts, round(summary["cacheShare"] * 100), money(sum(summary["costByModel"].values())))
+        summary["agents"], counts, round(summary["cacheShare"] * 100), cost)
     if summary["unknownModels"]:
         text += " + unpriced: " + ", ".join(summary["unknownModels"])
     return text

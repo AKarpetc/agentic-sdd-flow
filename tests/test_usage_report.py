@@ -60,6 +60,10 @@ class Summarise(unittest.TestCase):
     def test_empty_input_has_zero_cache_share(self):
         self.assertEqual(report.summarise([rec(status="not measured")])["cacheShare"], 0.0)
 
+    def test_headline_has_no_cost_when_no_agent_was_measured(self):
+        s = report.summarise([rec(status="not measured"), rec(status="not measured")])
+        self.assertEqual(report.headline(s), "Agents: 2 (0 measured, 2 not measured) · cache 0% of input · n/a")
+
     def test_wrongly_shaped_records_count_as_not_measured(self):
         good = rec(input=10, cost=1.0)
         models_not_a_list = dict(rec(), models={"model": "claude-sonnet-5-5"})
