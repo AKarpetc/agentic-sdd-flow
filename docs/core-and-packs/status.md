@@ -115,6 +115,10 @@ Known gaps:
 
 - Agents that change or review code read the target repository's own `.claude/rules/*.md` when it is not the session's project root. The core contract states the precedence: the pack contract and the overlay win a conflict, which the reviewer reports once as a minor `convention` finding. The sdd context pack lists the files under "Repository rules", and the implementer, task, final and plan reviewer prompts point at them; the dotnet review's deep pass applies the rules its checklist lacks.
 
+## Done (2026-12-18) — core 0.5.0
+
+- Per-agent usage metering: on `SubagentStop` the core appends each subagent's tokens per model and their cost to `~/.agentic-sdd-flow/usage/<session>.jsonl`, priced from `pricing.json`. `bin/usage-report.py` summarises a session or an sdd run; the stop report carries its `Usage:` line, and the benchmark report shows agent usage and cache share per cell. Only subagents are counted; Antigravity and Codex runs are not measured yet.
+
 ## Next
 
 1. Trial tasks for each new pack on real projects, then switch the pack gates from advisory to blocking.

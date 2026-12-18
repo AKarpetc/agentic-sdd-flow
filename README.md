@@ -333,6 +333,24 @@ path survives plugin updates; `refreshInterval` keeps it ticking while the sessi
 Finished agents stay visible as `✓ tests-writer 2m30s` for two minutes. The hook never blocks and
 never writes to the model's context; a broken pulse costs nothing but the line.
 
+## Usage journal
+
+When a subagent finishes, the `SubagentStop` hook reads its transcript and appends one JSON line to
+`~/.agentic-sdd-flow/usage/<session>.jsonl` (`ASF_USAGE_DIR` overrides the directory): the agent type, the
+sdd run id, and per model the input, cache-read, cache-write and output tokens with their cost. Prices come
+from `plugins/agentic-sdd-flow/pricing.json`; a model missing there keeps its tokens with `costUsd: null`
+and is reported as unpriced. An agent whose transcript cannot be read is recorded as `not measured`.
+
+`bin/usage-report.py` summarises `--session <id>`, `--latest` (the newest journal) or `--run <id>` (that
+run's records from every journal) as `--format md` (default: tokens, cost per model, top five agents),
+`line` (the `Usage:` line of the stop report) or `json`:
+
+```
+Agents: 3 (2 measured, 1 not measured) · cache 80% of input · $2.00 + unpriced: claude-opus-9
+```
+
+Only subagents are counted, not the main session. Antigravity and Codex runs are not measured yet.
+
 ## Databases (read-only MCP)
 
 Two optional MCP servers give the SQL agents live schema and plan access. Both are configured to fail closed when their environment variables are unset, and every other tool keeps working either way; the SQL Server server has been observed doing so, the Postgres server has not been exercised. Point them at a development database, never production.
