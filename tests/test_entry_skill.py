@@ -152,6 +152,15 @@ class SharedReferences(unittest.TestCase):
                 self.assertFalse(os.path.exists(os.path.join(root, "skills", name, "references", "stop-report.md")),
                                  "the stop report lives in the core only")
 
+    def test_the_stop_report_shows_the_run_usage_line_after_the_gates(self):
+        text = read(os.path.join(CORE_REFS, "stop-report.md"))
+        self.assertIn("python3 <coreRoot>/bin/usage-report.py --latest --format line", text)
+        header = text.split("## Header", 1)[1].split("## Per status", 1)[0]
+        self.assertLess(header.index("Gates:"), header.index("Usage:"))
+        self.assertIn("`Usage: not measured`", text)
+        self.assertIn("non-zero", text)
+        self.assertIn("subagents only", text)
+
     def test_every_entry_skill_spreads_workflow_args_into_each_alias_call(self):
         for root in PACK_ROOTS:
             name, workflow, text = entry_skill(root)
