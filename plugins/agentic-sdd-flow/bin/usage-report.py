@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Summarise the usage journal of one session or one run: agents, tokens, cache share and cost per model.
+
+Reads ${ASF_USAGE_DIR:-~/.agentic-sdd-flow/usage}/<session>.jsonl, one line per finished subagent. A model
+without a price is named as unpriced, never counted as free. Exit 1 when no journal matches.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import sys
+
+TOP_AGENTS = 5
+
+
+def usage_dir() -> str:
+    return os.environ.get("ASF_USAGE_DIR") or os.path.join(os.path.expanduser("~"), ".agentic-sdd-flow", "usage")
+
+
+def safe_name(session_id: str) -> str:
+    """The journal file name the hook derives from a session id."""
+    return "".join(ch for ch in str(session_id) if ch.isalnum() or ch in "-_") or "unknown"
+
+
+def read_journal(path: str) -> list[dict]:
+    """Every parseable record; a line cut short by a crash is skipped."""
+    records = []
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
+def record_cost(record: dict) -> float | None:
+    costs = [row.get("costUsd") for row in record.get("models") or []]
+    return None if None in costs else sum(costs)
+
+
+def summarise(records: list[dict]) -> dict:
+    """One agent per (session, agentId), the last line winning when SubagentStop fired twice."""
+    agents: dict[object, dict] = {}
+    for index, record in enumerate(records):
+        key = (record.get("session"), record["agentId"]) if record.get("agentId") else index
+        agents.pop(key, None)
+        agents[key] = record
+    measured = [record for record in agents.values() if record.get("status") == "measured"]
+    tokens = {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0}
+    cost_by_model: dict[str, float] = {}
+    unknown = set()
+    for record in measured:
+        for row in record.get("models") or []:
+            tokens["input"] += int(row.get("input") or 0)
+            tokens["cacheRead"] += int(row.get("cacheRead") or 0)
+            tokens["cacheWrite"] += int(row.get("cacheWrite5m") or 0) + int(row.get("cacheWrite1h") or 0)
+            tokens["output"] += int(row.get("output") or 0)
+            model = str(row.get("model") or "unknown")
+            if row.get("costUsd") is None:
+                unknown.add(model)
+            else:
+                cost_by_model[model] = cost_by_model.get(model, 0.0) + float(row["costUsd"])
+    all_input = tokens["input"] + tokens["cacheRead"] + tokens["cacheWrite"]
+    ranked = sorted(measured, key=lambda record: (record_cost(record) is None, -(record_cost(record) or 0.0)))
+    return {"agents": len(agents), "measured": len(measured), "notMeasured": len(agents) - len(measured),
+            "tokens": tokens, "cacheShare": tokens["cacheRead"] / all_input if all_input else 0.0,
+            "costByModel": dict(sorted(cost_by_model.items())), "unknownModels": sorted(unknown),
+            "top": [{"agentId": record.get("agentId"), "agentType": record.get("agentType"),
+                     "costUsd": record_cost(record)} for record in ranked[:TOP_AGENTS]]}
+
+
+def money(cost: float | None) -> str:
+    return "unpriced" if cost is None else "$%.2f" % cost
+
+
+def headline(summary: dict) -> str:
+    """`Agents: 3 (2 measured, 1 not measured) · cache 80% of input · $2.00 + unpriced: claude-opus-9`."""
+    counts = "%d measured" % summary["measured"]
+    if summary["notMeasured"]:
+        counts += ", %d not measured" % summary["notMeasured"]
+    text = "Agents: %d (%s) · cache %d%% of input · %s" % (
+        summary["agents"], counts, round(summary["cacheShare"] * 100), money(sum(summary["costByModel"].values())))
+    if summary["unknownModels"]:
+        text += " + unpriced: " + ", ".join(summary["unknownModels"])
+    return text
+
+
+def markdown(summary: dict, scope: str) -> str:
+    tokens = summary["tokens"]
+    lines = ["## Usage: %s" % scope, "", headline(summary), "",
+             "Tokens: input %d · cache read %d · cache write %d · output %d"
+             % (tokens["input"], tokens["cacheRead"], tokens["cacheWrite"], tokens["output"]), "",
+             "| Model | Cost |", "|---|---|"]
+    lines += ["| %s | %s |" % (model, money(cost)) for model, cost in summary["costByModel"].items()]
+    lines += ["| %s | unpriced |" % model for model in summary["unknownModels"]]
+    lines += ["", "| Agent | Type | Cost |", "|---|---|---|"]
+    lines += ["| %s | %s | %s |" % (entry["agentId"], entry["agentType"], money(entry["costUsd"]))
+              for entry in summary["top"]]
+    return "\n".join(lines)
+
+
+def select(args: argparse.Namespace, directory: str) -> tuple[list[dict], str]:
+    """The records to summarise and a label for them; ValueError when no journal matches."""
+    if args.session:
+        path = os.path.join(directory, safe_name(args.session) + ".jsonl")
+        if not os.path.isfile(path):
+            raise ValueError("no usage journal for session %s in %s" % (args.session, directory))
+        return read_journal(path), "session %s" % args.session
+    journals = glob.glob(os.path.join(directory, "*.jsonl"))
+    if args.latest:
+        if not journals:
+            raise ValueError("no usage journal in %s" % directory)
+        path = max(journals, key=os.path.getmtime)
+        return read_journal(path), "session %s" % os.path.basename(path)[: -len(".jsonl")]
+    records = [record for path in sorted(journals) for record in read_journal(path) if record.get("runId") == args.run]
+    if not records:
+        raise ValueError("no usage journal has records of run %s in %s" % (args.run, directory))
+    return records, "run %s" % args.run
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--session", help="session id whose journal to summarise")
+    scope.add_argument("--latest", action="store_true", help="the most recently written journal")
+    scope.add_argument("--run", help="run id; its records are collected from every journal")
+    parser.add_argument("--format", choices=("md", "line", "json"), default="md")
+    parser.add_argument("--usage-dir", help="journal directory; default ASF_USAGE_DIR or ~/.agentic-sdd-flow/usage")
+    args = parser.parse_args(argv)
+
+    try:
+        records, label = select(args, args.usage_dir or usage_dir())
+    except (OSError, ValueError) as error:
+        print("usage-report.py: %s" % error, file=sys.stderr)
+        return 1
+    summary = summarise(records)
+    if args.format == "json":
+        print(json.dumps(summary, indent=2))
+    elif args.format == "line":
+        print(headline(summary))
+    else:
+        print(markdown(summary, label))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
