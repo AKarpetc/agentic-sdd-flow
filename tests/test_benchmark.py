@@ -1,11 +1,16 @@
 """The end-to-end benchmark stays runnable: tasks, arms, fixture and the checker agree with each other."""
 
+import contextlib
 import glob
 import importlib.util
+import io
 import json
 import os
 import shutil
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import _paths
 
@@ -232,6 +237,83 @@ class Benchmark(unittest.TestCase):
                 self.assertGreaterEqual(len(checks), 4)
                 self.assertIn(acceptance.PLANTED[task], [c["name"] for c in checks])
                 self.assertTrue(all(not c["ok"] for c in checks))
+
+
+def usage_record(agent_id, agent_type, cost, model="claude-sonnet-5-5", input=0, cacheRead=0, cacheWrite=0, output=0):
+    """One usage-journal line as the plugin's SubagentStop hook writes it."""
+    return {"session": "s1", "runId": None, "agentId": agent_id, "agentType": agent_type, "finishedAt": 0.0,
+            "status": "measured", "models": [{"model": model, "input": input, "cacheRead": cacheRead,
+                                              "cacheWrite5m": cacheWrite, "cacheWrite1h": 0, "output": output,
+                                              "costUsd": cost}]}
+
+
+def plugin_outcome(**extra):
+    """A minimal plugin-arm outcome file in the shape `run_pair` writes."""
+    outcome = {"task": "T1", "arm": "plugin", "label": "plugin", "session": {"wallSeconds": 60},
+               "metrics": {"dispatches": [], "costUsd": 1.0}, "acceptance": {}}
+    outcome.update(extra)
+    return outcome
+
+
+class AgentUsage(unittest.TestCase):
+    """The plugin arm's usage journal is attached to its outcome and shown per agent in the report."""
+
+    def render(self, outcome):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with open(os.path.join(tmp.name, "T1-plugin.json"), "w", encoding="utf-8") as handle:
+            json.dump(outcome, handle)
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["report.py", tmp.name]), contextlib.redirect_stdout(out):
+            load("report").main()
+        return out.getvalue()
+
+    def test_usage_table_lists_agents_by_cost_with_the_cache_share(self):
+        records = [usage_record("a1", "plan-reviewer", 0.5, input=100, cacheRead=300, output=10),
+                   usage_record("a2", "implementer", 2.0, model="claude-opus-5-5", input=100, cacheRead=500, cacheWrite=100, output=40),
+                   usage_record("a3", "spec-reviewer", 1.0, input=100, cacheRead=0, output=20)]
+        summary = _paths.load_module("usage_report", os.path.join(_paths.CORE_BIN, "usage-report.py")).summarise(records)
+        text = self.render(plugin_outcome(usage=summary, usageAgents=records))
+        self.assertIn("Agent usage:", text)
+        self.assertIn("| agent | model | input | cache read | cache write | output | $ |", text)
+        self.assertIn("| implementer | claude-opus-5-5 | 100 | 500 | 100 | 40 | $2.00 |", text)
+        order = [text.index("| %s |" % name) for name in ("implementer", "spec-reviewer", "plan-reviewer")]
+        self.assertEqual(order, sorted(order), "the most expensive agent comes first")
+        self.assertIn("Cache share: 67 % of input · Σ agents $3.50", text)
+
+    def test_unmeasured_and_unpriced_agents_go_last_and_are_named(self):
+        unmeasured = dict(usage_record("a2", "debugger", 0.0), status="not measured", models=[])
+        records = [unmeasured, usage_record("a1", "implementer", 1.0, input=10),
+                   usage_record("a3", "reviewer", None, model="claude-opus-9", input=10)]
+        summary = _paths.load_module("usage_report", os.path.join(_paths.CORE_BIN, "usage-report.py")).summarise(records)
+        text = self.render(plugin_outcome(usage=summary, usageAgents=records))
+        self.assertIn("| debugger | – | – | – | – | – | not measured |", text)
+        self.assertIn("| reviewer | claude-opus-9 | 10 | 0 | 0 | 0 | unpriced |", text)
+        self.assertLess(text.index("| implementer |"), text.index("| reviewer |"))
+        self.assertIn("Σ agents $1.00 + unpriced: claude-opus-9", text)
+
+    def test_outcome_without_usage_renders_without_the_table(self):
+        text = self.render(plugin_outcome())
+        self.assertIn("## T1", text)
+        self.assertNotIn("Agent usage", text)
+        self.assertNotIn("Cache share", text)
+
+    def test_usage_for_reads_the_journal_of_the_streams_session(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stream = os.path.join(tmp.name, "T1-plugin.stream.jsonl")
+        with open(stream, "w", encoding="utf-8") as handle:
+            handle.write('{"t": 0.1}\t{"type": "system", "session_id": "sess-42"}\n')
+        records = [usage_record("a1", "implementer", 2.0, input=100, cacheRead=300)]
+        with open(os.path.join(tmp.name, "sess-42.jsonl"), "w", encoding="utf-8") as handle:
+            handle.write("".join(json.dumps(record) + "\n" for record in records))
+        run = load("run")
+        with mock.patch.dict(os.environ, {"ASF_USAGE_DIR": tmp.name}):
+            usage = run.usage_for(stream)
+            self.assertEqual(usage["usageAgents"], records)
+            self.assertEqual((usage["usage"]["agents"], usage["usage"]["cacheShare"]), (1, 0.75))
+            os.remove(os.path.join(tmp.name, "sess-42.jsonl"))
+            self.assertIsNone(run.usage_for(stream))
 
 
 NODE_TASKS = {t: m for t, m in MANIFEST.items() if m.get("language") == "typescript"}

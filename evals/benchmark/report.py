@@ -115,6 +115,38 @@ def agent_rows(r):
     return [[a.get("type"), "%.1f min" % (a.get("seconds", 0) / 60), a.get("tools", 0), a.get("description", a.get("status", ""))] for a in rows[:12]]
 
 
+def usage_rows(r):
+    """One row per agent and model from the usage journal, most expensive agent first; one line per agent id."""
+    agents = {}
+    for record in r.get("usageAgents") or []:
+        key = (record.get("session"), record.get("agentId")) if record.get("agentId") else len(agents)
+        agents.pop(key, None)
+        agents[key] = record
+
+    def cost(record):
+        costs = [row.get("costUsd") for row in record.get("models") or []]
+        return None if record.get("status") != "measured" or None in costs else sum(costs)
+
+    rows = []
+    for record in sorted(agents.values(), key=lambda record: (cost(record) is None, -(cost(record) or 0.0))):
+        if record.get("status") != "measured":
+            rows.append([record.get("agentType"), "–", "–", "–", "–", "–", "not measured"])
+            continue
+        for row in record.get("models") or []:
+            rows.append([record.get("agentType"), row.get("model"), fmt(row.get("input")), fmt(row.get("cacheRead")),
+                         fmt((row.get("cacheWrite5m") or 0) + (row.get("cacheWrite1h") or 0)), fmt(row.get("output")),
+                         "unpriced" if row.get("costUsd") is None else money(row["costUsd"])])
+    return rows
+
+
+def usage_line(usage):
+    """`Cache share: 67 % of input · Σ agents $3.50`, naming the models that have no price."""
+    text = "Cache share: %d %% of input · Σ agents %s" % (round(usage.get("cacheShare", 0) * 100), money(sum((usage.get("costByModel") or {}).values())))
+    if usage.get("unknownModels"):
+        text += " + unpriced: " + ", ".join(usage["unknownModels"])
+    return text
+
+
 def main():
     rows = load(sys.argv[1:])
     by_task = defaultdict(list)
@@ -141,6 +173,9 @@ def main():
             agents = agent_rows(r)
             if agents:
                 out += ["Longest agents:", "", table(["agent", "time", "tool calls", "note"], agents), ""]
+            if r.get("usage"):
+                out += ["Agent usage:", "", table(["agent", "model", "input", "cache read", "cache write", "output", "$"], usage_rows(r)), "",
+                        usage_line(r["usage"]), ""]
             conflict = r.get("conflict")
             if conflict:
                 q = r.get("acceptance", {}).get("quality", {})

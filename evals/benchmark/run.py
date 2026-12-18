@@ -11,6 +11,7 @@ the workspace and writes <out>/<task>-<arm>.json with session metrics, a per-age
 
 import argparse
 import concurrent.futures
+import importlib.util
 import json
 import os
 import re
@@ -278,14 +279,19 @@ def parse_stream(stream_path):
     }
 
 
+def stream_session(stream_path):
+    """The session id of a streamed session, None when the stream never names one."""
+    with open(stream_path, encoding="utf-8") as handle:
+        for line in handle:
+            match = re.search(r'"session_id":\s*"([^"]+)"', line)
+            if match:
+                return match.group(1)
+    return None
+
+
 def pulse_for(stream_path):
     """The plugin arm's agent pulse (workflow agents do not appear as nested events in the stream)."""
-    session = None
-    for line in open(stream_path, encoding="utf-8"):
-        match = re.search(r'"session_id":\s*"([^"]+)"', line)
-        if match:
-            session = match.group(1)
-            break
+    session = stream_session(stream_path)
     if not session:
         return None
     path = os.path.expanduser("~/.agentic-sdd-flow/pulse/%s.json" % session)
@@ -293,6 +299,28 @@ def pulse_for(stream_path):
         return None
     agents = json.load(open(path)).get("agents", {})
     return [{"type": v["type"], "seconds": round(v.get("last", 0) - v.get("started", 0), 1), "tools": v.get("tools", 0), "status": v.get("status")} for v in agents.values()]
+
+
+def usage_for(stream_path):
+    """The plugin arm's usage journal: `usage` is its summary, `usageAgents` its records; None without a journal."""
+    session = stream_session(stream_path)
+    if not session:
+        return None
+    report = load_usage_report()
+    path = os.path.join(report.usage_dir(), report.safe_name(session) + ".jsonl")
+    if not os.path.exists(path):
+        return None
+    records = report.read_journal(path)
+    return {"usage": report.summarise(records), "usageAgents": records}
+
+
+def load_usage_report():
+    """The core plugin's usage-report.py, whose name is not importable."""
+    path = os.path.join(REPO, "plugins", "agentic-sdd-flow", "bin", "usage-report.py")
+    spec = importlib.util.spec_from_file_location("usage_report", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_pair(task, arm_name, arm, root, timeout, max_turns, port, model=None, repeat=1, force_tier=None):
@@ -310,6 +338,7 @@ def run_pair(task, arm_name, arm, root, timeout, max_turns, port, model=None, re
     session = run_session(prompt, workspace, arm, stream_path, timeout, max_turns, model)
     metrics = parse_stream(stream_path)
     pulse = pulse_for(stream_path) if arm_name == "plugin" else None
+    usage = usage_for(stream_path) if arm_name == "plugin" else None
     acceptance = subprocess.run([sys.executable, ACCEPTANCE, task, workspace, "--port", str(port)], capture_output=True, text=True, timeout=1800)
     try:
         checks = json.loads(acceptance.stdout)
@@ -319,6 +348,8 @@ def run_pair(task, arm_name, arm, root, timeout, max_turns, port, model=None, re
                "repeat": repeat, "forcedTier": force_tier,
                "session": session, "metrics": metrics, "pulse": pulse, "acceptance": checks, "workspace": workspace,
                "conflict": conflict_signals(task, metrics)}
+    if usage:
+        outcome.update(usage)
     with open(os.path.join(root, name + ".json"), "w", encoding="utf-8") as handle:
         json.dump(outcome, handle, indent=2, ensure_ascii=False)
     acc = checks.get("acceptance", {})
