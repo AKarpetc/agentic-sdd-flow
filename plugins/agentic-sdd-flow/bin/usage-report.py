@@ -8,6 +8,7 @@ without a price is named as unpriced, never counted as free. Exit 1 when no jour
 from __future__ import annotations
 
 import argparse
+import datetime
 import glob
 import json
 import os
@@ -91,6 +92,17 @@ def headline(summary: dict) -> str:
     return text
 
 
+def last_finished(records: list[dict]) -> str:
+    """The UTC finish time of the newest record, so a reader can tell whose journal the line shows."""
+    times = [record.get("finishedAt") for record in records]
+    times = [value for value in times if isinstance(value, (int, float)) and not isinstance(value, bool)]
+    try:
+        newest = datetime.datetime.fromtimestamp(max(times), datetime.timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return "unknown"
+    return newest.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def markdown(summary: dict, scope: str) -> str:
     tokens = summary["tokens"]
     lines = ["## Usage: %s" % scope, "", headline(summary), "",
@@ -146,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.format == "json":
         print(json.dumps(summary, indent=2))
     elif args.format == "line":
-        print(headline(summary))
+        print("%s · %s · last finished %s" % (headline(summary), label, last_finished(records)))
     else:
         print(markdown(summary, label))
     return 0

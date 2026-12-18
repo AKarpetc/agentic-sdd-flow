@@ -161,6 +161,12 @@ class SharedReferences(unittest.TestCase):
         self.assertIn("non-zero", text)
         self.assertIn("subagents only", text)
 
+    def test_the_usage_line_names_its_session_because_the_newest_journal_may_be_another_sessions(self):
+        text = read(os.path.join(CORE_REFS, "stop-report.md"))
+        header = text.split("## Header", 1)[1].split("## Per status", 1)[0]
+        self.assertRegex(header, r"Usage: +Agents: .* · session \S+ · last finished \d{4}-\d\d-\d\dT")
+        self.assertIn("may belong to another session", text)
+
     def test_every_entry_skill_spreads_workflow_args_into_each_alias_call(self):
         for root in PACK_ROOTS:
             name, workflow, text = entry_skill(root)

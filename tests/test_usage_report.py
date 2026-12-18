@@ -15,10 +15,10 @@ _ids = iter(range(1, 10_000))
 
 
 def rec(model="claude-sonnet-5-5", input=0, cacheRead=0, cacheWrite=0, output=0, cost=0.0,
-        status="measured", agent_id=None, agent_type="implementer", run_id=None):
+        status="measured", agent_id=None, agent_type="implementer", run_id=None, finished_at=0.0):
     """One journal line as `record_usage` writes it: a single model row on a measured agent."""
     record = {"session": "s1", "runId": run_id, "agentId": agent_id or "a%d" % next(_ids),
-              "agentType": agent_type, "finishedAt": 0.0, "status": status, "models": []}
+              "agentType": agent_type, "finishedAt": finished_at, "status": status, "models": []}
     if status == "measured":
         record["models"] = [{"model": model, "input": input, "cacheRead": cacheRead, "cacheWrite5m": cacheWrite,
                              "cacheWrite1h": 0, "output": output, "costUsd": cost}]
@@ -88,14 +88,19 @@ class Cli(unittest.TestCase):
 
     def test_line_format_is_one_line(self):
         out = self.run_cli("--session", "s1", "--format", "line")
-        self.assertRegex(out, r"^Agents: 3 \(3 measured\) · cache \d+% of input · \$\d+\.\d\d\n$")
-        self.assertEqual(out, "Agents: 3 (3 measured) · cache 80% of input · $2.00\n")
+        self.assertEqual(out, "Agents: 3 (3 measured) · cache 80% of input · $2.00 · session s1"
+                              " · last finished 1970-01-01T00:00:00Z\n")
+
+    def test_line_format_names_the_session_and_the_finish_time_of_its_newest_record(self):
+        self.journal("s5", [rec(cost=1.0, finished_at=1797606338.4), rec(cost=1.0, finished_at=1797600000.0)])
+        out = self.run_cli("--session", "s5", "--format", "line")
+        self.assertTrue(out.endswith(" · session s5 · last finished 2026-12-18T15:05:38Z\n"), out)
 
     def test_line_format_names_not_measured_agents_and_unpriced_models(self):
         self.journal("s2", [rec(cost=1.0), rec(status="not measured"), rec(model="claude-opus-9", cost=None)])
         out = self.run_cli("--session", "s2", "--format", "line")
         self.assertEqual(out, "Agents: 3 (2 measured, 1 not measured) · cache 0% of input · $1.00"
-                              " + unpriced: claude-opus-9\n")
+                              " + unpriced: claude-opus-9 · session s2 · last finished 1970-01-01T00:00:00Z\n")
 
     def test_missing_session_exits_nonzero_with_message(self):
         proc = self.run_cli_raw("--session", "nope")
@@ -108,7 +113,8 @@ class Cli(unittest.TestCase):
         self.journal("old", [rec(cost=9.0)], mtime=now - 100)
         self.journal("new", [rec(cost=4.0)], mtime=now + 100)
         out = self.run_cli("--latest", "--format", "line")
-        self.assertEqual(out, "Agents: 1 (1 measured) · cache 0% of input · $4.00\n")
+        self.assertEqual(out, "Agents: 1 (1 measured) · cache 0% of input · $4.00 · session new"
+                              " · last finished 1970-01-01T00:00:00Z\n")
 
     def test_run_collects_its_records_from_every_journal(self):
         self.journal("s3", [rec(cost=2.0, run_id="r1"), rec(cost=8.0, run_id="r2")])

@@ -343,10 +343,11 @@ and is reported as unpriced. An agent whose transcript cannot be read is recorde
 
 `bin/usage-report.py` summarises `--session <id>`, `--latest` (the newest journal) or `--run <id>` (the
 records with that `runId` from every journal) as `--format md` (default: tokens, cost per model, top five agents),
-`line` (the `Usage:` line of the stop report) or `json`:
+`line` (the `Usage:` line of the stop report, naming the journal's session and the finish time of its newest
+record) or `json`:
 
 ```
-Agents: 3 (2 measured, 1 not measured) · cache 80% of input · $2.00 + unpriced: claude-opus-9
+Agents: 3 (2 measured, 1 not measured) · cache 80% of input · $2.00 + unpriced: claude-opus-9 · session 7f3c2a · last finished 2026-12-18T15:05:38Z
 ```
 
 Only subagents are counted, not the main session. Antigravity and Codex runs are not measured yet.

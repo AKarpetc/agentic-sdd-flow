@@ -49,7 +49,7 @@ file (the session died before the workflow returned) fall back to `resumeFromRun
 <status> · route <the tier you ran> (workflow <route>) · branch <branch> · <range>
 Tasks:    T1 approved (c1a2b3c) · T2 blocked · T3 skipped
 Gates:    coverage pass · mutation pass          ← "not run: <reason>" when a gate did not run
-Usage:    Agents: 3 (3 measured) · cache 80% of input · $2.00
+Usage:    Agents: 3 (3 measured) · cache 80% of input · $2.00 · session 7f3c2a · last finished 2026-12-18T15:05:38Z
 Deferred: M1 src/orders/order-total:3 rename `res` to `result`      ← "none" when empty
 ```
 
@@ -60,7 +60,8 @@ for later, one line each.
 
 `Usage` is the output of `python3 <coreRoot>/bin/usage-report.py --latest --format line`, run after the workflow
 returns; when the command exits non-zero, the line is `Usage: not measured`. It counts subagents only, not the
-main session.
+main session. It shows the newest journal, which may belong to another session: the line names that journal's
+session and the finish time of its newest record so the reader can tell.
 
 ## Per status
 
