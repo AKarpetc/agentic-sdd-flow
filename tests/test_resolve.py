@@ -300,6 +300,50 @@ class ResolveTests(ResolveCase):
             "handoffs": {"review-environment": "deploy-prevew"}}))
         self.assertEqual(self._run(args).returncode, 2)
 
+    def _check_orchestration(self, name, orchestration):
+        self._make_pack("asf-dotnet", ["*.sln"])
+        self._write(f"{name}/App.sln", "")
+        self._write(f"{name}/.claude/agentic-sdd-flow.json", json.dumps({"orchestration": orchestration}))
+        return self._run(["--project-dir", os.path.join(self.tmp, name),
+                          "--packs-dir", os.path.join(self.tmp, "packs"), "--check"])
+
+    def test_check_accepts_a_valid_orchestration_block(self):
+        res = self._check_orchestration("orch-ok", {
+            "tools": {"claude": {"command": "claude", "model": "opus"}, "antigravity": {"model": None}},
+            "worktreeRoot": None, "branchPattern": "feature/{key}", "lockKind": "ticket",
+            "dir": "temp/plans/orchestrate"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_check_rejects_branch_pattern_without_key(self):
+        res = self._check_orchestration("orch-branch", {"branchPattern": "feature/main"})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("orchestration.branchPattern", res.stderr)
+        self.assertIn("{key}", res.stderr)
+
+    def test_check_rejects_unknown_tool(self):
+        res = self._check_orchestration("orch-tool", {"tools": {"codex": {"command": "codex"}}})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("orchestration.tools", res.stderr)
+        self.assertIn("codex", res.stderr)
+
+    def test_check_rejects_a_bad_command_an_absolute_dir_and_unknown_keys(self):
+        res = self._check_orchestration("orch-misc", {
+            "tools": {"claude": {"command": 7, "model": 3, "flags": "-x"}},
+            "dir": os.path.join(self.tmp, "abs"), "worktreeRoot": 1, "lockKnd": "ticket"})
+        self.assertEqual(res.returncode, 2)
+        for needle in ("orchestration.tools.claude.command", "orchestration.tools.claude.model",
+                       "orchestration.tools.claude key 'flags'", "orchestration.dir", "orchestration.worktreeRoot",
+                       "'lockKnd'", "lockKind"):
+            self.assertIn(needle, res.stderr)
+
+    def test_check_rejects_an_orchestration_block_that_is_not_an_object(self):
+        res = self._check_orchestration("orch-list", ["claude"])
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("'orchestration' must be a JSON object", res.stderr)
+
+    def test_check_unit_returns_no_errors_when_the_block_is_absent(self):
+        self.assertEqual(self.mod.check_orchestration(None), [])
+
 
 class ShippedPackDetection(ResolveCase):
     """Detection with the manifests this repository ships, not test doubles."""

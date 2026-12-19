@@ -96,6 +96,55 @@
         }
       }
     },
+    "orchestration": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Orchestrator settings: the tools that run workers, where their worktrees and branches go, and the lock each worker takes.",
+      "properties": {
+        "tools": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Worker tools; a tool left out keeps its defaults.",
+          "properties": {
+            "claude": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Claude Code worker.",
+              "properties": {
+                "command": { "type": "string", "description": "Executable to run (default claude)." },
+                "model": { "type": ["string", "null"], "description": "Model passed to the worker; null keeps the tool's default." }
+              }
+            },
+            "antigravity": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Antigravity worker.",
+              "properties": {
+                "command": { "type": "string", "description": "Executable to run (default agy)." },
+                "model": { "type": ["string", "null"], "description": "Model passed to the worker; null keeps the tool's default." }
+              }
+            }
+          }
+        },
+        "worktreeRoot": {
+          "type": ["string", "null"],
+          "description": "Directory for worker worktrees, relative to the task's repository; null puts them in its parent."
+        },
+        "branchPattern": {
+          "type": "string",
+          "pattern": "\\{key\\}",
+          "description": "Worker branch name; {key} is replaced with the task key (default feature/{key})."
+        },
+        "lockKind": {
+          "type": "string",
+          "description": "Kind of the hub lock a worker takes, as in <kind>:<key> (default ticket)."
+        },
+        "dir": {
+          "type": "string",
+          "description": "Directory for worker briefs and reports (<dir>/<KEY>/brief.md, report.md), relative to the project root (default temp/plans/orchestrate)."
+        }
+      }
+    },
     "handoffs": {
       "type": "object",
       "deprecated": true,

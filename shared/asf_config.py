@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Shared helpers: locate the consuming project's root and read `.claude/agentic-sdd-flow.json`."""
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess
@@ -157,6 +159,40 @@ def extensions_config(cfg):
         )
         normalized["handoffs"] = {**legacy, **normalized["handoffs"]}
     return normalized, warnings
+
+
+ORCHESTRATION_TOOLS = ("claude", "antigravity")
+
+ORCHESTRATION_DEFAULTS = {
+    "tools": {
+        "claude": {"command": "claude", "model": None},
+        "antigravity": {"command": "agy", "model": None},
+    },
+    "worktreeRoot": None,
+    "branchPattern": "feature/{key}",
+    "lockKind": "ticket",
+    "dir": "temp/plans/orchestrate",
+}
+
+
+def orchestration_config(cfg: dict) -> dict | None:
+    """The `orchestration` block with defaults filled, or None when the config has none.
+
+    User values override per key; each `tools.<tool>` entry is merged per field."""
+    raw = cfg.get("orchestration")
+    if not isinstance(raw, dict):
+        return None
+    merged = json.loads(json.dumps(ORCHESTRATION_DEFAULTS))
+    for key in ("worktreeRoot", "branchPattern", "lockKind", "dir"):
+        if key in raw:
+            merged[key] = raw[key]
+    tools = raw.get("tools") if isinstance(raw.get("tools"), dict) else {}
+    for tool in ORCHESTRATION_TOOLS:
+        if isinstance(tools.get(tool), dict):
+            for field in ("command", "model"):
+                if field in tools[tool]:
+                    merged["tools"][tool][field] = tools[tool][field]
+    return merged
 
 
 def data_dir():

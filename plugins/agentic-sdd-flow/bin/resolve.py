@@ -272,6 +272,65 @@ def check_extensions(project_dir, raw_extensions, plugin_dirs, legacy_handoffs=N
     return errors
 
 
+def _unknown_key_error(label, key, allowed):
+    suggestion = difflib.get_close_matches(key, sorted(allowed), n=1)
+    hint = f" Did you mean '{suggestion[0]}'?" if suggestion else ""
+    return f"Unknown {label} key '{key}'.{hint}"
+
+
+def check_orchestration(raw):
+    """Validate the `orchestration` block; an absent block is valid."""
+    if raw is None:
+        return []
+    if not isinstance(raw, dict):
+        return ["Config key 'orchestration' must be a JSON object."]
+    errors = []
+    for key in raw:
+        if key not in asf_config.ORCHESTRATION_DEFAULTS:
+            errors.append(_unknown_key_error("orchestration", key, asf_config.ORCHESTRATION_DEFAULTS))
+
+    tools = raw.get("tools")
+    if tools is not None and not isinstance(tools, dict):
+        errors.append("orchestration.tools must be a JSON object keyed by tool name.")
+    for tool, entry in (tools.items() if isinstance(tools, dict) else ()):
+        if tool not in asf_config.ORCHESTRATION_TOOLS:
+            known = ", ".join(asf_config.ORCHESTRATION_TOOLS)
+            errors.append(f"orchestration.tools: unknown tool '{tool}'; known tools are {known}.")
+            continue
+        if not isinstance(entry, dict):
+            errors.append(f"orchestration.tools.{tool} must be a JSON object.")
+            continue
+        for field, value in entry.items():
+            if field == "command":
+                if not isinstance(value, str) or not value.strip():
+                    errors.append(f"orchestration.tools.{tool}.command must be a non-empty string.")
+            elif field == "model":
+                if value is not None and not isinstance(value, str):
+                    errors.append(f"orchestration.tools.{tool}.model must be a string or null.")
+            else:
+                errors.append(_unknown_key_error(f"orchestration.tools.{tool}", field, ("command", "model")))
+
+    worktree_root = raw.get("worktreeRoot")
+    if worktree_root is not None and not isinstance(worktree_root, str):
+        errors.append("orchestration.worktreeRoot must be a string or null.")
+
+    if "branchPattern" in raw:
+        pattern = raw["branchPattern"]
+        if not isinstance(pattern, str) or "{key}" not in pattern:
+            errors.append("orchestration.branchPattern must be a string containing '{key}', e.g. 'feature/{key}'.")
+
+    if "lockKind" in raw and (not isinstance(raw["lockKind"], str) or not raw["lockKind"].strip()):
+        errors.append("orchestration.lockKind must be a non-empty string.")
+
+    if "dir" in raw:
+        directory = raw["dir"]
+        if not isinstance(directory, str) or not directory.strip():
+            errors.append("orchestration.dir must be a non-empty string.")
+        elif os.path.isabs(directory):
+            errors.append(f"orchestration.dir '{directory}' must be relative to the project root.")
+    return errors
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Resolve pack, roles, commands, and extensions.")
     parser.add_argument("--project-dir", default=None, help="Target project directory (pack detection)")
@@ -282,7 +341,7 @@ def main(argv=None):
     parser.add_argument("--packs-dir", default=None, help="Directory containing pack subdirectories with pack.json")
     parser.add_argument("--pack-tag", action="append", default=[], help="Raw <asf-pack .../> tag string")
     parser.add_argument("--pack-tags-file", default=None, help="File containing <asf-pack .../> tags")
-    parser.add_argument("--check", action="store_true", help="Validate extensions and exit 2 on any error")
+    parser.add_argument("--check", action="store_true", help="Validate extensions and orchestration and exit 2 on any error")
     args = parser.parse_args(argv)
 
     project_dir = os.path.abspath(args.project_dir or asf_config.find_project_root())
@@ -304,6 +363,7 @@ def main(argv=None):
     if args.check:
         raw_ext = cfg.get("extensions", {})
         errors = check_extensions(config_dir, raw_ext, plugin_dirs, asf_config.legacy_handoffs(cfg))
+        errors += check_orchestration(cfg.get("orchestration"))
         for warning in warnings:
             print(f"WARNING: {warning}", file=sys.stderr)
         if errors:

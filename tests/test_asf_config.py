@@ -187,5 +187,48 @@ class ExtensionsConfig(TempRoot):
             self.assertIn(key, ext_props)
 
 
+class OrchestrationConfig(TempRoot):
+    def test_orchestration_absent_is_none(self):
+        self.assertIsNone(asf_config.orchestration_config(asf_config.load_config(self.root)))
+
+    def test_orchestration_defaults_filled(self):
+        self.write(asf_config.CONFIG_REL, json.dumps({"orchestration": {}}))
+        orch = asf_config.orchestration_config(asf_config.load_config(self.root))
+        self.assertEqual(orch, {
+            "tools": {"claude": {"command": "claude", "model": None},
+                      "antigravity": {"command": "agy", "model": None}},
+            "worktreeRoot": None,
+            "branchPattern": "feature/{key}",
+            "lockKind": "ticket",
+            "dir": "temp/plans/orchestrate",
+        })
+        self.assertEqual(asf_config.ORCHESTRATION_TOOLS, ("claude", "antigravity"))
+
+    def test_orchestration_tool_override_keeps_other_fields(self):
+        self.write(asf_config.CONFIG_REL, json.dumps({"orchestration": {
+            "tools": {"claude": {"model": "opus"}},
+            "branchPattern": "task/{key}",
+            "worktreeRoot": "../wt",
+        }}))
+        orch = asf_config.orchestration_config(asf_config.load_config(self.root))
+        self.assertEqual(orch["tools"]["claude"], {"command": "claude", "model": "opus"})
+        self.assertEqual(orch["tools"]["antigravity"], {"command": "agy", "model": None})
+        self.assertEqual(orch["branchPattern"], "task/{key}")
+        self.assertEqual(orch["worktreeRoot"], "../wt")
+        self.assertEqual(orch["lockKind"], "ticket")
+        self.assertEqual(orch["dir"], "temp/plans/orchestrate")
+
+    def test_schema_lists_orchestration(self):
+        schema_path = os.path.join(_paths.CORE_ROOT, "schemas", "agentic-sdd-flow.schema.json")
+        with open(schema_path, encoding="utf-8") as handle:
+            orch = json.load(handle)["properties"]["orchestration"]
+        self.assertEqual(orch["additionalProperties"], False)
+        self.assertIn("description", orch)
+        for key in ("tools", "worktreeRoot", "branchPattern", "lockKind", "dir"):
+            self.assertIn(key, orch["properties"])
+            self.assertIn("description", orch["properties"][key])
+        self.assertEqual(sorted(orch["properties"]["tools"]["properties"]), ["antigravity", "claude"])
+
+
 if __name__ == "__main__":
     unittest.main()
