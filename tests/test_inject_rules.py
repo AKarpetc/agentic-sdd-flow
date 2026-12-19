@@ -202,6 +202,23 @@ class ScopedContracts(InjectorCase):
         self.mark([os.path.join(self.root, "src", "query.sql")])
         self.assertIn("sql fact", self.context())
 
+    def test_non_string_run_files_are_ignored(self):
+        mark = {"runId": "run-1", "packs": ["asf-dotnet"], "files": [3, None, ["db"], "db/seed.txt"]}
+        with mock.patch.object(inject_rules.active_pack, "read", return_value=mark):
+            self.assertEqual(inject_rules.run_files(self.root), ["db/seed.txt"])
+        mark["files"] = [3, None]
+        with mock.patch.object(inject_rules.active_pack, "read", return_value=mark):
+            self.assertIsNone(inject_rules.run_files(self.root))
+
+    def test_an_absolute_run_file_through_a_symlink_is_matched_relative_to_the_checkout(self):
+        links = tempfile.TemporaryDirectory()
+        self.addCleanup(links.cleanup)
+        link = os.path.join(links.name, "checkout")
+        os.symlink(self.root, link)
+        self.mark([os.path.join(link, "db", "seed.txt")])
+        self.assertEqual(inject_rules.run_files(self.root), ["db/seed.txt"])
+        self.assertIn("sql fact", self.context())
+
     def test_read_only_agents_get_the_scoped_paths_only(self):
         self.mark(["src/App.cs"])
         _, sub = self.run_mode("subagent", {"agent_type": "agentic-sdd-flow:findings-verifier"})

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 MARK_REL = ".superpowers/sdd/active-pack.json"
 STALE_AFTER = timedelta(hours=6)
+FUTURE_SKEW = timedelta(hours=1)
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -65,7 +66,7 @@ def _load(path: str) -> dict | None:
 
 
 def read(project_dir: str, now: datetime | None = None) -> dict | None:
-    """The fresh mark; None when absent, unreadable, malformed or older than STALE_AFTER."""
+    """The fresh mark; None when absent, unreadable, malformed, older than STALE_AFTER or dated beyond FUTURE_SKEW."""
     try:
         mark = _load(mark_path(project_dir))
     except (OSError, ValueError):
@@ -73,7 +74,8 @@ def read(project_dir: str, now: datetime | None = None) -> dict | None:
     if mark is None:
         return None
     updated = datetime.strptime(mark["updatedAt"], TIME_FORMAT).replace(tzinfo=timezone.utc)
-    if _utc(now) - updated > STALE_AFTER:
+    age = _utc(now) - updated
+    if age > STALE_AFTER or -age > FUTURE_SKEW:
         return None
     return mark
 
@@ -121,7 +123,7 @@ def clear(project_dir: str, run_id: str | None = None) -> bool:
 
 
 def names_pack(mark: dict | None, pack: str) -> bool | None:
-    """Whether the mark names `pack`; None without a mark, where callers keep their unmarked behaviour."""
-    if mark is None:
+    """Whether the mark names `pack`; None without a mark or with no packs: callers keep their unmarked behaviour."""
+    if mark is None or not mark.get("packs"):
         return None
     return pack in mark.get("packs", [])

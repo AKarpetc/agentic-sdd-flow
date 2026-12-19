@@ -128,6 +128,15 @@ class SessionPointer(PackHookCase):
         self.assertIn("<asf-pack-pointer", out)
         self.assertNotIn("# Rules Contract", out)
 
+    def test_an_unwritable_state_dir_still_gives_the_pointer_or_the_marked_block(self):
+        blocker = os.path.join(self.root, "not-a-dir")
+        with open(blocker, "w", encoding="utf-8") as handle:
+            handle.write("x")
+        payload = {"cwd": self.project, "session_id": "s1"}
+        self.assertIn("<asf-pack-pointer", self.run_hook("asf-dotnet", "session", payload, state=blocker))
+        self.put_mark(["asf-dotnet"])
+        self.assertIn("# Rules Contract", self.run_hook("asf-dotnet", "session", payload, state=blocker))
+
     def test_garbage_stdin_still_gives_the_tag_and_the_pointer(self):
         out = self.run_hook("asf-dotnet", "session", None, raw="garbage")
         self.assertTrue(out.startswith('<asf-pack name="asf-dotnet"'))

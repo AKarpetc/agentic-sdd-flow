@@ -107,15 +107,10 @@ def sync_marker(payload: dict, pack: str, inserted: bool) -> None:
 
 def session_text(payload: dict, manifest: dict, contract: str, block: str, notes: str, marked: bool) -> str:
     """The full block when a fresh mark names the pack, else the pointer followed by the toolchain notes."""
+    # An unwritable state dir or an odd session id must not cost the session its block.
+    with contextlib.suppress(OSError, ValueError):
+        sync_marker(payload, manifest["name"], marked)
     if marked:
-        try:
-            sync_marker(payload, manifest["name"], True)
-        except (OSError, ValueError):
-            pass
         return block
-    try:
-        sync_marker(payload, manifest["name"], False)
-    except (OSError, ValueError):
-        pass
     notes = notes.strip("\n")
     return pointer(manifest, contract) + ("\n" + notes if notes else "")

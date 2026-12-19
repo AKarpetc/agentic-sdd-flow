@@ -90,9 +90,13 @@ class SubagentScope(unittest.TestCase):
         self.put_mark(["asf-python"])
         self.assertEqual(self.speaking({}, project_env=self.project), {"asf-python"})
 
-    def test_a_mark_naming_no_pack_silences_every_pack(self):
+    def test_a_mark_naming_no_pack_inserts_all_four(self):
         self.put_mark([])
-        self.assertEqual(self.speaking(), set())
+        self.assertEqual(self.speaking(), set(PACKS))
+
+    def test_a_mark_dated_hours_ahead_inserts_all_four(self):
+        self.put_mark(["asf-dotnet"], age=timedelta(hours=-2))
+        self.assertEqual(self.speaking(), set(PACKS))
 
     def test_dotnet_skips_the_navigator_probe_for_another_packs_run(self):
         self.put_mark(["asf-python"])

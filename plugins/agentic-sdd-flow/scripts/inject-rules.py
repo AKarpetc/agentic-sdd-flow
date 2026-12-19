@@ -127,12 +127,12 @@ def run_files(root):
         mark = active_pack.read(root)
         if not mark or not mark.get("files"):
             return None
-        checkout = active_pack.main_checkout(root)
-        files = [(os.path.relpath(name, checkout) if os.path.isabs(name) else name).replace(os.sep, "/")
-                 for name in mark["files"]]
+        checkout = os.path.realpath(active_pack.main_checkout(root))
+        files = [(os.path.relpath(os.path.realpath(name), checkout) if os.path.isabs(name) else name)
+                 .replace(os.sep, "/") for name in mark["files"] if isinstance(name, str)]
     except (OSError, ValueError):
         return None
-    return files
+    return files or None
 
 
 def contract_paths(root, cfg):

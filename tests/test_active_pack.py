@@ -70,6 +70,11 @@ class ActivePackTests(unittest.TestCase):
         self.assertIsNotNone(active_pack.read(self.root, now=T0 + timedelta(hours=6)))
         self.assertIsNone(active_pack.read(self.root, now=T0 + timedelta(hours=7)))
 
+    def test_mark_dated_more_than_an_hour_ahead_is_none(self):
+        active_pack.write(self.root, "run-1", ["asf-dotnet"], [], now=T0)
+        self.assertIsNotNone(active_pack.read(self.root, now=T0 - timedelta(hours=1)))
+        self.assertIsNone(active_pack.read(self.root, now=T0 - timedelta(hours=1, minutes=1)))
+
     def test_malformed_mark_is_none(self):
         good = {"runId": "r", "packs": ["asf-dotnet"], "files": [],
                 "startedAt": "2026-12-19T10:00:00Z", "updatedAt": "2026-12-19T10:00:00Z"}
@@ -127,6 +132,10 @@ class ActivePackTests(unittest.TestCase):
         mark = active_pack.write(self.root, "run-1", ["asf-python", "asf-typescript"], [], now=T0)
         self.assertTrue(active_pack.names_pack(mark, "asf-typescript"))
         self.assertFalse(active_pack.names_pack(mark, "asf-dotnet"))
+
+    def test_names_pack_none_for_a_mark_naming_no_pack(self):
+        mark = active_pack.write(self.root, "run-1", [], [], now=T0)
+        self.assertIsNone(active_pack.names_pack(mark, "asf-dotnet"))
 
 
 if __name__ == "__main__":
