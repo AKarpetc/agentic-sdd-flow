@@ -81,6 +81,18 @@ class PageTest(UiTestCase):
         page = ui.render_page(self.hub.snapshot(), [], TOKEN, None)
         self.assertIn("stale: holder is done", page)
 
+    def test_unlock_of_a_live_lock_asks_first_and_a_stale_one_does_not(self):
+        self.hub.claim("a-claude", "ticket:ABC-1")
+        self.hub.claim("b-claude", "ticket:ABC-2")
+        self.hub.set_status("b-claude", "done", "merged")
+        page = ui.render_page(self.hub.snapshot(), [], TOKEN, None)
+        self.assertIn('<button class=unlock data-key="ticket:ABC-1" data-stale="0">', page)
+        self.assertIn('<button class=unlock data-key="ticket:ABC-2" data-stale="1">', page)
+        self.assertIn("if(b.dataset.stale!=='1'&&!confirm(", page)
+
+    def test_request_handler_times_out_idle_connections(self):
+        self.assertEqual(ui.Handler.timeout, 10)
+
     def test_page_needs_token(self):
         self.assertEqual(self.request("GET", "/")[0], 403)
         status, body = self.request("GET", f"/?token={TOKEN}")

@@ -179,6 +179,26 @@ class ServeTest(McpTestCase):
         self.assertEqual([r["id"] for r in replies], [1, 2, None])
         self.assertEqual(replies[2]["error"]["code"], -32700)
 
+    def test_empty_batch_is_invalid_request(self):
+        stdout = io.StringIO()
+        self.server().serve_stream(io.BytesIO(b"[]\n"), stdout)
+        reply = json.loads(stdout.getvalue())
+        self.assertEqual((reply["id"], reply["error"]["code"]), (None, -32600))
+
+    def test_closed_stdout_ends_the_server_quietly(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        env = dict(os.environ, ASF_HUB_DIR=self.dir)
+        line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}) + "\n"
+        proc = subprocess.Popen([sys.executable, ENTRY, "mcp"], stdin=subprocess.PIPE, stdout=write_end,
+                                stderr=subprocess.PIPE, env=env)
+        os.close(write_end)
+        _, err = proc.communicate(line.encode() * 3, timeout=30)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertNotIn(b"Traceback", err)
+        self.assertNotIn(b"BrokenPipe", err)
+        self.assertNotIn(b"Broken pipe", err)
+
     def test_default_name_comes_from_env(self):
         requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
                     {"jsonrpc": "2.0", "id": 2, "method": "tools/call",

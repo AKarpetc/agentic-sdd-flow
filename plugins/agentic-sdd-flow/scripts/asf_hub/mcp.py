@@ -4,6 +4,7 @@ stdout carries only JSON-RPC; diagnostics go to stderr."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections.abc import Callable
 from typing import Any, BinaryIO, TextIO
@@ -206,7 +207,9 @@ class Server:
             except (UnicodeDecodeError, ValueError):
                 reply: Any = _error(None, -32700, "Parse error")
             else:
-                if isinstance(message, list):
+                if message == []:
+                    reply = _error(None, -32600, "Invalid Request")
+                elif isinstance(message, list):
                     reply = [r for r in (self.handle(m) for m in message) if r is not None] or None
                 else:
                     reply = self.handle(message)
@@ -240,6 +243,9 @@ def serve(default_name: str | None = None) -> int:
     server = Server(default_name)
     try:
         server.serve_stream(sys.stdin.buffer, sys.stdout)
+    except BrokenPipeError:
+        # The client closed its end; point stdout at devnull so the exit flush stays quiet.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     finally:
         server.close()
     return 0

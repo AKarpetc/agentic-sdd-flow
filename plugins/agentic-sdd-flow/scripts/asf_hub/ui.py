@@ -64,6 +64,7 @@ F.onsubmit=async e=>{e.preventDefault();if(!F.text.value.trim())return F.text.fo
  if(await api('post',f))location.reload()};
 F.text.onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();F.requestSubmit()}};
 document.querySelectorAll('button.unlock').forEach(b=>b.onclick=async()=>{
+ if(b.dataset.stale!=='1'&&!confirm('Unlock '+b.dataset.key+'? Its holder is still active.'))return;
  if(await api('unlock',{key:b.dataset.key}))location.reload()});
 setInterval(async()=>{if(F.text.value.trim()||document.activeElement===F.text)return;
  try{const q=new URLSearchParams({since:HUB.last,project:HUB.project,token:TOKEN});
@@ -126,7 +127,8 @@ def _locks(locks: list[dict]) -> str:
         f'<td>{_e(lk["owner"])}'
         + (f'<div class=meta>stale: {_e(lk["stale_reason"])}</div>' if lk.get("stale") else "")
         + f'</td><td>{_e(local_time(lk["expires_at"]))}</td><td>{_e(lk["note"])}</td>'
-        f'<td><button class=unlock data-key="{_e(lk["key"])}">Unlock</button></td></tr>' for lk in locks)
+        f'<td><button class=unlock data-key="{_e(lk["key"])}" data-stale="{1 if lk.get("stale") else 0}">Unlock</button>'
+        '</td></tr>' for lk in locks)
     return f"<table><tr><th>Key</th><th>Held by</th><th>Until</th><th>Note</th><th></th></tr>{rows}</table>"
 
 
@@ -190,6 +192,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     """Routes of the page; the server carries the token and the hub factory."""
 
     server: PageServer
+    timeout = 10
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002  (the base class's name)
         """Requests carry the token in the query, so they are not logged."""
