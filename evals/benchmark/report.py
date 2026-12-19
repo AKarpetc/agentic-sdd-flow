@@ -140,10 +140,15 @@ def usage_rows(r):
 
 
 def usage_line(usage):
-    """`Cache share: 67 % of input · Σ agents $3.50`, naming the models that have no price."""
-    text = "Cache share: %d %% of input · Σ agents %s" % (round(usage.get("cacheShare", 0) * 100), money(sum((usage.get("costByModel") or {}).values())))
+    """`Cache share: 67 % of input · Σ agents $3.50`, naming the models that have no price and the unmeasured agents."""
+    if not usage.get("measured"):
+        text = "Cache share: n/a · Σ agents n/a"
+    else:
+        text = "Cache share: %d %% of input · Σ agents %s" % (round(usage.get("cacheShare", 0) * 100), money(sum((usage.get("costByModel") or {}).values())))
     if usage.get("unknownModels"):
         text += " + unpriced: " + ", ".join(usage["unknownModels"])
+    if usage.get("notMeasured"):
+        text += " · %d of %d agents not measured" % (usage["notMeasured"], usage.get("agents", usage["notMeasured"]))
     return text
 
 

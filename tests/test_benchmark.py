@@ -190,6 +190,14 @@ class Benchmark(unittest.TestCase):
             self.assertEqual(command[:2], ["claude", "-p"])
             self.assertFalse(any("Orders.Api" in part for part in command), "a neighbour's pkill -f by project name would SIGTERM the session")
 
+    def test_runner_keeps_the_transcripts_the_usage_journal_reads(self):
+        run = load("run")
+        arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
+        for arm in arms.values():
+            command = run.session_command(arm, 120)
+            self.assertNotIn("--no-session-persistence", command,
+                             "the SubagentStop hook prices each agent from its transcript on disk")
+
     def test_the_plugin_arm_may_use_the_lsp_tool_the_packs_navigate_with(self):
         run = load("run")
         arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
@@ -280,6 +288,12 @@ class AgentUsage(unittest.TestCase):
         order = [text.index("| %s |" % name) for name in ("implementer", "spec-reviewer", "plan-reviewer")]
         self.assertEqual(order, sorted(order), "the most expensive agent comes first")
         self.assertIn("Cache share: 67 % of input · Σ agents $3.50", text)
+
+    def test_no_measured_agent_shows_not_available_instead_of_zero(self):
+        records = [dict(usage_record("a1", "debugger", 0.0), status="not measured", models=[])]
+        summary = _paths.load_module("usage_report", os.path.join(_paths.CORE_BIN, "usage-report.py")).summarise(records)
+        text = self.render(plugin_outcome(usage=summary, usageAgents=records))
+        self.assertIn("Cache share: n/a · Σ agents n/a · 1 of 1 agents not measured", text)
 
     def test_unmeasured_and_unpriced_agents_go_last_and_are_named(self):
         unmeasured = dict(usage_record("a2", "debugger", 0.0), status="not measured", models=[])
