@@ -1,5 +1,5 @@
 """Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks, mcp,
-the orchestrator's dispatch, supervise, wait, runs, team, tell and stop, and the local page ui.
+the orchestrator's dispatch, supervise, wait, runs, team, tell and stop, the local page ui and import.
 
 Other hub modules add their commands through a `register(sub)` function called from `build_parser`."""
 from __future__ import annotations
@@ -14,7 +14,7 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import dispatch, mcp, store, ui
+from . import dispatch, importer, mcp, store, ui
 from .store import Hub, HubBusy, HubError
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -280,6 +280,21 @@ def register_ui(sub: argparse._SubParsersAction) -> None:
     c.add_argument("--token", help="the page token (default: a new random one per run)")
 
 
+@uses_hub
+def _import(hub: Hub, args: argparse.Namespace) -> int:
+    counts = importer.import_db(hub, Path(args.path), args.dry_run)
+    emit(args, counts, [f"{t}: added {c['added']}, skipped {c['skipped']}" for t, c in counts.items()])
+    return 0
+
+
+def register_import(sub: argparse._SubParsersAction) -> None:
+    """Copying sessions, messages, reads, locks and runs from another hub database."""
+    c = command(sub, "import", "copy sessions, messages, reads, locks and runs from another hub database: "
+                "import PATH [--dry-run]", _import)
+    c.add_argument("path", help="the other hub database, opened read-only")
+    c.add_argument("--dry-run", action="store_true", help="print the counts; write nothing")
+
+
 def register(sub: argparse._SubParsersAction) -> None:
     """The core commands: sessions, messages, statuses and locks."""
     c = command(sub, "join", "register or update a session: join --as NAME --tool claude [--project P] [--task T]",
@@ -329,6 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     register(sub)
     register_dispatch(sub)
     register_ui(sub)
+    register_import(sub)
     return parser
 
 
