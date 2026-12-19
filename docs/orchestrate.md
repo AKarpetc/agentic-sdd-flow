@@ -68,7 +68,7 @@ project root. `"orchestration": {}` takes every default.
 | `tools` | both tools below | the worker tools; a tool left out keeps its defaults |
 | `tools.<tool>.command` | `claude`, `agy` | the executable; when `agy` is not on `PATH`, `~/.gemini/bin/agy` is used |
 | `tools.<tool>.model` | `null` | the model passed to the worker; `null` keeps the tool's default |
-| `worktreeRoot` | `null` | the folder for worker worktrees, relative to the project root; `null` puts `<repo>-<KEY>` next to the repository |
+| `worktreeRoot` | `null` | the folder for worker worktrees, relative to the task's repository (`..` is its parent); `null` puts `<repo>-<KEY>` next to the repository |
 | `branchPattern` | `feature/{key}` | the worker branch; `{key}` is the task key and must appear |
 | `lockKind` | `ticket` | the kind of the lock each worker holds, `<lockKind>:<KEY>` |
 | `dir` | `temp/plans/orchestrate` | where briefs and reports go, `<dir>/<KEY>/brief.md` and `report.md`, relative to the project root |
