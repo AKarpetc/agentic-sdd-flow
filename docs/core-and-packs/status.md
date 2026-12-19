@@ -119,6 +119,10 @@ Known gaps:
 
 - Per-agent usage metering: on `SubagentStop` the core appends each subagent's tokens per model and their cost to `~/.agentic-sdd-flow/usage/<session>.jsonl`, priced from `pricing.json`. `bin/usage-report.py` summarises a session or an sdd run; the stop report carries its `Usage:` line, and the benchmark report shows agent usage and cache share per cell. Only subagents are counted; Antigravity and Codex runs are not measured yet.
 
+## Done (2026-12-19) — core 0.6.0
+
+- Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy --mode auto -p`) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
+
 ## Next
 
 1. Trial tasks for each new pack on real projects, then switch the pack gates from advisory to blocking.
