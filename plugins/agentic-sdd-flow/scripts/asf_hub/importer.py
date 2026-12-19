@@ -4,7 +4,7 @@ The source is opened read-only; the target changes in one transaction, so a fail
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .store import Hub, HubError
@@ -107,7 +107,8 @@ def _copy(h: Hub, db: sqlite3.Connection, rows: dict[str, list[dict]]) -> dict:
     now = h.clock()
     keys = {r[0] for r in db.execute("SELECT key FROM locks")}
     for lk in rows["locks"]:
-        added = lk["key"] not in keys and datetime.fromisoformat(lk["expires_at"]) > now
+        expires = _expiry(lk["expires_at"])
+        added = lk["key"] not in keys and expires is not None and expires > now
         tally("locks", added)
         if added:
             _insert(db, "locks", lk)
@@ -116,12 +117,24 @@ def _copy(h: Hub, db: sqlite3.Connection, rows: dict[str, list[dict]]) -> dict:
     started = {(r[0], r[1]) for r in db.execute("SELECT name, started_at FROM runs")}
     for run in rows["runs"]:
         run.pop("id", None)
+        if run.get("state") in ("starting", "running"):
+            # The source's processes are not this hub's to signal.
+            run.update(state="lost", pid=None, supervisor_pid=None)
         key = (run["name"], run["started_at"])
         tally("runs", key not in started)
         if key not in started:
             _insert(db, "runs", run)
             started.add(key)
     return counts
+
+
+def _expiry(value: object) -> datetime | None:
+    """A lock's expiry as an aware time, naive taken as UTC; None when it is not an ISO timestamp."""
+    try:
+        at = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 def import_db(h: Hub, source: Path, dry_run: bool = False) -> dict:

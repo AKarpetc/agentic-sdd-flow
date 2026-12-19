@@ -412,7 +412,7 @@ class WaitStopTest(Base):
 
     def running(self) -> dict:
         run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
-        self.hub.db.execute("UPDATE runs SET pid = 999, state = 'running' WHERE id = ?", (run["id"],))
+        self.hub.db.execute("UPDATE runs SET pid = ?, state = 'running' WHERE id = ?", (os.getpid(), run["id"]))
         return run
 
     def test_stop_kills_process_group_only_for_its_orchestrator(self):
@@ -422,7 +422,7 @@ class WaitStopTest(Base):
             dispatch.stop(self.hub, WORKER, "stranger", killer=lambda *a: killed.append(a))
         self.assertEqual(killed, [])
         out = dispatch.stop(self.hub, WORKER, ORCH, killer=lambda *a: killed.append(a))
-        self.assertEqual(killed, [(999, signal.SIGTERM)])
+        self.assertEqual(killed, [(os.getpid(), signal.SIGTERM)])
         self.assertEqual(out["state"], "stopped")
         with self.assertRaisesRegex(HubError, "not running"):
             dispatch.stop(self.hub, WORKER, ORCH, killer=lambda *a: killed.append(a))
@@ -458,13 +458,53 @@ class WaitStopTest(Base):
         self.assertEqual(out["state"], "stopped")
         self.assertEqual(dispatch.run_row(self.hub, run["id"])["state"], "stopped")
 
-    def test_stop_before_worker_started_signals_supervisor(self):
+    def test_stop_of_a_run_whose_process_is_gone_is_not_running(self):
+        run = self.running()
+        killed: list[tuple[int, int]] = []
+        with self.assertRaisesRegex(HubError, "not running"):
+            dispatch.stop(self.hub, WORKER, ORCH, killer=lambda *a: killed.append(a), alive=lambda pid: False)
+        self.assertEqual(killed, [])
+        self.assertEqual(dispatch.run_row(self.hub, run["id"])["state"], "running")
+
+    def test_stop_before_worker_started_signals_nothing_and_supervisor_does_not_start_it(self):
         run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner(pid=555))
         self.assertIsNone(run["pid"])
         killed: list[tuple[int, int]] = []
-        out = dispatch.stop(self.hub, WORKER, ORCH, killer=lambda *a: killed.append(a))
-        self.assertEqual(killed, [(555, signal.SIGTERM)])
-        self.assertEqual(out["state"], "stopped")
+        out = dispatch.stop(self.hub, WORKER, ORCH, killer=lambda *a: killed.append(a), alive=lambda pid: pid == 555)
+        self.assertEqual((killed, out["state"]), ([], "stopped"))
+        marker = self.tmp / "worker-started"
+        started: list[list] = []
+
+        def popen(argv, **kw):
+            started.append(argv)
+            return subprocess.Popen(argv, **kw)
+
+        dispatch.supervise(self.hub, run["id"], argv=[sys.executable, "-c", f"open({str(marker)!r}, 'w')"],
+                           popen=popen)
+        self.assertEqual((started, marker.exists()), ([], False))
+        self.assertEqual(dispatch.run_row(self.hub, run["id"])["state"], "stopped")
+        self.assertEqual(self.hub.session(WORKER)["state"], "blocked")
+        self.assertIn("before its process started", self.hub.read_personal(ORCH, ("event",))[-1]["text"])
+
+    def test_stop_while_the_worker_starts_makes_the_supervisor_end_it(self):
+        run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
+
+        def popen(argv, **kw):
+            self.hub.db.execute("UPDATE runs SET state = 'stopped' WHERE id = ?", (run["id"],))
+            return subprocess.Popen(argv, **kw)
+
+        code = dispatch.supervise(self.hub, run["id"], argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                                  popen=popen)
+        self.assertEqual(code, -signal.SIGTERM)
+        self.assertEqual(dispatch.run_row(self.hub, run["id"])["state"], "stopped")
+
+    def test_fresh_starting_run_without_pids_is_not_lost_until_a_minute_passes(self):
+        run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
+        self.hub.db.execute("UPDATE runs SET supervisor_pid = NULL WHERE id = ?", (run["id"],))
+        self.assertEqual(dispatch.runs(self.hub)[0]["state"], "starting")
+        self.assertEqual(dispatch.team(self.hub, ORCH)[0]["state"], "starting")
+        self.clock.tick(seconds=61)
+        self.assertEqual(dispatch.runs(self.hub)[0]["state"], "lost")
 
     def test_run_with_dead_supervisor_and_worker_is_lost(self):
         run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())

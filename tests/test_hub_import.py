@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
-from asf_hub import cli
+from asf_hub import cli, dispatch
 from asf_hub.importer import import_db
 from asf_hub.store import Hub, HubError
 
@@ -222,6 +222,39 @@ class ImportTest(ImportTestCase):
             import_db(self.hub, source)
         self.assertIn("runs", str(ctx.exception))
         self.assertEqual(dump(self.target), before)
+
+    def test_a_live_run_is_imported_as_lost_without_pids_and_cannot_be_stopped(self):
+        db = sqlite3.connect(str(self.source))
+        db.executemany("INSERT INTO runs (name, tool, orchestrator, cwd, argv, state, supervisor_pid, pid, started_at) "
+                       "VALUES (?, 'claude', 'owner', '/work/app', '[]', ?, 555, ?, ?)",
+                       [("app-w-claude", "running", os.getpid(), iso(T0)),
+                        ("app-v-claude", "starting", None, iso(T0))])
+        db.commit()
+        db.close()
+        import_db(self.hub, self.source)
+        rows = {r["name"]: dict(r) for r in self.hub.db.execute("SELECT * FROM runs")}
+        for name in ("app-w-claude", "app-v-claude"):
+            self.assertEqual((rows[name]["state"], rows[name]["pid"], rows[name]["supervisor_pid"]),
+                             ("lost", None, None))
+        self.assertEqual(rows["app-a-claude"]["state"], "done")
+        self.hub.join("owner", "human")
+        killed: list[tuple[int, int]] = []
+        with self.assertRaisesRegex(HubError, "not running"):
+            dispatch.stop(self.hub, "app-w-claude", "owner", killer=lambda *a: killed.append(a))
+        self.assertEqual(killed, [])
+
+    def test_naive_lock_expiry_is_utc_and_a_malformed_one_is_skipped(self):
+        db = sqlite3.connect(str(self.source))
+        db.executemany("INSERT INTO locks (key, owner, created_at, expires_at) VALUES (?, 'app-a-claude', ?, ?)",
+                       [("file:naive.txt", iso(T0), (T0 + timedelta(hours=1)).replace(tzinfo=None).isoformat()),
+                        ("file:naive-old.txt", iso(T0), (T0 - timedelta(hours=1)).replace(tzinfo=None).isoformat()),
+                        ("file:bad.txt", iso(T0), "tomorrow")])
+        db.commit()
+        db.close()
+        counts = import_db(self.hub, self.source)
+        self.assertEqual(counts["locks"], {"added": 2, "skipped": 3})
+        self.assertEqual(sorted(lk["key"] for lk in self.hub.locks()), ["file:naive.txt", "ticket:ABC-1"])
+
 
 
 class ImportCliTest(unittest.TestCase):

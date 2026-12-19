@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +32,7 @@ GIT_TIMEOUT = 60
 WAIT_INTERVAL = 10
 WAKE_KINDS = ("question", "request", "done", "alert", "event")
 ALIVE_STATES = ("starting", "running")
+START_GRACE = timedelta(seconds=60)
 
 Runner = Callable[..., "tuple[int, str, str]"]
 Spawner = Callable[..., int]
@@ -369,15 +371,21 @@ def conversation_id(log: Path) -> str | None:
     return None
 
 
-def supervise(h: Hub, run_id: int, argv: list | None = None) -> int:
+def supervise(h: Hub, run_id: int, argv: list | None = None,
+              popen: Callable[..., subprocess.Popen] = subprocess.Popen) -> int:
     """Runs the worker to its exit: log, pid, exit code, conversation id, an event to the orchestrator."""
     run = run_row(h, run_id)
     argv = _guarded(list(argv or json.loads(run["argv"])))
     log = Path(run["log"])
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a", encoding="utf-8") as out:
+        if run_row(h, run_id)["state"] == "stopped":
+            out.write("\n[supervise] stopped before the worker started\n")
+            h.db.execute("UPDATE runs SET exit_code = -1, ended_at = ? WHERE id = ?", (_now(h), run_id))
+            _finish(h, run, -1, "stopped before its process started")
+            return 1
         try:
-            proc = subprocess.Popen(argv, cwd=run["cwd"], env=worker_env(run["name"]), stdin=subprocess.DEVNULL,
+            proc = popen(argv, cwd=run["cwd"], env=worker_env(run["name"]), stdin=subprocess.DEVNULL,
                                     stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as exc:
             out.write(f"\n[supervise] could not start: {exc}\n")
@@ -385,8 +393,12 @@ def supervise(h: Hub, run_id: int, argv: list | None = None) -> int:
                          (_now(h), run_id))
             _finish(h, run, -1, f"did not start: {type(exc).__name__}")
             return 1
-        h.db.execute("UPDATE runs SET pid = ?, state = 'running' WHERE id = ?", (proc.pid, run_id))
-        if (h.session(run["name"]) or {}).get("state") == "idle":
+        h.db.execute("UPDATE runs SET pid = ?, state = CASE state WHEN 'stopped' THEN 'stopped' ELSE 'running' END "
+                     "WHERE id = ?", (proc.pid, run_id))
+        if run_row(h, run_id)["state"] == "stopped":
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+        elif (h.session(run["name"]) or {}).get("state") == "idle":
             h.set_status(run["name"], "working", f"process started, log {log}")
         code = proc.wait()
     stopped = run_row(h, run_id)["state"] == "stopped"
@@ -427,10 +439,23 @@ def runs(h: Hub, orchestrator: str | None = None, limit: int = 50) -> list[dict]
     for r in rows:
         d = dict(r)
         d["alive"] = _alive(d)
-        if d["state"] in ALIVE_STATES and not d["alive"]:
+        if d["state"] in ALIVE_STATES and not d["alive"] and _lost(h, d):
             d["state"] = "lost"
         out.append(d)
     return out
+
+
+def _lost(h: Hub, run: dict) -> bool:
+    """A run without a live process: lost once a recorded pid is dead, or a minute after start with none recorded."""
+    if run["pid"] or run["supervisor_pid"]:
+        return True
+    try:
+        started = datetime.fromisoformat(run["started_at"])
+    except (TypeError, ValueError):
+        return True
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return h.clock() - started > START_GRACE
 
 
 def _alive(run: dict) -> bool:
@@ -501,28 +526,37 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
 
 
 def stop(h: Hub, name: str, by: str, force: bool = False,
-         killer: Callable[[int, int], None] = os.killpg) -> dict:
-    """SIGTERM to the worker's process group; allowed to its orchestrator, a human session, or with `force`."""
+         killer: Callable[[int, int], None] = os.killpg, alive: Callable[[int | None], bool] | None = None) -> dict:
+    """SIGTERM to a live worker's process group; allowed to its orchestrator, a human session, or with `force`."""
     run = last_run(h, name)
     by = check_name(by)
     human = (h.session(by) or {}).get("tool") == "human"
     if not (force or human or by == run["orchestrator"]):
         raise HubError(f"{run['name']} was launched by {run['orchestrator']}; stop another session's worker with --force")
-    target = run["pid"] or run["supervisor_pid"]
-    if run["state"] not in ALIVE_STATES or not target:
-        raise HubError(f"{run['name']} is not running (state {run['state']})")
+    alive = alive or is_alive
+    if run["state"] in ALIVE_STATES and not run["pid"]:
+        # The supervisor checks this state before and right after it starts the worker, so nothing is signalled.
+        if alive(run["supervisor_pid"]) and h.db.execute(
+                "UPDATE runs SET state = 'stopped' WHERE id = ? AND pid IS NULL AND state IN ('starting', 'running')",
+                (run["id"],)).rowcount == 1:
+            h.set_status(run["name"], "blocked", f"stopped by {by} before its process started")
+            h.post(by, f"stopped {run['name']} before its process started", to=run["name"], project=run["project"],
+                   kind="event", ref=run["card"])
+            return run_row(h, run["id"])
+        run = run_row(h, run["id"])
+    if run["state"] not in ALIVE_STATES or not alive(run["pid"]):
+        gone = ", its process is gone" if run["state"] in ALIVE_STATES else ""
+        raise HubError(f"{run['name']} is not running (state {run['state']}{gone})")
     # Marked first so the supervisor, seeing the worker exit, records it as stopped.
     h.db.execute("UPDATE runs SET state = 'stopped' WHERE id = ?", (run["id"],))
-    note = "" if run["pid"] else " before its process started"
+    note = ""
     try:
-        killer(target, signal.SIGTERM)
+        killer(run["pid"], signal.SIGTERM)
     except ProcessLookupError:
         note = " (the process had already exited)"
     except OSError as exc:
         h.db.execute("UPDATE runs SET state = ? WHERE id = ?", (run["state"], run["id"]))
-        raise HubError(f"could not stop {run['name']} (pid {target}): {exc.strerror or exc}") from exc
-    if not run["pid"]:
-        h.set_status(run["name"], "blocked", f"stopped by {by} before its process started")
+        raise HubError(f"could not stop {run['name']} (pid {run['pid']}): {exc.strerror or exc}") from exc
     h.post(by, f"stopped {run['name']}{note}", to=run["name"], project=run["project"], kind="event", ref=run["card"])
     return run_row(h, run["id"])
 
