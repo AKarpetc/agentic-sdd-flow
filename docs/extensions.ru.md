@@ -13,7 +13,7 @@
 | `onDone` | список скилов или workflow | предлагаются в отчёте после `done` (открыть merge request, развернуть превью, …) |
 | `testing` | один скил или workflow | предлагается в отчёте: проверить изменение на тестовом окружении или устройстве |
 | `texts` | один скил | пишет все тексты, которые читают люди: описания merge request и тикетов, комментарии, сообщения |
-| `contracts` | список путей к файлам | файлы правил, которые добавляются рядом с overlay в каждую сессию, субагента и промпт плана |
+| `contracts` | список путей к файлам или объектов `{ "path": ..., "paths": [globs] }` | файлы правил, которые добавляются рядом с overlay в каждую сессию, субагента и промпт плана |
 | `handoffs.<key>` | одно имя на ключ | берёт задачу, которую специалист называет в разделе **Hand-offs** (`review-environment`, `alerts`, `dashboards`, `service-tests`, …) |
 
 Ядро перечисляет настроенные точки в блоке `<project-extensions>` в начале сессии, поэтому входной скил
@@ -24,7 +24,9 @@
 - `name` — объект в `.claude/` репозитория: `skills/<name>/SKILL.md`, `agents/<name>.md` или
   `workflows/<name>.js`.
 - `<plugin>:<name>` — объект включённого плагина, например `asf-swift:ios-e2e`.
-- `contracts` принимает пути от корня репозитория.
+- `contracts` принимает пути от корня репозитория. Запись `{ "path": ..., "paths": [globs] }` вставляется,
+  только когда файл текущей задачи подходит под один из шаблонов (`*` — внутри каталога, `**/` — через
+  каталоги); если файлы задачи не записаны, она вставляется всегда.
 
 ## Пример
 
@@ -37,7 +39,7 @@
     "onDone": ["open-mr", "deploy-preview"],
     "testing": "env-testing",
     "texts": "team-voice",
-    "contracts": [".claude/rules/OVERLAY-CONTRACT.md"],
+    "contracts": [".claude/rules/OVERLAY-CONTRACT.md", { "path": "docs/SQL-RULES.md", "paths": ["**/*.sql"] }],
     "handoffs": { "review-environment": "deploy-preview", "alerts": "alert-rules" }
   }
 }

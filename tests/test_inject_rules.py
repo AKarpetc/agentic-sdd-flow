@@ -11,6 +11,7 @@ from unittest import mock
 
 import _paths
 import active_pack
+import asf_config
 
 inject_rules = _paths.load_module("inject_rules", os.path.join(_paths.CORE_SCRIPTS, "inject-rules.py"))
 inject_pack = _paths.load_module("inject_pack", os.path.join(_paths.DOTNET_SCRIPTS, "inject-pack.py"))
@@ -218,6 +219,18 @@ class ScopedContracts(InjectorCase):
         self.mark([os.path.join(link, "db", "seed.txt")])
         self.assertEqual(inject_rules.run_files(self.root), ["db/seed.txt"])
         self.assertIn("sql fact", self.context())
+
+    def test_the_extensions_docs_show_a_scoped_contract_the_config_reads(self):
+        for name in ("extensions.md", "extensions.ru.md"):
+            with self.subTest(doc=name):
+                with open(os.path.join(_paths.REPO_ROOT, "docs", name), encoding="utf-8") as handle:
+                    text = handle.read()
+                example = json.loads(text.split("```json\n", 1)[1].split("```", 1)[0])
+                extensions, warnings = asf_config.extensions_config(example)
+                self.assertEqual(warnings, [])
+                scoped = [entry for entry in extensions["contracts"] if entry["paths"]]
+                self.assertEqual(len(scoped), 1)
+                self.assertIn('{ "path": ..., "paths": [globs] }', text)
 
     def test_read_only_agents_get_the_scoped_paths_only(self):
         self.mark(["src/App.cs"])

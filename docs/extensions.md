@@ -13,7 +13,7 @@ A repository plugs its own skills, agents and workflows into the flow through `e
 | `onDone` | list of skills or workflows | offered in the stop report after `done` (open a merge request, deploy a preview, …) |
 | `testing` | one skill or workflow | offered in the stop report: check the change on a test environment or a device |
 | `texts` | one skill | writes every text people will read: merge request and ticket descriptions, comments, messages |
-| `contracts` | list of file paths | rule files added to every session, subagent and plan prompt next to the overlay contract |
+| `contracts` | list of file paths or `{ "path": ..., "paths": [globs] }` objects | rule files added to every session, subagent and plan prompt next to the overlay contract |
 | `handoffs.<key>` | one name per key | takes the task a specialist names in its **Hand-offs** section (`review-environment`, `alerts`, `dashboards`, `service-tests`, …) |
 
 The core lists the configured points in a `<project-extensions>` block at session start, so the entry
@@ -25,7 +25,9 @@ skill finds them without reading the config. `extraReviewers` reaches the workfl
 - `name` — an object in the repository's `.claude/`: `skills/<name>/SKILL.md`, `agents/<name>.md` or
   `workflows/<name>.js`.
 - `<plugin>:<name>` — an object of an enabled plugin, such as `asf-swift:ios-e2e`.
-- `contracts` takes paths relative to the repository root.
+- `contracts` takes paths relative to the repository root. An entry `{ "path": ..., "paths": [globs] }` is
+  inserted only when a file of the running task matches one glob (`*` within a directory, `**/` across
+  directories); with no task files recorded it is always inserted.
 
 ## Example
 
@@ -38,7 +40,7 @@ skill finds them without reading the config. `extraReviewers` reaches the workfl
     "onDone": ["open-mr", "deploy-preview"],
     "testing": "env-testing",
     "texts": "team-voice",
-    "contracts": [".claude/rules/OVERLAY-CONTRACT.md"],
+    "contracts": [".claude/rules/OVERLAY-CONTRACT.md", { "path": "docs/SQL-RULES.md", "paths": ["**/*.sql"] }],
     "handoffs": { "review-environment": "deploy-preview", "alerts": "alert-rules" }
   }
 }
