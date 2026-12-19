@@ -17,6 +17,7 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(PLUGIN_ROOT, "pack.json")
 CONTRACT = os.path.join(PLUGIN_ROOT, "rules", "RULES-CONTRACT.md")
 sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
+import active_pack  # noqa: E402
 import agent_scope  # noqa: E402
 import ts_toolchain  # noqa: E402
 
@@ -98,6 +99,17 @@ def pack_tag():
     return '<asf-pack name="asf-typescript" version="%s" manifest="%s"/>' % (version, MANIFEST)
 
 
+def marked_for_other_packs(payload):
+    """True when a fresh active-pack mark names other packs only; any failure reads as no mark."""
+    try:
+        with open(MANIFEST, encoding="utf-8") as handle:
+            name = json.load(handle)["name"]
+        project_dir = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        return active_pack.names_pack(active_pack.read(project_dir), name) is False
+    except Exception:
+        return False
+
+
 def has_package_json(project_dir):
     current = os.path.abspath(project_dir)
     for _ in range(3):
@@ -152,6 +164,8 @@ def main():
         if not PLAN_FLOW.search(payload.get("prompt", "") or ""):
             return 0
         sys.stdout.write(PROMPT_HEADER.format(**fields))
+        return 0
+    if marked_for_other_packs(payload):
         return 0
     context = SUBAGENT_HEADER.format(**fields)
     if agent_scope.wants_pointer(payload):
