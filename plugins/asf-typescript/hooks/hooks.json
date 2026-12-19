@@ -48,6 +48,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/inject-pack.py\" pretool",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

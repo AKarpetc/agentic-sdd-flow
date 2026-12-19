@@ -1,5 +1,7 @@
 """SubagentStart scope of the four language packs: a fresh active-pack mark limits the contracts to its packs."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -7,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 import _paths
 
@@ -86,6 +89,23 @@ class SubagentScope(unittest.TestCase):
     def test_project_env_is_used_without_a_payload_cwd(self):
         self.put_mark(["asf-python"])
         self.assertEqual(self.speaking({}, project_env=self.project), {"asf-python"})
+
+    def test_a_mark_naming_no_pack_silences_every_pack(self):
+        self.put_mark([])
+        self.assertEqual(self.speaking(), set())
+
+    def test_dotnet_skips_the_navigator_probe_for_another_packs_run(self):
+        self.put_mark(["asf-python"])
+        module = _paths.load_module("dotnet_inject_scope", os.path.join(_paths.DOTNET_SCRIPTS, "inject-pack.py"))
+        probe = mock.Mock(return_value="")
+        stdin, stdout = io.StringIO(json.dumps({"cwd": self.project})), io.StringIO()
+        with mock.patch.object(module, "navigator_note", probe), mock.patch.object(sys, "stdin", stdin), \
+                mock.patch.object(sys, "argv", ["inject-pack.py", "subagent"]), \
+                mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": self.root}), \
+                contextlib.redirect_stdout(stdout):
+            self.assertEqual(module.main(), 0)
+        self.assertEqual(stdout.getvalue(), "")
+        probe.assert_not_called()
 
     def test_named_pack_keeps_the_read_only_pointer(self):
         self.put_mark(["asf-python"])

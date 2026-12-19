@@ -13,6 +13,7 @@
     "tests": "asf-dotnet:tests-writer",
     "security": "asf-dotnet:security-auditor"
   },
+  "sourceGlobs": ["**/*.cs", "**/*.csproj", "**/*.razor", "**/*.cshtml", "**/*.sql"],
   "commands": {
     "build": "dotnet build",
     "test": "dotnet test",

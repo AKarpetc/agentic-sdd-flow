@@ -2,9 +2,12 @@
 """Injects the asf-dotnet pack tag and the .NET rules contract.
 
 Modes:
-  session   SessionStart hook  — prints the pack tag and the contract to stdout.
+  session   SessionStart hook  — prints the pack tag and a pointer to the contract (the contract itself when
+            a fresh active-pack mark names this pack).
   subagent  SubagentStart hook — emits JSON additionalContext for every dispatched agent.
   prompt    UserPromptSubmit   — prints the contract when the prompt starts a plan-driven flow.
+  pretool   PreToolUse         — the session block once per session, on the first write to a .NET file
+            or a call of the entry skill.
 
 The core injects its own contract, the overlay and the routing policy next to this block.
 """
@@ -19,6 +22,7 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
 import active_pack  # noqa: E402
 import agent_scope  # noqa: E402
+import pack_pointer  # noqa: E402
 MANIFEST = os.path.join(PLUGIN_ROOT, "pack.json")
 CONTRACT = os.path.join(PLUGIN_ROOT, "rules", "RULES-CONTRACT.md")
 MIN_NAVIGATOR = (0, 8, 0)
@@ -122,15 +126,53 @@ def pack_tag():
     return '<asf-pack name="asf-dotnet" version="%s" manifest="%s"/>' % (version, MANIFEST)
 
 
-def marked_for_other_packs(payload):
-    """True when a fresh active-pack mark names other packs only; any failure reads as no mark."""
+def project_dir_of(payload):
+    return payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+
+
+def mark_names_this_pack(payload):
+    """Whether a fresh active-pack mark names this pack; None without one or on any failure."""
     try:
         with open(MANIFEST, encoding="utf-8") as handle:
             name = json.load(handle)["name"]
-        project_dir = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-        return active_pack.names_pack(active_pack.read(project_dir), name) is False
+        return active_pack.names_pack(active_pack.read(project_dir_of(payload)), name)
     except Exception:
-        return False
+        return None
+
+
+def marked_for_other_packs(payload):
+    """True when a fresh active-pack mark names other packs only; any failure reads as no mark."""
+    return mark_names_this_pack(payload) is False
+
+
+def session_output(payload, block, notes):
+    """The pack tag, then the pointer or, when a fresh mark names this pack, the full block."""
+    text = block
+    try:
+        with open(MANIFEST, encoding="utf-8") as handle:
+            manifest = json.load(handle)
+        text = pack_pointer.session_text(payload, manifest, CONTRACT, block, notes,
+                                         mark_names_this_pack(payload) is True)
+    except Exception:
+        text = block
+    return pack_tag() + "\n" + text
+
+
+def pretool(payload):
+    """The session block as PreToolUse context on the session's first write to this pack's files."""
+    try:
+        with open(MANIFEST, encoding="utf-8") as handle:
+            manifest = json.load(handle)
+        if not pack_pointer.wants_contract(payload, manifest, project_dir_of(payload)):
+            return 0
+        block = SESSION_HEADER.format(**build_fields(payload, "pretool"))
+        if not pack_pointer.claim(payload, manifest["name"]):
+            return 0
+        output = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": block}})
+    except Exception:
+        return 0
+    print(output)
+    return 0
 
 
 def navigator_note():
@@ -149,28 +191,36 @@ def navigator_note():
     return ""
 
 
+def build_fields(payload, mode):
+    rules_dir = os.path.join(PLUGIN_ROOT, "rules")
+    return {"rules_dir": rules_dir, "contract": read(CONTRACT),
+            "roslyn": ROSLYN_ACCESS.format(bin_dir=os.path.join(PLUGIN_ROOT, "bin")),
+            "navigator": navigator_note(), "plugin_root": PLUGIN_ROOT, "budget": WORKING_BUDGET}
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "subagent"
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):
         payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
     if not os.path.exists(CONTRACT):
         return 0
-    rules_dir = os.path.join(PLUGIN_ROOT, "rules")
-    fields = {"rules_dir": rules_dir, "contract": read(CONTRACT),
-              "roslyn": ROSLYN_ACCESS.format(bin_dir=os.path.join(PLUGIN_ROOT, "bin")),
-              "navigator": navigator_note(), "plugin_root": PLUGIN_ROOT, "budget": WORKING_BUDGET}
+    if mode not in ("session", "prompt", "pretool") and marked_for_other_packs(payload):
+        return 0
+    if mode == "pretool":
+        return pretool(payload)
+    fields = build_fields(payload, mode)
 
     if mode == "session":
-        sys.stdout.write(pack_tag() + "\n" + SESSION_HEADER.format(**fields))
+        sys.stdout.write(session_output(payload, SESSION_HEADER.format(**fields), fields["navigator"]))
         return 0
     if mode == "prompt":
         if not PLAN_FLOW.search(payload.get("prompt", "")):
             return 0
         sys.stdout.write(PROMPT_HEADER.format(**fields))
-        return 0
-    if marked_for_other_packs(payload):
         return 0
     context = SUBAGENT_HEADER.format(**fields)
     if agent_scope.wants_pointer(payload):

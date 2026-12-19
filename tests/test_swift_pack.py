@@ -96,7 +96,7 @@ class Manifests(unittest.TestCase):
 
     def test_every_plugin_file_the_hooks_name_exists(self):
         hooks = load_json(SWIFT, "hooks", "hooks.json")["hooks"]
-        self.assertEqual(set(hooks), {"SessionStart", "SubagentStart", "UserPromptSubmit", "PostToolUse"})
+        self.assertEqual(set(hooks), {"SessionStart", "SubagentStart", "UserPromptSubmit", "PostToolUse", "PreToolUse"})
         self.assertEqual(hooks["PostToolUse"][0]["matcher"], "Write|Edit|MultiEdit")
         self.assertIn("check-swift.py", hooks["PostToolUse"][0]["hooks"][0]["command"])
         for groups in hooks.values():
@@ -237,11 +237,20 @@ class Injection(unittest.TestCase):
             code = inject.main()
         return code, stdout.getvalue()
 
-    def test_session_carries_the_pack_tag_and_the_contract(self):
-        code, out = self.run_mode("session")
+    def test_session_carries_the_pack_tag_and_the_pointer(self):
+        with mock.patch.object(inject, "mark_names_this_pack", return_value=None):
+            code, out = self.run_mode("session")
         self.assertEqual(code, 0)
         self.assertIn('<asf-pack name="asf-swift" version="0.1.1" manifest="%s"/>'
                       % os.path.join(SWIFT, "pack.json"), out)
+        self.assertIn('<asf-pack-pointer name="asf-swift"', out)
+        self.assertIn("/asf-swift:swift-feature", out)
+        self.assertNotIn("# Rules Contract (Swift)", out)
+
+    def test_session_carries_the_contract_when_a_fresh_mark_names_the_pack(self):
+        with mock.patch.object(inject, "mark_names_this_pack", return_value=True):
+            code, out = self.run_mode("session")
+        self.assertEqual(code, 0)
         self.assertIn("# Rules Contract (Swift)", out)
         self.assertIn("/asf-swift:swift-feature", out)
         self.assertEqual(out.count("<rules-contract"), 1)

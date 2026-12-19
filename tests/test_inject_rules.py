@@ -63,9 +63,19 @@ class SessionMode(InjectorCase):
         self.assertIn("/agentic-sdd-flow:feature", out)
         self.assertTrue(out.rstrip().endswith("</core-contract>"))
 
+    def test_pack_session_carries_the_pack_tag_and_a_pointer_without_a_mark(self):
+        code, out = self.run_pack("session")
+        self.assertEqual(code, 0)
+        manifest = os.path.join(_paths.DOTNET_ROOT, "pack.json")
+        self.assertTrue(out.startswith('<asf-pack name="asf-dotnet" version="0.4.1" manifest="%s"/>\n'
+                                       '<asf-pack-pointer name="asf-dotnet"' % manifest))
+        self.assertIn("/asf-dotnet:dotnet-feature", out)
+        self.assertNotIn("# Rules Contract", out)
+
     def test_pack_session_carries_the_pack_tag_and_the_dotnet_contract_without_the_overlay(self):
         self.write(".claude/rules/OVERLAY-CONTRACT.md", "overlay fact")
-        code, out = self.run_pack("session")
+        with mock.patch.object(inject_pack, "mark_names_this_pack", return_value=True):
+            code, out = self.run_pack("session")
         self.assertEqual(code, 0)
         manifest = os.path.join(_paths.DOTNET_ROOT, "pack.json")
         self.assertTrue(out.startswith('<asf-pack name="asf-dotnet" version="0.4.1" manifest="%s"/>' % manifest))
@@ -141,7 +151,7 @@ class SessionMode(InjectorCase):
         self.assertIn("# Core Contract", out)
         code, out = self.run_pack("session", raw="garbage")
         self.assertEqual(code, 0)
-        self.assertIn("# Rules Contract", out)
+        self.assertIn("<asf-pack-pointer", out)
 
 
 class ScopedContracts(InjectorCase):
