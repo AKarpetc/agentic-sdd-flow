@@ -16,11 +16,11 @@ def pointer(manifest: dict, contract: str) -> str:
     """The short block the session gets instead of the contract."""
     name = manifest["name"]
     return ('<asf-pack-pointer name="%s" version="%s">\n'
-            "The full %s rules contract is inserted on the first edit of a file matching the pack's sourceGlobs "
-            "or on a call of its entry skill.\n"
-            "Contract: %s\n"
+            "Before changing files of this pack by any means, including Bash, read the contract: %s\n"
+            "The full %s rules contract is also inserted on the first edit of a file matching the pack's "
+            "sourceGlobs or on a call of its entry skill.\n"
             "Entry skill: /%s\n"
-            "</asf-pack-pointer>" % (name, manifest.get("version", ""), name, contract, manifest["entrySkill"]))
+            "</asf-pack-pointer>" % (name, manifest.get("version", ""), contract, name, manifest["entrySkill"]))
 
 
 def covers(manifest: dict, path: str, project_dir: str) -> bool:

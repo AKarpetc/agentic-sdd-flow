@@ -241,6 +241,14 @@ class ActivePackMark(unittest.TestCase):
                     self.assertIn(needle, run)
                 self.assertIn("exit 3", run.lower())
 
+    def test_every_entry_skill_lets_the_user_release_a_stale_run_and_never_releases_it_itself(self):
+        for root in PACK_ROOTS:
+            name, _, text = entry_skill(root)
+            with self.subTest(name):
+                run = " ".join(text.split("## 4. Run state and resume", 1)[1].split("## 5.", 1)[0].split())
+                self.assertIn("On exit 3 show the stderr message and stop; the user may release a stale run with "
+                              "the `--clear-active` command it names. Never run that command on your own.", run)
+
     def test_the_quick_route_does_not_mark(self):
         for root in PACK_ROOTS:
             name, _, text = entry_skill(root)

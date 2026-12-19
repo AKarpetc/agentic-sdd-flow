@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import sys
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -158,8 +159,10 @@ def mark_active(project_dir, run_id, packs, files):
     """
     current = active_pack.read(project_dir)
     if current is not None and current["runId"] != run_id:
-        print(f"another run {current['runId']} is in progress in {project_dir} (started {current.get('startedAt')})",
-              file=sys.stderr)
+        release = " ".join(shlex.quote(part) for part in (
+            "python3", os.path.abspath(__file__), "--project-dir", project_dir, "--clear-active", current["runId"]))
+        print(f"another run {current['runId']} is in progress in {project_dir} (started {current.get('startedAt')}); "
+              f"to release it: {release}", file=sys.stderr)
         return 3
     try:
         mark = active_pack.write(project_dir, run_id, packs, files)

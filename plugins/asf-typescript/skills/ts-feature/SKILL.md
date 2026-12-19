@@ -139,7 +139,9 @@ The active-pack mark names the run's packs for the hooks; the `quick` route does
 
 - Mark right before every `asf-typescript:ts-sdd` call: the step 1 resolve command plus `--mark-active <runId>` and
   one `--mark-file <path>` per plan task file (on `mix`, per file of `git diff --name-only <base>`). Exit 3
-  means another run holds the project: show its stderr line and stop.
+  means another run holds the project.
+- On exit 3 show the stderr message and stop; the user may release a stale run with the `--clear-active`
+  command it names. Never run that command on your own.
 - Refresh it with the same command after every workflow return.
 - Clear it on `done`, `partial` or an error:
   `python3 <coreRoot>/bin/resolve.py --project-dir <projectDir> --clear-active <runId>`.

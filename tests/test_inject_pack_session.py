@@ -103,6 +103,8 @@ class SessionPointer(PackHookCase):
                 self.assertIn(os.path.join(PACKS[pack], "rules", "RULES-CONTRACT.md"), pointer)
                 self.assertIn("/" + data["entrySkill"], pointer)
                 self.assertIn("first edit", pointer)
+                self.assertIn("Before changing files of this pack by any means, including Bash, read the contract: "
+                              + os.path.join(PACKS[pack], "rules", "RULES-CONTRACT.md"), pointer)
                 self.assertNotIn("# Rules Contract", out)
                 self.assertNotIn("<rules-contract", out)
 

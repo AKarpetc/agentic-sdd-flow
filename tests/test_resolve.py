@@ -563,6 +563,8 @@ class ActivePackMark(ResolveCase):
         self.assertEqual(res.stdout, "")
         self.assertIn("another run PROJ-1-202612191000 is in progress in %s (started %s)"
                       % (self.project, first["startedAt"]), res.stderr)
+        self.assertIn("to release it: python3 %s --project-dir %s --clear-active PROJ-1-202612191000"
+                      % (SCRIPT, self.project), res.stderr)
         self.assertEqual(self.stored(), first)
 
     def test_the_same_run_refreshes_the_mark_and_keeps_its_start(self):
