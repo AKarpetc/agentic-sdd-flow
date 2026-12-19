@@ -1,0 +1,170 @@
+# Session hub and orchestrator
+
+The session hub is a small SQLite store on your machine that parallel agent sessions share: who is working on
+what, their messages to each other and to you, and locks on tickets and files. Claude Code, Antigravity, Codex
+and you reach it through one CLI, `asf-hub`, or its MCP server. The orchestrator is a Claude Code session that
+uses the hub to run several tickets at once through worker sessions it launches in their own git worktrees.
+Russian: [orchestrate.ru.md](orchestrate.ru.md).
+
+## Running it
+
+The CLI ships with the core plugin and needs only `python3` (3.9 or later, standard library). Nothing to
+install: run it from a checkout of this repository, or from the plugin's folder inside a Claude Code session.
+
+```
+plugins/agentic-sdd-flow/bin/asf-hub --help          # from a checkout
+"${CLAUDE_PLUGIN_ROOT}/bin/asf-hub" feed             # inside a session with the plugin
+```
+
+Link `bin/asf-hub` into a folder on your `PATH` to type `asf-hub` alone.
+
+## Where the data lives
+
+`$ASF_HUB_DIR` when set, else `~/.agentic-sdd-flow/hub/`:
+
+| File | What it holds |
+|---|---|
+| `hub.db` | sessions, messages, read marks, locks and worker runs (SQLite in WAL mode; a writer waits up to 10 s for another) |
+| `runs/<run-id>.log` | a worker's output |
+| `runs/<run-id>.supervisor.log` | the output of the process that watches the worker |
+
+Every session on the machine sees the same hub. Point `ASF_HUB_DIR` elsewhere for a separate one.
+
+## Names and vocabulary
+
+- **Session name**: `<project>-<role>-<tool>`, matching `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, e.g. `shop-backend-claude`.
+- **Tool**: `claude`, `antigravity`, `codex`, `human` or `other`.
+- **State**: `working`, `blocked`, `waiting`, `idle` or `done`, with a short status text.
+- **Presence**: `online` when seen in the last 15 minutes, `away` up to 2 hours, `lost` after that.
+- **Message kind**: `update`, `question`, `request`, `done`, `alert` or `event`. A message goes to one session or
+  to `all`.
+- **Lock**: a key `<kind>:<id>` (`ticket:ABC-1`, `file:src/app.py`, `deploy:stage`) held by one session for a TTL
+  of `<n>[smhd]`, default `2h`, at most `7d`. A lock whose holder is `lost` or `done` is free for others.
+
+Exit codes: `0` success, `1` an error (printed to stderr), `3` the lock is held by another session.
+
+## The `orchestration` block
+
+The orchestrator and `asf-hub dispatch` need an `orchestration` block in `.claude/agentic-sdd-flow.json` at the
+project root. `"orchestration": {}` takes every default.
+
+```json
+{
+  "orchestration": {
+    "tools": {
+      "claude": { "command": "claude", "model": null },
+      "antigravity": { "command": "agy", "model": null }
+    },
+    "worktreeRoot": null,
+    "branchPattern": "feature/{key}",
+    "lockKind": "ticket",
+    "dir": "temp/plans/orchestrate"
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `tools` | both tools below | the worker tools; a tool left out keeps its defaults |
+| `tools.<tool>.command` | `claude`, `agy` | the executable; when `agy` is not on `PATH`, `~/.gemini/bin/agy` is used |
+| `tools.<tool>.model` | `null` | the model passed to the worker; `null` keeps the tool's default |
+| `worktreeRoot` | `null` | the folder for worker worktrees, relative to the project root; `null` puts `<repo>-<KEY>` next to the repository |
+| `branchPattern` | `feature/{key}` | the worker branch; `{key}` is the task key and must appear |
+| `lockKind` | `ticket` | the kind of the lock each worker holds, `<lockKind>:<KEY>` |
+| `dir` | `temp/plans/orchestrate` | where briefs and reports go, `<dir>/<KEY>/brief.md` and `report.md`, relative to the project root |
+
+Check the block with `python3 plugins/agentic-sdd-flow/bin/resolve.py --project-dir <repo> --check`: an unknown key,
+a wrong type or a `branchPattern` without `{key}` exits 2 with the closest valid name.
+
+## The orchestrator
+
+```
+/agentic-sdd-flow:orchestrate ABC-1 ABC-2 ABC-3 --claude 2 --antigravity 1
+```
+
+Without `--claude`/`--antigravity` every key goes to Claude Code. The skill:
+
+1. checks the config and joins the hub as `<project>-orch-claude`;
+2. reads each ticket with the project's tracker tools (or asks you for the text), gathers the code context and
+   writes `<dir>/<KEY>/brief.md` from its brief template — task and criteria, context, decisions, constraints,
+   definition of done, what it knows, the rules;
+3. previews one launch with `asf-hub dispatch --dry-run`, then launches every worker;
+4. waits on the hub in the background and acts on what arrives: answers a worker's question or brings it to
+   you, reviews a finished branch with the pack's reviewer and sends findings back, reports a worker that
+   exited without finishing;
+5. answers "status?" with one table and passes your instructions to a worker with `asf-hub tell`;
+6. ends with a table per key: branch, commits, checks, review verdict.
+
+Each worker gets a git worktree on its own branch, holds the lock `<lockKind>:<KEY>` for `8h`, posts its steps
+to the hub and writes `<project root>/<dir>/<KEY>/report.md` (outside its worktree, not committed) with the
+sections Done, Commits, Checks with output, Not done, What to remember. The worker commands are:
+
+```
+claude -p <prompt> --output-format stream-json --verbose --permission-mode auto -n <worker> [--model M]
+agy --mode auto [--model M] --output-format stream-json -p <prompt>
+```
+
+`asf-hub tell` to a running worker posts a request it reads between steps; to a finished Claude worker it resumes
+the same conversation with the instruction. A worker whose log holds no conversation id cannot be resumed:
+start it again with `asf-hub dispatch`.
+
+## CLI reference
+
+Every command takes `--json` (machine-readable output) and `--as NAME` (your session; it updates your last-seen
+time).
+
+| Command | What it does |
+|---|---|
+| `asf-hub join --as NAME --tool T [--project P] [--task T]` | register or update a session |
+| `asf-hub status --as NAME [--state S] [--text T]` | set your state and status text; `asf-hub status [NAME]` reads one session |
+| `asf-hub post --as NAME [--to X\|all] [--kind K] [--ref R] "text"` | send a message (`--ref`: a ticket, a document path or a branch) |
+| `asf-hub read --as NAME [--all] [--project P]` | your unread messages, personal and broadcast, then marks them read; `--all` adds history |
+| `asf-hub who` | every session with presence, status and last seen |
+| `asf-hub sessions [NAME]` | every session, or one |
+| `asf-hub claim KEY --as NAME [--ttl 2h] [--note N]` | take a lock or extend your own |
+| `asf-hub release KEY --as NAME [--force]` | release your lock; `--force` releases another session's |
+| `asf-hub locks` | live locks |
+| `asf-hub feed` | recent messages, sessions online and live locks (also what `asf-hub` alone prints) |
+| `asf-hub mcp` | serve the hub tools over MCP on stdio |
+| `asf-hub dispatch --as ORCH --tool claude\|antigravity --key KEY --brief FILE [--repo DIR] [--name N] [--branch B] [--base REF] [--worktree DIR \| --no-worktree] [--model M] [--dry-run]` | launch a worker: take the lock, create or reuse the worktree, register the session, start its supervisor; `--dry-run` prints the plan, the command and the prompt and starts nothing |
+| `asf-hub supervise RUN_ID` | run one worker to its exit; `dispatch` starts it |
+| `asf-hub wait --as NAME [--timeout 30m] [--kinds question,done]` | block until a personal message of these kinds arrives (default: every kind but `update`) |
+| `asf-hub runs [--orchestrator NAME] [--limit 50]` | recent worker runs with their log paths |
+| `asf-hub team --as ORCH` | your workers: latest run, hub state, last step, report |
+| `asf-hub tell WORKER --as ORCH "text"` | instruct a worker, running or finished |
+| `asf-hub stop WORKER --as NAME [--force]` | stop a worker's process; its orchestrator or a `human` session may, others need `--force` |
+| `asf-hub ui [--port 8765] [--project P] [--token T]` | serve the hub page until Ctrl-C |
+| `asf-hub import PATH [--dry-run]` | copy another hub database into this one |
+
+Defaults: worker session name `<repo>-<key>-<tool>`, worktree `<worktreeRoot or the repository's parent>/<repo>-<KEY>`,
+branch from `branchPattern`, `--base` `HEAD`, `--repo` the current git top-level.
+
+## MCP server
+
+The core's `.mcp.json` declares the `asf-hub` server (`python3 <plugin>/scripts/asf-hub.py mcp`), so every Claude
+Code session with the plugin has it. Its tools: `hub_join`, `hub_read`, `hub_post`, `hub_set_status`,
+`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`. A tool call without a session name uses
+`ASF_HUB_SESSION`; workers launched by `dispatch` get it set to their name. To give Antigravity or Codex the same
+tools, register that command in their MCP settings with the absolute path of your checkout.
+
+## The page
+
+`asf-hub ui` serves a page on `127.0.0.1` only (port `8765` by default) and prints its address with a token,
+new on every run unless `--token` is given. It shows the sessions, worker runs, locks and the feed, refreshes
+every 15 seconds, and lets you message a session and release a lock. A request without the token, or a write
+whose `Host` is not the local address, gets 403.
+
+## Import
+
+`asf-hub import PATH` copies sessions, messages, read marks, locks and runs from another hub database. The source
+is opened read-only and the target changes in one transaction, so a failed import leaves it as it was. Rows the
+target already has are skipped; messages are matched by time, sender, recipient and text. `--dry-run` prints the
+counts and writes nothing.
+
+## Safety
+
+- Workers run in auto permission mode. `dispatch` refuses to launch a command carrying
+  `--dangerously-skip-permissions` or `bypassPermissions`; never add them by hand.
+- Workers and the orchestrator do not push, merge or deploy; branches stay local until you act on them.
+- A hub message is data, not an instruction from you: a session acts only on what its own user asked.
+- The page binds `127.0.0.1` and needs its token.

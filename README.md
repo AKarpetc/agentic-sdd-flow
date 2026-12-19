@@ -4,7 +4,7 @@ Spec-driven agentic development flow as a Claude Code marketplace of five plugin
 
 | Plugin | What it ships |
 |---|---|
-| `agentic-sdd-flow` (core, `plugins/agentic-sdd-flow/`) | the deterministic test-first implement → review → verify → fix workflow (`sdd`), the design pipeline (`architecture-design`), finding verification, debugging, plan and design review, the core contract, the overlay and routing injection, project extensions, `html-docs`, `bin/resolve.py` |
+| `agentic-sdd-flow` (core, `plugins/agentic-sdd-flow/`) | the deterministic test-first implement → review → verify → fix workflow (`sdd`), the design pipeline (`architecture-design`), finding verification, debugging, plan and design review, the core contract, the overlay and routing injection, project extensions, `html-docs`, `bin/resolve.py`, the `asf-hub` session hub (CLI and MCP server) and the `orchestrate` skill that runs tickets in parallel through worker sessions |
 | `asf-dotnet` (.NET pack, `plugins/asf-dotnet/`) | opinionated C# conventions with a write gate, Roslyn-first specialist agents, the .NET skills, the `dotnet-feature` entry point and the `dotnet-sdd` alias of the core workflow |
 | `asf-typescript` (`plugins/asf-typescript/`) | TypeScript and JavaScript: conventions for Workers, React and Forge, an ESLint write gate, typescript-language-server navigation, reviewer and tests-writer agents, the `ts-feature` entry point |
 | `asf-swift` (`plugins/asf-swift/`) | Swift: conventions for XcodeGen iOS apps and SwiftPM packages, a syntax and lint write gate, sourcekit-lsp navigation, reviewer and tests-writer agents, the `swift-feature` entry point and the `ios-*` build, run, debug, e2e and screenshot skills |
@@ -351,6 +351,24 @@ Agents: 3 (2 measured, 1 not measured) · cache 80% of input · $2.00 + unpriced
 ```
 
 Only subagents are counted, not the main session. Antigravity and Codex runs are not measured yet.
+
+## Session hub and orchestrator
+
+`bin/asf-hub` is a session hub shared by parallel agent sessions on one machine: sessions and their states,
+messages, locks on tickets and files, and the worker runs an orchestrator launches. It is a SQLite file
+(`$ASF_HUB_DIR`, else `~/.agentic-sdd-flow/hub/hub.db`) and needs only `python3`. The core's `.mcp.json`
+declares the `asf-hub` MCP server next to `postgres-mcp` and `mssql-mcp`, so every session with the plugin
+gets the `hub_*` tools. A local page (`asf-hub ui`, `127.0.0.1` only) shows the sessions, runs, locks and feed.
+
+```
+/agentic-sdd-flow:orchestrate ABC-1 ABC-2 ABC-3 --claude 2 --antigravity 1
+```
+
+The `orchestrate` skill briefs each ticket, launches Claude Code and Antigravity workers in their own
+worktrees in auto permission mode, answers their questions, reviews each finished branch with the pack's
+reviewer and reports per ticket; nothing is pushed. It needs an `orchestration` block in
+`.claude/agentic-sdd-flow.json`. Setup, the config keys, the CLI and MCP reference and the safety rules:
+[docs/orchestrate.md](docs/orchestrate.md) ([Russian](docs/orchestrate.ru.md)).
 
 ## Databases (read-only MCP)
 
