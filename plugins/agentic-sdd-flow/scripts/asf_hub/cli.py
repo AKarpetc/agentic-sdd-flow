@@ -1,5 +1,5 @@
 """Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks, mcp,
-and the orchestrator's dispatch, supervise, wait, runs, team, tell and stop.
+the orchestrator's dispatch, supervise, wait, runs, team, tell and stop, and the local page ui.
 
 Other hub modules add their commands through a `register(sub)` function called from `build_parser`."""
 from __future__ import annotations
@@ -7,13 +7,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import sqlite3
 import sys
 from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import dispatch, mcp, store
+from . import dispatch, mcp, store, ui
 from .store import Hub, HubBusy, HubError
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -260,6 +261,18 @@ def register_dispatch(sub: argparse._SubParsersAction) -> None:
     c.add_argument("--force", action="store_true", help="stop a worker another session launched")
 
 
+def _ui(args: argparse.Namespace) -> int:
+    return ui.serve(args.port, args.token or secrets.token_urlsafe(16), args.project)
+
+
+def register_ui(sub: argparse._SubParsersAction) -> None:
+    """The local page: sessions, runs, locks, the feed and a form to message sessions."""
+    c = command(sub, "ui", "serve the hub page on 127.0.0.1 until Ctrl-C: ui [--port 8765] [--project P]", _ui)
+    c.add_argument("--port", type=int, default=8765)
+    c.add_argument("--project", help="open the feed filtered to this project")
+    c.add_argument("--token", help="the page token (default: a new random one per run)")
+
+
 def register(sub: argparse._SubParsersAction) -> None:
     """The core commands: sessions, messages, statuses and locks."""
     c = command(sub, "join", "register or update a session: join --as NAME --tool claude [--project P] [--task T]",
@@ -308,6 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="action", metavar="COMMAND")
     register(sub)
     register_dispatch(sub)
+    register_ui(sub)
     return parser
 
 

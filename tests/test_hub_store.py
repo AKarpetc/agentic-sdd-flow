@@ -308,6 +308,17 @@ class LocksTest(HubTestCase):
         with self.assertRaises(HubBusy):
             self.hub.claim("b-codex", "ticket:ABC-1")
 
+    def test_locks_of_lost_or_done_holders_are_marked_stale(self):
+        self.hub.claim("a-claude", "ticket:ABC-1", ttl="1d")
+        self.hub.claim("b-codex", "ticket:ABC-2", ttl="1d")
+        self.hub.claim("c-claude", "ticket:ABC-3", ttl="1d")
+        self.clock.tick(hours=3)
+        self.hub.set_status("b-codex", "done", "merged")
+        self.hub.touch("c-claude")
+        marks = {lk["key"]: (lk["stale"], lk["stale_reason"]) for lk in self.hub.snapshot()["locks"]}
+        self.assertEqual(marks, {"ticket:ABC-1": (True, "holder is lost"), "ticket:ABC-2": (True, "holder is done"),
+                                 "ticket:ABC-3": (False, "")})
+
     def test_lock_key_needs_kind_and_id(self):
         for bad in ("", "ticket", "ticket:", ":ABC-1"):
             with self.assertRaisesRegex(HubError, "ticket:ABC-1"):

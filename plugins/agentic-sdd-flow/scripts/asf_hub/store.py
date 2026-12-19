@@ -387,7 +387,7 @@ class Hub:
         """New messages, sessions, locks and the last id; `version` changes when there is something to redraw."""
         sessions, locks, last = self.sessions(), self.locks(), self.last_id()
         sig = [last, [(s["name"], s["state"], s["status"], s["task"], s["project"], s["presence"]) for s in sessions],
-               [(lk["key"], lk["owner"], lk["expires_at"]) for lk in locks]]
+               [(lk["key"], lk["owner"], lk["expires_at"], lk["stale"]) for lk in locks]]
         version = hashlib.sha1(json.dumps(sig, ensure_ascii=False).encode()).hexdigest()[:16]
         return {"messages": self.feed(since, project), "sessions": sessions, "locks": locks, "last_id": last,
                 "version": version}
@@ -436,8 +436,16 @@ class Hub:
 
     def _holder_gone(self, db: sqlite3.Connection, owner: str) -> bool:
         """A holder that is lost (unseen for over 2 h) or done no longer keeps its lock from others."""
+        return bool(self._stale_reason(db, owner))
+
+    def _stale_reason(self, db: sqlite3.Connection, owner: str) -> str:
+        """Why the holder no longer keeps its lock (`holder is lost`, `holder is done`, `holder is unknown`), or ''."""
         row = db.execute("SELECT state, last_seen FROM sessions WHERE name = ?", (owner,)).fetchone()
-        return not row or row["state"] == "done" or self._presence(row["last_seen"])[1] == "lost"
+        if not row:
+            return "holder is unknown"
+        if row["state"] == "done":
+            return "holder is done"
+        return "holder is lost" if self._presence(row["last_seen"])[1] == "lost" else ""
 
     def claim(self, name: str, key: str, ttl: str | None = None, note: str | None = None) -> dict:
         """Takes the lock or extends one's own; a live lock of another session is an error naming it and its expiry."""
@@ -477,9 +485,13 @@ class Hub:
         return {"released": key, "owner": row["owner"], "forced": row["owner"] != name}
 
     def locks(self) -> list[dict]:
-        """Live (unexpired) locks by key."""
+        """Unexpired locks by key; `stale` marks one whose holder is lost or done, so claim treats it as free."""
         rows = self.db.execute("SELECT * FROM locks WHERE expires_at > ? ORDER BY key", (self._now(),)).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            reason = self._stale_reason(self.db, r["owner"])
+            out.append({**dict(r), "stale": bool(reason), "stale_reason": reason})
+        return out
 
 
 # ---------- terminal lines ----------
