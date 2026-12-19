@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 
 import _paths
 
@@ -478,3 +479,86 @@ class SwiftPackDetection(ResolveCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ActivePackMark(ResolveCase):
+    """`--mark-active` names the run's packs in the active-pack mark; `--clear-active` removes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.active_pack = _paths.load_module("active_pack_mod", os.path.join(_paths.CORE_SCRIPTS, "active_pack.py"))
+        self.project = os.path.join(self.tmp, "svc")
+        self._write("svc/pyproject.toml", "[project]\nname = 'svc'\n")
+        for name, detect, globs in (("asf-python", ["pyproject.toml"], ["**/*.py"]),
+                                    ("asf-typescript", ["package.json"], ["**/*.ts", "**/*.tsx"]),
+                                    ("asf-swift", ["Package.swift"], ["**/*.swift"])):
+            manifest = {"name": name, "version": "0.1.0", "detect": detect, "sourceGlobs": globs,
+                        "roles": {"implementer": f"{name}:impl", "reviewer": f"{name}:rev"}}
+            self._write(f"packs/{name}/pack.json", json.dumps(manifest))
+
+    def mark(self, *args):
+        return subprocess.run(
+            [sys.executable, SCRIPT, "--project-dir", self.project, "--packs-dir", os.path.join(self.tmp, "packs"),
+             *args],
+            env=_paths.hook_env(GIT_CEILING_DIRECTORIES=os.path.dirname(self.tmp)),
+            capture_output=True, text=True, timeout=60)
+
+    def mark_file(self):
+        return os.path.join(self.project, ".superpowers", "sdd", "active-pack.json")
+
+    def stored(self):
+        with open(self.mark_file(), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_mark_active_writes_the_resolved_pack_and_the_task_files_and_prints_the_mark(self):
+        res = self.mark("--mark-active", "PROJ-1-202612191000", "--mark-file", "svc/core.py",
+                        "--mark-file", "tests/test_core.py")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        printed = json.loads(res.stdout)
+        self.assertEqual(printed, self.stored())
+        self.assertEqual(printed["runId"], "PROJ-1-202612191000")
+        self.assertEqual(printed["packs"], ["asf-python"])
+        self.assertEqual(printed["files"], ["svc/core.py", "tests/test_core.py"])
+
+    def test_a_task_spanning_two_packs_marks_both(self):
+        res = self.mark("--mark-active", "PROJ-2-202612191000", "--mark-file", "svc/api.py",
+                        "--mark-file", "web/src/client.ts")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.stored()["packs"], ["asf-python", "asf-typescript"])
+
+    def test_a_fresh_mark_of_another_run_refuses_with_exit_3_and_keeps_the_mark(self):
+        first = self.active_pack.write(self.project, "PROJ-1-202612191000", ["asf-python"], ["a.py"])
+        res = self.mark("--mark-active", "PROJ-9-202612191100", "--mark-file", "b.py")
+        self.assertEqual(res.returncode, 3)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("another run PROJ-1-202612191000 is in progress in %s (started %s)"
+                      % (self.project, first["startedAt"]), res.stderr)
+        self.assertEqual(self.stored(), first)
+
+    def test_the_same_run_refreshes_the_mark_and_keeps_its_start(self):
+        earlier = datetime.now(timezone.utc) - timedelta(hours=1)
+        first = self.active_pack.write(self.project, "PROJ-1-202612191000", ["asf-python"], ["a.py"], now=earlier)
+        res = self.mark("--mark-active", "PROJ-1-202612191000", "--mark-file", "a.py", "--mark-file", "b.py")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        mark = self.stored()
+        self.assertEqual(mark["startedAt"], first["startedAt"])
+        self.assertGreater(mark["updatedAt"], first["updatedAt"])
+        self.assertEqual(mark["files"], ["a.py", "b.py"])
+
+    def test_a_stale_mark_of_another_run_is_replaced(self):
+        self.active_pack.write(self.project, "PROJ-1-202612190100", ["asf-python"], ["a.py"],
+                               now=datetime.now(timezone.utc) - timedelta(hours=7))
+        res = self.mark("--mark-active", "PROJ-2-202612191000")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.stored()["runId"], "PROJ-2-202612191000")
+
+    def test_clear_active_removes_only_its_own_run_and_exits_0_without_a_mark(self):
+        self.active_pack.write(self.project, "PROJ-1-202612191000", ["asf-python"], ["a.py"])
+        other = self.mark("--clear-active", "PROJ-9-202612191100")
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertTrue(os.path.isfile(self.mark_file()))
+        own = self.mark("--clear-active", "PROJ-1-202612191000")
+        self.assertEqual(own.returncode, 0, own.stderr)
+        self.assertFalse(os.path.exists(self.mark_file()))
+        again = self.mark("--clear-active", "PROJ-1-202612191000")
+        self.assertEqual(again.returncode, 0, again.stderr)

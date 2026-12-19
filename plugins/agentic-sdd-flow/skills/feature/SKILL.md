@@ -29,7 +29,7 @@ description: >
    `packMaxParallel`, and `maxParallel`, `gateMinutes` and `extensions` when the repository sets them — which
    the entry skill spreads into every workflow call. The entry skill's report offers `testing`,
    `finalReview` and `onDone`, and writes text for people through `texts`. The entry skill owns sizing, the
-   route, the run state and the stop report.
+   route, the run state, the active-pack mark (`resolve.py --mark-active` / `--clear-active`) and the stop report.
 4. Print the resolve `warnings` (for example a top-level `handoffs` map that belongs under `extensions`) once, at the start.
 
 Every pack's entry skill follows the same four references in this skill's folder, read at

@@ -226,3 +226,29 @@ class StandardRoute(unittest.TestCase):
         self.assertIn("12 files", size)
         self.assertIn("minor", size)
         self.assertNotIn("≤ ~6 files", size)
+
+
+class ActivePackMark(unittest.TestCase):
+    """Every workflow route marks the run's pack before the workflow, refreshes it per return and clears it."""
+
+    def test_every_entry_skill_marks_refreshes_and_clears_in_its_run_section(self):
+        for root in PACK_ROOTS:
+            name, _, text = entry_skill(root)
+            with self.subTest(name):
+                run = text.split("## 4. Run state and resume", 1)[1].split("## 5.", 1)[0]
+                for needle in ("--mark-active <runId>", "--mark-file", "--clear-active <runId>",
+                               "<TASK-KEY>-<UTC yyyymmddHHMM>"):
+                    self.assertIn(needle, run)
+                self.assertIn("exit 3", run.lower())
+
+    def test_the_quick_route_does_not_mark(self):
+        for root in PACK_ROOTS:
+            name, _, text = entry_skill(root)
+            with self.subTest(name):
+                quick = text.split("## 3q.", 1)[1].split("## 3m.", 1)[0]
+                self.assertNotIn("--mark-active", quick)
+
+    def test_the_core_skill_says_the_entry_skill_owns_the_mark(self):
+        text = read(os.path.join(_paths.CORE_ROOT, "skills", "feature", "SKILL.md"))
+        self.assertIn("--mark-active", text)
+        self.assertIn("--clear-active", text)

@@ -12,6 +12,7 @@ import sys
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
+import active_pack  # noqa: E402
 import asf_config  # noqa: E402
 
 PACK_TAG_RE = re.compile(r"<asf-pack\b([^>]*)/?>")
@@ -131,6 +132,34 @@ def select_pack(project_dir, packs, forced_pack=None):
         names = ", ".join(sorted(p["name"] for p in winners))
         return None, f"Ambiguous language pack detection at equal priority ({top_priority}): {names}. Pass --pack."
     return winners[0], None
+
+
+def _covers(pack, path):
+    """Whether one of the pack's `sourceGlobs` matches `path`; `**/` also matches a top-level file."""
+    for pattern in pack.get("sourceGlobs") or []:
+        if fnmatch.fnmatch(path, pattern) or (pattern.startswith("**/") and fnmatch.fnmatch(path, pattern[3:])):
+            return True
+    return False
+
+
+def run_packs(pack, packs, files):
+    """The selected pack, then every other known pack whose source files the task touches."""
+    names = [pack["name"]]
+    for other in sorted(packs, key=lambda p: p["name"]):
+        if other["name"] not in names and any(_covers(other, path) for path in files):
+            names.append(other["name"])
+    return names
+
+
+def mark_active(project_dir, run_id, packs, files):
+    """Write the active-pack mark, or return exit 3 when a fresh mark names another run."""
+    current = active_pack.read(project_dir)
+    if current is not None and current["runId"] != run_id:
+        print(f"another run {current['runId']} is in progress in {project_dir} (started {current.get('startedAt')})",
+              file=sys.stderr)
+        return 3
+    print(json.dumps(active_pack.write(project_dir, run_id, packs, files), indent=2))
+    return 0
 
 
 def resolve_roles(pack, extensions):
@@ -342,9 +371,19 @@ def main(argv=None):
     parser.add_argument("--pack-tag", action="append", default=[], help="Raw <asf-pack .../> tag string")
     parser.add_argument("--pack-tags-file", default=None, help="File containing <asf-pack .../> tags")
     parser.add_argument("--check", action="store_true", help="Validate extensions and orchestration and exit 2 on any error")
+    parser.add_argument("--mark-active", metavar="RUN_ID", default=None,
+                        help="Write the active-pack mark for this run instead of the resolve output; exit 3 when "
+                             "another run holds a fresh mark")
+    parser.add_argument("--mark-file", metavar="PATH", action="append", default=[],
+                        help="A task file recorded in the mark (repeatable)")
+    parser.add_argument("--clear-active", metavar="RUN_ID", default=None,
+                        help="Remove the active-pack mark when it names this run, and exit 0")
     args = parser.parse_args(argv)
 
     project_dir = os.path.abspath(args.project_dir or asf_config.find_project_root())
+    if args.clear_active:
+        active_pack.clear(project_dir, args.clear_active)
+        return 0
     config_dir = os.path.abspath(args.config_dir or asf_config.find_project_root(project_dir))
     cfg = asf_config.load_config(config_dir)
     extensions, warnings = asf_config.extensions_config(cfg)
@@ -380,6 +419,9 @@ def main(argv=None):
     if role_err:
         print(f"ERROR: {role_err}", file=sys.stderr)
         return 2
+
+    if args.mark_active:
+        return mark_active(project_dir, args.mark_active, run_packs(pack, packs, args.mark_file), args.mark_file)
 
     result = {
         "pack": {

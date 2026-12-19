@@ -137,6 +137,16 @@ starts a fresh run from it with `args.resume`, `skipPlanReview: true` and the an
 `args.truth`. The file, the args and the fallback to `resumeFromRunId` are in
 `<coreRoot>/skills/feature/references/stop-report.md`.
 
+The active-pack mark names the run's packs for the hooks; the `quick` route does not mark. `<runId>` is
+`<TASK-KEY>-<UTC yyyymmddHHMM>`, taken once and kept as `runId` in `run-state.json` so `--resume` reuses it.
+
+- Mark right before every `asf-swift:swift-sdd` call: the step 1 resolve command plus `--mark-active <runId>` and
+  one `--mark-file <path>` per plan task file (on `mix`, per file of `git diff --name-only <base>`). Exit 3
+  means another run holds the project: show its stderr line and stop.
+- Refresh it with the same command after every workflow return.
+- Clear it on `done`, `partial` or an error:
+  `python3 <coreRoot>/bin/resolve.py --project-dir <projectDir> --clear-active <runId>`.
+
 ## 5. Stop report
 
 🔴 Read `<coreRoot>/skills/feature/references/stop-report.md` before the first report of a run and render every
