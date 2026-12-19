@@ -370,12 +370,13 @@ reviewer and reports per ticket; nothing is pushed. It needs an `orchestration` 
 `.claude/agentic-sdd-flow.json`. Setup, the config keys, the CLI and MCP reference and the safety rules:
 [docs/orchestrate.md](docs/orchestrate.md) ([Russian](docs/orchestrate.ru.md)).
 
-## Databases (read-only MCP)
+## MCP servers
 
-Two optional MCP servers give the SQL agents live schema and plan access. Both are configured to fail closed when their environment variables are unset, and every other tool keeps working either way; the SQL Server server has been observed doing so, the Postgres server has not been exercised. Point them at a development database, never production.
+The core's `.mcp.json` declares three servers. `asf-hub` needs no setup; the two database servers are optional and give the SQL agents live schema and plan access. Both database servers are configured to fail closed when their environment variables are unset, and every other tool keeps working either way; the SQL Server server has been observed doing so, the Postgres server has not been exercised. Point them at a development database, never production.
 
 | Server | Set | Access |
 |---|---|---|
+| `asf-hub` (core, `scripts/asf-hub.py mcp`) | nothing; optional `ASF_HUB_DIR` (database folder) and `ASF_HUB_SESSION` (default session name) | read-write on the local hub database through the nine `hub_*` tools — see [Session hub and orchestrator](#session-hub-and-orchestrator) |
 | `postgres-mcp` ([crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp), MIT) | `ASF_POSTGRES_URI=postgresql://user:pass@host:5432/db` | `--access-mode=restricted`: read-only SQL, `explain_query` (with hypothetical indexes when `hypopg` is installed), index and health analysis |
 | `mssql-mcp` ([@connorbritain/mssql-mcp-reader](https://github.com/ConnorBritain/mssql-mcp-reader), MIT, pinned to reader `0.6.1` over core `0.7.0`) | `ASF_MSSQL_SERVER`, `ASF_MSSQL_DATABASE`, `ASF_MSSQL_USER`, `ASF_MSSQL_PASSWORD`; optional `ASF_MSSQL_PORT` (default `1433`), `ASF_MSSQL_TRUST_CERT` (`true` for a self-signed dev certificate) | reader tier — the 14 read-only tools are the only ones registered, so no write or DDL tool is exposed; the one remaining execution path, `run_script`, runs only files under `SCRIPTS_PATH`, which is left unset |
 

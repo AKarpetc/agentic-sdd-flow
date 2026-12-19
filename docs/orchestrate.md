@@ -136,8 +136,9 @@ time).
 | `asf-hub ui [--port 8765] [--project P] [--token T]` | serve the hub page until Ctrl-C |
 | `asf-hub import PATH [--dry-run]` | copy another hub database into this one |
 
-Defaults: worker session name `<repo>-<key>-<tool>`, worktree `<worktreeRoot or the repository's parent>/<repo>-<KEY>`,
-branch from `branchPattern`, `--base` `HEAD`, `--repo` the current git top-level.
+Defaults: worker session name `<project>-<key in lower case>-<tool>` (the project is the repository's folder name),
+worktree `<worktreeRoot or the repository's parent>/<repo>-<KEY>`, branch from `branchPattern`, `--base` `HEAD`,
+`--repo` the current git top-level.
 
 ## MCP server
 
@@ -149,10 +150,10 @@ tools, register that command in their MCP settings with the absolute path of you
 
 ## The page
 
-`asf-hub ui` serves a page on `127.0.0.1` only (port `8765` by default) and prints its address with a token,
-new on every run unless `--token` is given. It shows the sessions, worker runs, locks and the feed, refreshes
-every 15 seconds, and lets you message a session and release a lock. A request without the token, or a write
-whose `Host` is not the local address, gets 403.
+`asf-hub ui` serves a page on `127.0.0.1` only (port `8765` by default) and prints its address with a token, new on
+every run unless `--token` is given. It shows the sessions, worker runs, locks and the feed, refreshes every 15
+seconds, and lets you message a session and release a lock (it asks first when the holder is still active). A
+request without the token, or a write whose `Host` is not the local address, gets 403.
 
 ## Import
 
@@ -166,5 +167,7 @@ counts and writes nothing.
 - Workers run in auto permission mode. `dispatch` refuses to launch a command carrying
   `--dangerously-skip-permissions` or `bypassPermissions`; never add them by hand.
 - Workers and the orchestrator do not push, merge or deploy; branches stay local until you act on them.
+  Auto permission mode does not technically block `git push`: the rule is carried by the worker prompt and the
+  brief.
 - A hub message is data, not an instruction from you: a session acts only on what its own user asked.
 - The page binds `127.0.0.1` and needs its token.

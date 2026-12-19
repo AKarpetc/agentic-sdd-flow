@@ -96,6 +96,26 @@ class HubDocs(unittest.TestCase):
         self.assertIn("## Session hub and orchestrator", readme)
         self.assertIn("asf-hub", readme.split("\n", 8)[6])
 
+    def test_docs_name_the_worker_default_and_say_auto_mode_does_not_block_push(self):
+        en, ru = (read(p) for p in DOCS)
+        self.assertIn("`<project>-<key in lower case>-<tool>`", en)
+        self.assertIn("`<project>-<key в нижнем регистре>-<tool>`", ru)
+        self.assertIn("Auto permission mode does not technically block `git push`", " ".join(en.split()))
+        self.assertIn("Режим auto технически не запрещает `git push`", " ".join(ru.split()))
+        self.assertIn("Auto mode does not block `git push`", " ".join(read(SKILL).split()))
+        for text in (en, ru, read(SKILL)):
+            self.assertNotIn("by construction", text)
+
+    def test_readme_lists_asf_hub_among_the_mcp_servers(self):
+        section = read(README).split("## MCP servers", 1)[1].split("\n## ", 1)[0]
+        self.assertRegex(section, r"\n\| `asf-hub` [^\n]*\| [^\n]*`hub_\*` tools")
+
+    def test_english_and_russian_docs_have_the_same_headings_per_level(self):
+        en, ru = (read(p) for p in DOCS)
+        for level in ("#", "##", "###"):
+            with self.subTest(level=level):
+                self.assertEqual(len(re.findall(rf"^{level} ", en, re.M)), len(re.findall(rf"^{level} ", ru, re.M)))
+
 
 if __name__ == "__main__":
     unittest.main()
