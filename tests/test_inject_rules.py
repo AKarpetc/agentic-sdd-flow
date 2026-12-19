@@ -6,9 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import _paths
+import active_pack
 
 inject_rules = _paths.load_module("inject_rules", os.path.join(_paths.CORE_SCRIPTS, "inject-rules.py"))
 inject_pack = _paths.load_module("inject_pack", os.path.join(_paths.DOTNET_SCRIPTS, "inject-pack.py"))
@@ -140,6 +142,62 @@ class SessionMode(InjectorCase):
         code, out = self.run_pack("session", raw="garbage")
         self.assertEqual(code, 0)
         self.assertIn("# Rules Contract", out)
+
+
+class ScopedContracts(InjectorCase):
+    """An `extensions.contracts` entry with `paths` rides along only when the run's files match one glob."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("docs/TEAM-RULES.md", "team fact")
+        self.write("docs/SQL-RULES.md", "sql fact")
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({"extensions": {"contracts": [
+            "docs/TEAM-RULES.md", {"path": "docs/SQL-RULES.md", "paths": ["**/*.sql", "db/**"]}]}}))
+
+    def context(self):
+        _, sub = self.run_mode("subagent")
+        return json.loads(sub)["hookSpecificOutput"]["additionalContext"]
+
+    def mark(self, files, now=None):
+        active_pack.write(self.root, "run-1", ["asf-dotnet"], files, now=now)
+
+    def test_scoped_contract_is_inserted_when_a_run_file_matches(self):
+        self.mark(["src/App.cs", "db/migrations/001_init.sql"])
+        context = self.context()
+        self.assertIn("sql fact", context)
+        self.assertIn("team fact", context)
+
+    def test_scoped_contract_is_skipped_when_no_run_file_matches(self):
+        self.mark(["src/App.cs", "docs/notes.md"])
+        context = self.context()
+        self.assertNotIn("sql fact", context)
+        self.assertIn("team fact", context)
+        _, session = self.run_mode("session")
+        self.assertNotIn("sql fact", session)
+
+    def test_every_contract_is_inserted_without_a_mark(self):
+        context = self.context()
+        self.assertIn("sql fact", context)
+        self.assertIn("team fact", context)
+
+    def test_every_contract_is_inserted_when_the_mark_has_no_files(self):
+        self.mark([])
+        self.assertIn("sql fact", self.context())
+
+    def test_a_stale_mark_scopes_nothing(self):
+        self.mark(["src/App.cs"], now=datetime.now(timezone.utc) - timedelta(hours=7))
+        self.assertIn("sql fact", self.context())
+
+    def test_an_absolute_run_file_is_matched_relative_to_the_checkout(self):
+        self.mark([os.path.join(self.root, "src", "query.sql")])
+        self.assertIn("sql fact", self.context())
+
+    def test_read_only_agents_get_the_scoped_paths_only(self):
+        self.mark(["src/App.cs"])
+        _, sub = self.run_mode("subagent", {"agent_type": "agentic-sdd-flow:findings-verifier"})
+        context = json.loads(sub)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(os.path.join(self.root, "docs", "TEAM-RULES.md"), context)
+        self.assertNotIn("SQL-RULES.md", context)
 
 
 class PromptMode(InjectorCase):

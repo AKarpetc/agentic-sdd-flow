@@ -86,8 +86,26 @@
         },
         "contracts": {
           "type": "array",
-          "items": { "type": "string" },
-          "description": "Rule contract files layered on top of the core and pack contracts."
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                  "path": { "type": "string", "description": "Contract file, relative to the project." },
+                  "paths": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string" },
+                    "description": "Path globs (`*` within a directory, `**/` across directories); the contract is inserted only when a file of the running task matches one."
+                  }
+                }
+              }
+            ]
+          },
+          "description": "Rule contract files layered on top of the core and pack contracts; a plain string is always inserted."
         },
         "handoffs": {
           "type": "object",

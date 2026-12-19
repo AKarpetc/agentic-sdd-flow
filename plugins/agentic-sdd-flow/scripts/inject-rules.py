@@ -15,6 +15,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import active_pack  # noqa: E402
 import agent_scope  # noqa: E402
 import asf_config  # noqa: E402
 
@@ -120,14 +121,35 @@ def routing_block():
     return "\n".join(lines)
 
 
+def run_files(root):
+    """The fresh active-pack mark's files relative to the main checkout; None without a mark or files."""
+    try:
+        mark = active_pack.read(root)
+        if not mark or not mark.get("files"):
+            return None
+        checkout = active_pack.main_checkout(root)
+        files = [(os.path.relpath(name, checkout) if os.path.isabs(name) else name).replace(os.sep, "/")
+                 for name in mark["files"]]
+    except (OSError, ValueError):
+        return None
+    return files
+
+
 def contract_paths(root, cfg):
-    """The overlay contract, then every `extensions.contracts` file, each once."""
+    """The overlay contract, then every `extensions.contracts` file, each once.
+
+    A contract with `paths` globs is left out when the running task's files match none of them."""
     paths = []
     overlay = asf_config.overlay_contract_path(root, cfg)
     if overlay:
         paths.append(os.path.abspath(overlay))
     extensions, _ = asf_config.extensions_config(cfg)
-    for rel in extensions["contracts"]:
+    files = run_files(root)
+    for entry in extensions["contracts"]:
+        if entry["paths"] and files is not None and not any(
+                asf_config.path_matches(name, glob) for name in files for glob in entry["paths"]):
+            continue
+        rel = entry["path"]
         path = os.path.abspath(rel if os.path.isabs(rel) else os.path.join(root, rel))
         if os.path.isfile(path) and path not in paths:
             paths.append(path)

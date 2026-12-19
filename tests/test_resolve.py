@@ -301,6 +301,39 @@ class ResolveTests(ResolveCase):
             "handoffs": {"review-environment": "deploy-prevew"}}))
         self.assertEqual(self._run(args).returncode, 2)
 
+    def _check_contracts(self, name, contracts):
+        self._make_pack("asf-dotnet", ["*.sln"])
+        self._write(f"{name}/App.sln", "")
+        self._write(f"{name}/docs/SQL-RULES.md", "# sql")
+        self._write(f"{name}/.claude/agentic-sdd-flow.json", json.dumps({"extensions": {"contracts": contracts}}))
+        return self._run(["--project-dir", os.path.join(self.tmp, name),
+                          "--packs-dir", os.path.join(self.tmp, "packs"), "--check"])
+
+    def test_check_accepts_a_contract_scoped_to_path_globs(self):
+        res = self._check_contracts("ct-ok", [{"path": "docs/SQL-RULES.md", "paths": ["**/*.sql"]}])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        contracts = json.loads(res.stdout)["extensions"]["contracts"]
+        self.assertEqual(contracts, [{"path": "docs/SQL-RULES.md", "paths": ["**/*.sql"]}])
+
+    def test_check_rejects_paths_that_are_not_a_list_of_globs(self):
+        for name, paths in (("ct-str", "**/*.sql"), ("ct-num", [3]), ("ct-empty", [])):
+            with self.subTest(name):
+                res = self._check_contracts(name, [{"path": "docs/SQL-RULES.md", "paths": paths}])
+                self.assertEqual(res.returncode, 2)
+                self.assertIn("extensions.contracts", res.stderr)
+                self.assertIn("paths", res.stderr)
+
+    def test_check_rejects_an_absolute_missing_or_absent_contract_path(self):
+        absolute = os.path.join(self.tmp, "ct-abs", "docs", "SQL-RULES.md")
+        for name, path, needle in (("ct-abs", absolute, "relative"), ("ct-miss", "docs/NOPE.md", "does not exist"),
+                                   ("ct-none", None, "path")):
+            with self.subTest(name):
+                entry = {"paths": ["**/*.sql"]} if path is None else {"path": path, "paths": ["**/*.sql"]}
+                res = self._check_contracts(name, [entry])
+                self.assertEqual(res.returncode, 2)
+                self.assertIn("extensions.contracts", res.stderr)
+                self.assertIn(needle, res.stderr)
+
     def _check_orchestration(self, name, orchestration):
         self._make_pack("asf-dotnet", ["*.sln"])
         self._write(f"{name}/App.sln", "")

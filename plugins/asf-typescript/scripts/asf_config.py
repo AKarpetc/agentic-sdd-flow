@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 
 CONFIG_REL = os.path.join(".claude", "agentic-sdd-flow.json")
@@ -128,6 +129,49 @@ def _str_map(value):
     }
 
 
+def _contract_entries(value):
+    """`extensions.contracts` as `{"path", "paths"}` entries; a plain string is a contract with no globs."""
+    items = value if isinstance(value, list) else [value]
+    entries = []
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            entries.append({"path": item.strip(), "paths": []})
+        elif isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
+            entries.append({"path": item["path"].strip(), "paths": _as_str_list(item.get("paths"))})
+    return entries
+
+
+def _glob_regex(pattern: str) -> str:
+    out = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return "".join(out)
+
+
+def path_matches(path: str, pattern: str) -> bool:
+    """Glob match on a POSIX relative path: `*` and `?` stay in one segment, `**/` spans zero or more directories."""
+    while path.startswith("./"):
+        path = path[2:]
+    while pattern.startswith("./"):
+        pattern = pattern[2:]
+    return re.fullmatch(_glob_regex(pattern), path, re.DOTALL) is not None
+
+
 def legacy_handoffs(cfg):
     """The top-level `handoffs` map of configs written before `extensions.handoffs`."""
     return _str_map(cfg.get("handoffs"))
@@ -148,7 +192,7 @@ def extensions_config(cfg):
         "onDone": _as_str_list(raw.get("onDone")),
         "testing": _as_opt_str(raw.get("testing")),
         "texts": _as_opt_str(raw.get("texts")),
-        "contracts": _as_str_list(raw.get("contracts")),
+        "contracts": _contract_entries(raw.get("contracts")),
         "handoffs": _str_map(raw.get("handoffs")),
     }
     warnings = []

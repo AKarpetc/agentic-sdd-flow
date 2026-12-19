@@ -300,12 +300,36 @@ def check_extensions(project_dir, raw_extensions, plugin_dirs, legacy_handoffs=N
     contracts = raw_extensions.get("contracts")
     if isinstance(contracts, list):
         for rel in contracts:
+            if isinstance(rel, dict):
+                errors += _check_scoped_contract(project_dir, rel)
+                continue
             if not isinstance(rel, str) or not rel.strip():
                 continue
             path = rel if os.path.isabs(rel) else os.path.join(project_dir, rel)
             if not os.path.isfile(path):
                 errors.append(f"extensions.contracts: file '{rel}' does not exist.")
 
+    return errors
+
+
+def _check_scoped_contract(project_dir, entry):
+    """Errors of one `{"path", "paths"}` entry of `extensions.contracts`."""
+    errors = []
+    rel = entry.get("path")
+    if not isinstance(rel, str) or not rel.strip():
+        errors.append("extensions.contracts: an entry with 'paths' needs a 'path' to the contract file.")
+    elif os.path.isabs(rel):
+        errors.append(f"extensions.contracts: path '{rel}' must be relative to the project.")
+    elif not os.path.isfile(os.path.join(project_dir, rel)):
+        errors.append(f"extensions.contracts: file '{rel}' does not exist.")
+    if "paths" in entry:
+        paths = entry["paths"]
+        label = rel if isinstance(rel, str) else "?"
+        if not isinstance(paths, list) or not all(isinstance(glob, str) and glob.strip() for glob in paths):
+            errors.append(f"extensions.contracts: 'paths' of '{label}' must be a list of path globs.")
+        elif not paths:
+            errors.append(f"extensions.contracts: 'paths' of '{label}' is empty; "
+                          "write the contract as a plain string to insert it always.")
     return errors
 
 

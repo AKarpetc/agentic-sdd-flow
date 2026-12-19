@@ -156,8 +156,28 @@ class ExtensionsConfig(TempRoot):
         self.assertEqual(ext["onDone"], ["open-mr", "deploy-preview"])
         self.assertEqual(ext["testing"], "e2e")
         self.assertEqual(ext["texts"], "team-voice")
-        self.assertEqual(ext["contracts"], [".claude/rules/OVERLAY-CONTRACT.md"])
+        self.assertEqual(ext["contracts"], [{"path": ".claude/rules/OVERLAY-CONTRACT.md", "paths": []}])
         self.assertEqual(ext["handoffs"], {"review-environment": "deploy-preview"})
+
+    def test_contract_entries_carry_their_path_globs(self):
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({"extensions": {"contracts": [
+            "docs/TEAM-RULES.md",
+            {"path": "docs/SQL-RULES.md", "paths": ["**/*.sql", " db/** "]},
+            {"path": "docs/ANY.md"},
+            {"paths": ["**/*.sql"]},
+            7,
+        ]}}))
+        ext, _ = asf_config.extensions_config(asf_config.load_config(self.root))
+        self.assertEqual(ext["contracts"], [
+            {"path": "docs/TEAM-RULES.md", "paths": []},
+            {"path": "docs/SQL-RULES.md", "paths": ["**/*.sql", "db/**"]},
+            {"path": "docs/ANY.md", "paths": []},
+        ])
+
+    def test_a_single_contract_string_is_one_unscoped_entry(self):
+        self.write(".claude/agentic-sdd-flow.json", json.dumps({"extensions": {"contracts": "docs/TEAM-RULES.md"}}))
+        ext, _ = asf_config.extensions_config(asf_config.load_config(self.root))
+        self.assertEqual(ext["contracts"], [{"path": "docs/TEAM-RULES.md", "paths": []}])
 
     def test_legacy_handoffs_emits_deprecation_warning(self):
         self.write(".claude/agentic-sdd-flow.json", json.dumps({
@@ -185,6 +205,28 @@ class ExtensionsConfig(TempRoot):
         ext_props = schema["properties"]["extensions"]["properties"]
         for key in ("roles", "extraReviewers", "finalReview", "onDone", "testing", "texts", "contracts", "handoffs"):
             self.assertIn(key, ext_props)
+
+
+class PathMatches(unittest.TestCase):
+    def test_double_star_slash_spans_zero_or_more_directories(self):
+        self.assertTrue(asf_config.path_matches("a.sql", "**/*.sql"))
+        self.assertTrue(asf_config.path_matches("x/y/a.sql", "**/*.sql"))
+        self.assertTrue(asf_config.path_matches("db/a.sql", "db/**/*.sql"))
+        self.assertTrue(asf_config.path_matches("db/m/1/a.sql", "db/**/*.sql"))
+        self.assertFalse(asf_config.path_matches("x/a.sqlx", "**/*.sql"))
+
+    def test_single_star_stays_within_one_directory(self):
+        self.assertTrue(asf_config.path_matches("db/a.sql", "db/*.sql"))
+        self.assertFalse(asf_config.path_matches("db/m/a.sql", "db/*.sql"))
+        self.assertFalse(asf_config.path_matches("x/a.sql", "*.sql"))
+
+    def test_trailing_double_star_takes_everything_below(self):
+        self.assertTrue(asf_config.path_matches("db/m/a.sql", "db/**"))
+        self.assertFalse(asf_config.path_matches("dbx/a.sql", "db/**"))
+
+    def test_question_mark_and_a_leading_dot_slash(self):
+        self.assertTrue(asf_config.path_matches("./src/a1.py", "src/a?.py"))
+        self.assertFalse(asf_config.path_matches("src/a/.py", "src/a?.py"))
 
 
 class OrchestrationConfig(TempRoot):
