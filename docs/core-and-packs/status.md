@@ -123,6 +123,10 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy --mode auto -p`) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-19) — core 0.7.0, asf-dotnet 0.5.0, asf-typescript/asf-swift/asf-python 0.2.0
+
+- Context diet: the entry skills write an active-pack mark (`bin/resolve.py --mark-active/--clear-active`, `.superpowers/sdd/active-pack.json` in the main checkout); a pack's SubagentStart hook inserts its contract only into agents of a run that names it, and without a fresh mark behaves as before. At session start each pack prints a short pointer; its PreToolUse hook inserts the full contract once per session on the first write to a matching file or the entry-skill call. `extensions.contracts` entries may carry path globs and are inserted only when the run's files match. With four packs enabled, a .NET run's subagent gets 16.4 KB of hook insertions instead of 43.4 KB and a session starts with 6.6 KB instead of 35.9 KB.
+
 ## Next
 
 1. Trial tasks for each new pack on real projects, then switch the pack gates from advisory to blocking.
