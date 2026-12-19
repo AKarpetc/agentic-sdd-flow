@@ -1,0 +1,496 @@
+"""Hub dispatch: launch Claude Code and Antigravity workers in the background, supervise them, wait, tell and stop.
+
+A worker is a headless session (`claude -p` / `agy -p`, auto mode) in its own worktree; its supervisor keeps the log."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .store import CLAIM_TTL, OWNER, Hub, HubError, age_text, check_name, hub_dir, local_time
+
+TOOLS = ("claude", "antigravity")
+FORBIDDEN_FLAGS = ("--dangerously-skip-permissions", "bypassPermissions")
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+PLUGIN_ROOT = SCRIPTS_DIR.parent
+AGY_FALLBACK = str(Path.home() / ".gemini" / "bin" / "agy")
+NO_CONFIG = "no 'orchestration' block in .claude/agentic-sdd-flow.json — see docs/orchestrate.md"
+KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,40}\Z")
+CONVERSATION_RE = re.compile(r'"(?:session_id|conversation_id)"\s*:\s*"([0-9a-fA-F-]{8,})"')
+GIT_TIMEOUT = 60
+WAIT_INTERVAL = 10
+WAKE_KINDS = ("question", "request", "done", "alert", "event")
+ALIVE_STATES = ("starting", "running")
+
+Runner = Callable[..., "tuple[int, str, str]"]
+Spawner = Callable[[list, str, dict], int]
+
+
+def subprocess_runner(argv: list, cwd: str | None, env: dict | None, timeout: float,
+                      input_: str | None = None) -> tuple[int, str, str]:
+    """Runs a command to completion; a timeout or a missing binary becomes a non-zero code with the reason."""
+    try:
+        out = subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, input=input_, capture_output=True,
+                             text=True, check=False)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{argv[0]} timed out after {timeout}s"
+    except OSError as exc:
+        return 127, "", str(exc)
+    return out.returncode, out.stdout, out.stderr
+
+
+def detached_spawner(argv: list, cwd: str, env: dict) -> int:
+    """Starts a process in its own session, detached from the caller, and returns its pid."""
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    return proc.pid
+
+
+@dataclass
+class Plan:
+    orchestrator: str
+    tool: str
+    repo: Path
+    key: str
+    brief: Path
+    report: Path
+    project: str
+    name: str
+    branch: str
+    base: str
+    cwd: Path
+    lock: str
+    model: str | None
+    command: str
+    worktree: bool
+
+
+def _under(value: str | Path, root: Path) -> Path:
+    """An absolute path; a relative one is taken from `root`."""
+    path = Path(value).expanduser()
+    return (path if path.is_absolute() else root / path).resolve()
+
+
+def tool_command(tool: str, configured: str) -> str:
+    """The configured command; `agy` off PATH falls back to the Antigravity home install."""
+    if tool == "antigravity" and configured == "agy" and not shutil.which("agy"):
+        return AGY_FALLBACK
+    return configured
+
+
+def plan(orchestrator: str, tool: str, repo: Path | str, key: str, brief: Path | str, orch: dict | None,
+         project_root: Path | str, name: str | None = None, branch: str | None = None, base: str = "HEAD",
+         worktree_dir: Path | str | None = None, no_worktree: bool = False, model: str | None = None) -> Plan:
+    """Checks the input and fills the defaults from the `orchestration` config block."""
+    if orch is None:
+        raise HubError(NO_CONFIG)
+    orchestrator = check_name(orchestrator, "orchestrator name")
+    if tool not in TOOLS:
+        raise HubError(f'tool "{tool}": one of {", ".join(TOOLS)}')
+    repo = Path(repo).expanduser().resolve()
+    if not (repo / ".git").exists():
+        raise HubError(f"{repo} is not a git repository: --repo must point at a folder with .git")
+    brief = Path(brief).expanduser().resolve()
+    if not brief.is_file():
+        raise HubError(f"no brief {brief}: write the task brief first, then dispatch the worker")
+    key = str(key or "").strip()
+    if not KEY_RE.match(key):
+        raise HubError(f'task key "{key}": letters, digits and ".-_", up to 40 characters — e.g. ABC-123')
+    root = Path(project_root).expanduser().resolve()
+    project = repo.name
+    name = check_name(name or f"{project}-{key.lower()}-{tool}")
+    if no_worktree:
+        cwd, branch = repo, ""
+    else:
+        if worktree_dir:
+            cwd = Path(worktree_dir).expanduser().resolve()
+        else:
+            parent = _under(orch["worktreeRoot"], root) if orch.get("worktreeRoot") else repo.parent
+            cwd = parent / f"{repo.name}-{key}"
+        pattern = str(orch.get("branchPattern") or "feature/{key}")
+        try:
+            branch = branch or pattern.format(key=key)
+        except (KeyError, IndexError, ValueError):
+            raise HubError(f'branchPattern "{pattern}": use {{key}} as the only placeholder') from None
+    tool_cfg = (orch.get("tools") or {}).get(tool) or {}
+    return Plan(orchestrator=orchestrator, tool=tool, repo=repo, key=key, brief=brief,
+                report=_under(orch.get("dir") or "temp/plans/orchestrate", root) / key / "report.md",
+                project=project, name=name, branch=branch, base=base, cwd=cwd,
+                lock=f"{orch.get('lockKind') or 'ticket'}:{key}", model=model or tool_cfg.get("model") or None,
+                command=tool_command(tool, str(tool_cfg.get("command") or ("claude" if tool == "claude" else "agy"))),
+                worktree=not no_worktree)
+
+
+def hub_command() -> str:
+    """The hub CLI as a worker types it in a shell."""
+    return shlex.quote(str(PLUGIN_ROOT / "bin" / "asf-hub"))
+
+
+def worker_prompt(p: Plan, hub_cli: str) -> str:
+    """The worker's first prompt: who it is, where it works, its limits and how it reports through the hub."""
+    branch = f", on branch {p.branch}" if p.branch else ""
+    return f"""You are worker {p.name} ({p.tool}). Orchestrator {p.orchestrator} launched you through the session hub.
+The owner and the orchestrator see you only through the hub: post every step there.
+
+Task {p.key} in project {p.project}. Read the brief {p.brief} first: it holds the task, the context, the decisions,
+the constraints, what the orchestrator knows and the definition of done.
+Work and commit only in {p.cwd}{branch}. Do not push, merge, deploy or publish anything outside this folder
+unless the brief says so explicitly. Follow the repository's own rules (CLAUDE.md, AGENTS.md, .claude/rules).
+
+Hub: the MCP server asf-hub (hub_join, hub_read, hub_post, hub_set_status, hub_claim, hub_release) or the CLI
+`{hub_cli} <command> ... --as {p.name}`.
+1. hub_join name={p.name} tool={p.tool} project={p.project}, then hub_read.
+2. The lock {p.lock} is already held in your name for {CLAIM_TTL}; for longer work extend it with
+   hub_claim key={p.lock} ttl={CLAIM_TTL} (`{hub_cli} claim {p.lock} --ttl {CLAIM_TTL} --as {p.name}`).
+3. Post each step (taken, plan, part done, blocker) with hub_post kind=update ref={p.key}; on every change of
+   state call hub_set_status (working, waiting, blocked), or
+   `{hub_cli} status --as {p.name} --state working --text "what you do now"`.
+4. Between steps call hub_read and carry out requests from {p.orchestrator} or {OWNER} within the brief's constraints.
+5. When you cannot go on without an answer: hub_post kind=question to={p.orchestrator}, set the state to waiting
+   (`{hub_cli} status --as {p.name} --state waiting --text "the question"`), then wait with
+   `{hub_cli} wait --as {p.name} --timeout 30m` and continue from the answer.
+6. At the end write the report {p.report} with the sections Done, Commits, Checks with output, Not done (and why),
+   What to remember (new facts and rules for the orchestrator's memory). The report lives outside the worktree
+   and is not committed. Then hub_post kind=done to={p.orchestrator} ref={p.report} with a one-line summary,
+   hub_release key={p.lock}, and hub_set_status state=done.
+"""
+
+
+def _guarded(argv: list) -> list:
+    """The argv unchanged; a permission-bypass flag in it is an error."""
+    bad = [a for a in argv if a in FORBIDDEN_FLAGS]
+    if bad:
+        raise HubError(f"refusing to launch a worker with {bad[0]}: workers run in auto permission mode")
+    return argv
+
+
+def worker_argv(p: Plan, prompt: str) -> list[str]:
+    """The headless worker command: Claude takes the prompt after -p, agy takes its flags before -p."""
+    model = ["--model", p.model] if p.model else []
+    if p.tool == "claude":
+        argv = [p.command, "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "auto",
+                "-n", p.name] + model
+    else:
+        argv = [p.command, "--mode", "auto"] + model + ["--output-format", "stream-json", "-p", prompt]
+    return _guarded(argv)
+
+
+def resume_argv(run: dict, text: str) -> list[str]:
+    """The finished run's argv with a new prompt that continues its conversation."""
+    if not run.get("conversation"):
+        raise HubError(f"{run['name']} has no conversation id in its log, so it cannot be resumed; "
+                       "start it again with asf-hub dispatch")
+    argv = json.loads(run["argv"])
+    if "-p" not in argv:
+        raise HubError(f"the last run of {run['name']} has no -p prompt to replace; start it again with asf-hub dispatch")
+    i = argv.index("-p")
+    argv[i + 1] = text
+    if run["tool"] == "claude":
+        return _guarded(argv + ["--resume", run["conversation"]])
+    return _guarded(argv[:i] + ["--conversation", run["conversation"]] + argv[i:])
+
+
+def prepare_worktree(p: Plan, runner: Runner) -> str:
+    """An existing folder is reused; otherwise `git worktree add` on a new branch from base or the existing one."""
+    if not p.worktree or p.cwd.exists():
+        return "reused"
+    git = ["git", "-C", str(p.repo)]
+    exists = runner(git + ["rev-parse", "--verify", "--quiet", f"refs/heads/{p.branch}"], None, None,
+                    GIT_TIMEOUT, None)[0] == 0
+    argv = git + (["worktree", "add", str(p.cwd), p.branch] if exists else
+                  ["worktree", "add", "-b", p.branch, str(p.cwd), p.base])
+    code, _, err = runner(argv, None, None, GIT_TIMEOUT, None)
+    if code != 0:
+        last = (err or "").strip().splitlines()[-1:] or [f"exit code {code}"]
+        raise HubError(f"git worktree add failed: {last[0]}")
+    return "created"
+
+
+def git_top_level(runner: Runner = subprocess_runner) -> str:
+    """The git top-level of the current directory, the default --repo."""
+    code, out, _ = runner(["git", "rev-parse", "--show-toplevel"], None, None, GIT_TIMEOUT, None)
+    if code != 0 or not out.strip():
+        raise HubError("not inside a git repository: pass --repo")
+    return out.strip()
+
+
+def logs_dir() -> Path:
+    """Worker logs, runs/<run-id>.log in the hub data directory."""
+    return hub_dir() / "runs"
+
+
+def worker_env(name: str) -> dict:
+    """The parent environment plus the worker's hub session and data directory."""
+    return dict(os.environ, ASF_HUB_SESSION=name, ASF_HUB_DIR=str(hub_dir()))
+
+
+def supervisor_argv(run_id: int) -> list[str]:
+    """The command that supervises one run."""
+    return [sys.executable, str(SCRIPTS_DIR / "asf-hub.py"), "supervise", str(run_id)]
+
+
+def _now(h: Hub) -> str:
+    """The hub clock as a UTC ISO timestamp."""
+    return h.clock().astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def plan_dict(p: Plan) -> dict:
+    """The plan with paths as strings, ready for JSON."""
+    return {k: str(v) if isinstance(v, Path) else v for k, v in asdict(p).items()}
+
+
+def _new_run(h: Hub, run: dict, argv: list) -> int:
+    """Inserts a run in state `starting` with its log at runs/<id>.log and returns its id."""
+    cur = h.db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, branch, report, argv, "
+                       "mode, state, started_at, conversation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bg', "
+                       "'starting', ?, ?)",
+                       (run["name"], run["tool"], run["orchestrator"], run["project"], run["card"], run["key"],
+                        run["cwd"], run["branch"], run["report"], json.dumps(argv, ensure_ascii=False), _now(h),
+                        run.get("conversation")))
+    run_id = int(cur.lastrowid or 0)
+    h.db.execute("UPDATE runs SET log = ? WHERE id = ?", (str(logs_dir() / f"{run_id}.log"), run_id))
+    return run_id
+
+
+def _spawn(h: Hub, run_id: int, name: str, spawner: Spawner) -> None:
+    """Starts the supervisor of the run; a failure marks the run failed and the worker blocked."""
+    try:
+        pid = spawner(supervisor_argv(run_id), str(SCRIPTS_DIR), worker_env(name))
+    except OSError as exc:
+        h.db.execute("UPDATE runs SET state = 'failed', ended_at = ? WHERE id = ?", (_now(h), run_id))
+        h.set_status(name, "blocked", f"supervisor did not start: {exc}")
+        raise HubError(f"the supervisor of {name} did not start: {exc}") from exc
+    h.db.execute("UPDATE runs SET supervisor_pid = ? WHERE id = ?", (pid, run_id))
+
+
+def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawner = detached_spawner,
+             dry_run: bool = False) -> dict:
+    """Launches a worker: lock, worktree, hub session, run row, supervisor; `dry_run` only returns the plan."""
+    prompt = worker_prompt(p, hub_command())
+    argv = worker_argv(p, prompt)
+    if dry_run:
+        return {"plan": plan_dict(p), "argv": argv, "prompt": prompt}
+    h.claim(p.name, p.lock, CLAIM_TTL, f"worker of {p.orchestrator}")
+    try:
+        prepare_worktree(p, runner)
+    except HubError:
+        h.release(p.name, p.lock)
+        raise
+    h.join(p.name, p.tool, p.project, p.key + (f", branch {p.branch}" if p.branch else ""))
+    h.set_status(p.name, "idle", f"launched by {p.orchestrator}; brief {p.brief}")
+    p.report.parent.mkdir(parents=True, exist_ok=True)
+    run_id = _new_run(h, {"name": p.name, "tool": p.tool, "orchestrator": p.orchestrator, "project": p.project,
+                          "card": p.key, "key": p.lock, "cwd": str(p.cwd), "branch": p.branch,
+                          "report": str(p.report)}, argv)
+    _spawn(h, run_id, p.name, spawner)
+    where = f"{p.cwd}" + (f" ({p.branch})" if p.branch else "")
+    h.post(p.orchestrator, f"launched {p.name} ({p.tool}): {p.key} in {where}", project=p.project, ref=p.key)
+    return run_row(h, run_id)
+
+
+def dry_run_lines(out: dict) -> list[str]:
+    """The plan of a dry run as terminal lines: worker, paths, the command and the prompt."""
+    p, prompt = out["plan"], out["prompt"]
+    branch = f", branch {p['branch']} from {p['base']}" if p["branch"] else ""
+    cmd = " ".join("<prompt>" if a == prompt else shlex.quote(a) for a in out["argv"])
+    return [f"worker {p['name']} ({p['tool']}) in {p['cwd']}{branch}", f"lock {p['lock']}, report {p['report']}",
+            f"brief {p['brief']}", f"argv: {cmd}", "", prompt]
+
+
+def run_row(h: Hub, run_id: int) -> dict:
+    """The run with this id; a HubError when there is none."""
+    row = h.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    if not row:
+        raise HubError(f"no run #{run_id}")
+    return dict(row)
+
+
+def last_run(h: Hub, name: str) -> dict:
+    """The worker's latest run; a HubError when it has none."""
+    row = h.db.execute("SELECT * FROM runs WHERE name = ? ORDER BY id DESC LIMIT 1", (check_name(name),)).fetchone()
+    if not row:
+        raise HubError(f'no runs of worker "{name}"; list them with asf-hub runs')
+    return dict(row)
+
+
+def conversation_id(log: Path) -> str | None:
+    """The conversation id from a stream-json log: `session_id` for Claude, `conversation_id` for agy."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = CONVERSATION_RE.search(line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        return None
+    return None
+
+
+def supervise(h: Hub, run_id: int, argv: list | None = None) -> int:
+    """Runs the worker to its exit: log, pid, exit code, conversation id, an event to the orchestrator."""
+    run = run_row(h, run_id)
+    argv = _guarded(list(argv or json.loads(run["argv"])))
+    log = Path(run["log"])
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as out:
+        try:
+            proc = subprocess.Popen(argv, cwd=run["cwd"], env=worker_env(run["name"]), stdin=subprocess.DEVNULL,
+                                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as exc:
+            out.write(f"\n[supervise] could not start: {exc}\n")
+            h.db.execute("UPDATE runs SET state = 'failed', exit_code = -1, ended_at = ? WHERE id = ?",
+                         (_now(h), run_id))
+            _finish(h, run, -1, f"did not start: {type(exc).__name__}")
+            return 1
+        h.db.execute("UPDATE runs SET pid = ?, state = 'running' WHERE id = ?", (proc.pid, run_id))
+        if (h.session(run["name"]) or {}).get("state") == "idle":
+            h.set_status(run["name"], "working", f"process started, log {log}")
+        code = proc.wait()
+    stopped = run_row(h, run_id)["state"] == "stopped"
+    h.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = COALESCE(?, conversation) "
+                 "WHERE id = ?", ("stopped" if stopped else "exited", code, _now(h), conversation_id(log), run_id))
+    _finish(h, run, code, "stopped" if stopped else None)
+    return code
+
+
+def _finish(h: Hub, run: dict, code: int, why: str | None) -> None:
+    """Tells the orchestrator the process ended; a worker that did not post done becomes blocked."""
+    done = (h.session(run["name"]) or {}).get("state") == "done"
+    text = (f"process of {run['name']} exited with code {code}" + (f" ({why})" if why else "")
+            + ("" if done else f"; it exited without done in the hub — log {run['log']}"))
+    h.post(run["name"], text, to=run["orchestrator"], project=run["project"], kind="event", ref=run["card"])
+    if not done:
+        h.set_status(run["name"], "blocked", f"process exited with code {code} without done; log {run['log']}")
+
+
+def is_alive(pid: int | None) -> bool:
+    """True when a process with this pid exists."""
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def runs(h: Hub, orchestrator: str | None = None, limit: int = 50) -> list[dict]:
+    """Recent runs, newest first, each with `alive` for a live worker or supervisor process."""
+    where, args = ("WHERE orchestrator = ?", [orchestrator]) if orchestrator else ("", [])
+    rows = h.db.execute(f"SELECT * FROM runs {where} ORDER BY id DESC LIMIT ?", [*args, int(limit)]).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["alive"] = d["state"] in ALIVE_STATES and is_alive(d["pid"] or d["supervisor_pid"])
+        out.append(d)
+    return out
+
+
+def run_line(r: dict) -> str:
+    """One run as a terminal line."""
+    alive = "alive" if r["alive"] else (f"code {r['exit_code']}" if r["exit_code"] is not None else r["state"])
+    branch = f" · {r['branch']}" if r["branch"] else ""
+    return (f"#{r['id']} {r['name']} ({r['tool']}) {r['card']}{branch} — {r['state']}, {alive}, "
+            f"since {local_time(r['started_at'])} · log {r['log']}")
+
+
+def team(h: Hub, orchestrator: str) -> list[dict]:
+    """The orchestrator's workers: the latest run of each with its hub state, status and last step."""
+    seen, out = set(), []
+    for r in runs(h, check_name(orchestrator), limit=200):
+        if r["name"] in seen:
+            continue
+        seen.add(r["name"])
+        s = h.session(r["name"]) or {}
+        last = h.db.execute("SELECT * FROM messages WHERE sender = ? AND kind != 'event' ORDER BY id DESC LIMIT 1",
+                            (r["name"],)).fetchone()
+        out.append({**r, "hub_state": s.get("state", ""), "hub_status": s.get("status", ""),
+                    "age_min": s.get("age_min"), "last_message": dict(last) if last else None})
+    return out
+
+
+def team_line(t: dict) -> str:
+    """One worker of the team as terminal lines."""
+    age = f", {age_text(t['age_min'])}" if t["age_min"] is not None else ""
+    proc = "process alive" if t["alive"] else (f"process code {t['exit_code']}" if t["exit_code"] is not None
+                                               else t["state"])
+    last = f"\n    last step: {t['last_message']['text'][:200]}" if t["last_message"] else ""
+    report = f"\n    report: {t['report']}" if t["report"] and Path(t["report"]).exists() else ""
+    return (f"{t['name']} ({t['tool']}) {t['card']} — {t['hub_state'] or '?'}: {t['hub_status'][:200]}{age}; "
+            f"{proc}{last}{report}")
+
+
+def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = detached_spawner) -> dict:
+    """An instruction to a worker: a running one gets a hub request, a finished one resumes its conversation."""
+    text = str(text or "").strip()
+    if not text:
+        raise HubError("the instruction is empty")
+    orchestrator = check_name(orchestrator)
+    run = last_run(h, name)
+    if run["state"] in ALIVE_STATES and is_alive(run["pid"] or run["supervisor_pid"]):
+        m = h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"])
+        return {"how": "message", "message": m}
+    if not run.get("conversation"):
+        run["conversation"] = conversation_id(Path(run["log"]))
+        if run["conversation"]:
+            h.db.execute("UPDATE runs SET conversation = ? WHERE id = ?", (run["conversation"], run["id"]))
+    prompt = (f"Instruction from orchestrator {orchestrator} (through the hub): {text}\n"
+              f"Carry it out within the brief's constraints, then update the report {run['report']} and again: "
+              f"hub_post kind=done to={orchestrator} ref={run['report']}, hub_release key={run['key']}, "
+              f"hub_set_status state=done. Post the steps with hub_post kind=update ref={run['card']} as before.")
+    argv = resume_argv(run, prompt)
+    if run["key"]:
+        h.claim(run["name"], run["key"], CLAIM_TTL, f"worker of {run['orchestrator']}")
+    run_id = _new_run(h, run, argv)
+    h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"])
+    h.set_status(run["name"], "idle", f"resuming its conversation on an instruction from {orchestrator}")
+    _spawn(h, run_id, run["name"], spawner)
+    return {"how": "resume", "run": run_row(h, run_id)}
+
+
+def stop(h: Hub, name: str, by: str, force: bool = False,
+         killer: Callable[[int, int], None] = os.killpg) -> dict:
+    """SIGTERM to the worker's process group; allowed to its orchestrator, a human session, or with `force`."""
+    run = last_run(h, name)
+    by = check_name(by)
+    human = (h.session(by) or {}).get("tool") == "human"
+    if not (force or human or by == run["orchestrator"]):
+        raise HubError(f"{run['name']} was launched by {run['orchestrator']}; stop another session's worker with --force")
+    if run["state"] not in ALIVE_STATES or not run["pid"]:
+        raise HubError(f"{run['name']} is not running (state {run['state']})")
+    h.db.execute("UPDATE runs SET state = 'stopped' WHERE id = ?", (run["id"],))
+    note = ""
+    try:
+        killer(run["pid"], signal.SIGTERM)
+    except ProcessLookupError:
+        note = " (the process had already exited)"
+    h.post(by, f"stopped {run['name']}{note}", to=run["name"], project=run["project"], kind="event", ref=run["card"])
+    return run_row(h, run["id"])
+
+
+def wait(h: Hub, name: str, timeout: timedelta, interval: float = WAIT_INTERVAL,
+         sleep: Callable[[float], None] = time.sleep, clock: Callable[[], datetime] | None = None,
+         kinds: tuple[str, ...] = WAKE_KINDS) -> dict:
+    """Waits for unread personal messages of these kinds (updates do not wake); `timed_out` when none came."""
+    clock = clock or h.clock
+    deadline = clock() + timeout
+    while True:
+        got = h.read_personal(name, kinds)
+        if got:
+            return {"messages": got, "timed_out": False}
+        left = (deadline - clock()).total_seconds()
+        if left <= 0:
+            return {"messages": [], "timed_out": True}
+        sleep(min(interval, left))

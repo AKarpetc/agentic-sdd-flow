@@ -1,4 +1,5 @@
-"""Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks, mcp.
+"""Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks, mcp,
+and the orchestrator's dispatch, supervise, wait, runs, team, tell and stop.
 
 Other hub modules add their commands through a `register(sub)` function called from `build_parser`."""
 from __future__ import annotations
@@ -10,8 +11,9 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from functools import wraps
+from pathlib import Path
 
-from . import mcp, store
+from . import dispatch, mcp, store
 from .store import Hub, HubBusy, HubError
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -162,6 +164,102 @@ def _mcp(args: argparse.Namespace) -> int:
     return mcp.serve(default_name=os.environ.get("ASF_HUB_SESSION"))
 
 
+@uses_hub
+def _dispatch(hub: Hub, args: argparse.Namespace) -> int:
+    import asf_config
+
+    orchestrator = need_name(args, "dispatch")
+    root = Path(asf_config.find_project_root())
+    orch = asf_config.orchestration_config(asf_config.load_config(str(root)))
+    p = dispatch.plan(orchestrator, args.tool, args.repo or dispatch.git_top_level(), args.key, args.brief, orch,
+                      root, name=args.name, branch=args.branch, base=args.base, worktree_dir=args.worktree,
+                      no_worktree=args.no_worktree, model=args.model)
+    out = dispatch.dispatch(hub, p, dry_run=args.dry_run)
+    emit(args, out, dispatch.dry_run_lines(out) if args.dry_run else [dispatch.run_line({**out, "alive": True})])
+    return 0
+
+
+@uses_hub
+def _supervise(hub: Hub, args: argparse.Namespace) -> int:
+    return 0 if dispatch.supervise(hub, args.run_id) == 0 else EXIT_ERROR
+
+
+@uses_hub
+def _wait(hub: Hub, args: argparse.Namespace) -> int:
+    name = need_name(args, "wait")
+    kinds = tuple(k for k in (args.kinds or ",".join(dispatch.WAKE_KINDS)).split(",") if k)
+    bad = [k for k in kinds if k not in store.KINDS]
+    if bad:
+        raise HubError(f'kind "{bad[0]}": one of {", ".join(store.KINDS)}')
+    got = dispatch.wait(hub, name, store.parse_ttl(args.timeout), kinds=kinds)
+    emit(args, got, [store.message_line(m) for m in got["messages"]], "nothing arrived in time")
+    return 0
+
+
+@uses_hub
+def _runs(hub: Hub, args: argparse.Namespace) -> int:
+    rows = dispatch.runs(hub, args.orchestrator, args.limit)
+    emit(args, rows, [dispatch.run_line(r) for r in rows], "no runs")
+    return 0
+
+
+@uses_hub
+def _team(hub: Hub, args: argparse.Namespace) -> int:
+    rows = dispatch.team(hub, need_name(args, "team"))
+    emit(args, rows, [dispatch.team_line(t) for t in rows], "no workers for this session")
+    return 0
+
+
+@uses_hub
+def _tell(hub: Hub, args: argparse.Namespace) -> int:
+    out = dispatch.tell(hub, args.worker, need_name(args, "tell"), " ".join(args.text))
+    line = (f"{args.worker}: request posted to the hub (read between steps)" if out["how"] == "message"
+            else f"{args.worker}: resuming its conversation — " + dispatch.run_line({**out["run"], "alive": True}))
+    emit(args, out, [line])
+    return 0
+
+
+@uses_hub
+def _stop(hub: Hub, args: argparse.Namespace) -> int:
+    r = dispatch.stop(hub, args.worker, need_name(args, "stop"), args.force)
+    emit(args, r, [f"stopped: {r['name']} (pid {r['pid']})"])
+    return 0
+
+
+def register_dispatch(sub: argparse._SubParsersAction) -> None:
+    """The orchestrator's commands: launch, supervise, wait for, list, steer and stop workers."""
+    c = command(sub, "dispatch", "launch a worker: dispatch --as ORCH --tool claude|antigravity --key KEY --brief FILE "
+                "[--repo DIR] [--name N] [--branch B] [--base REF] [--worktree DIR | --no-worktree] [--model M] "
+                "[--dry-run]", _dispatch)
+    c.add_argument("--tool", required=True, choices=dispatch.TOOLS)
+    c.add_argument("--repo", help="the repository to work in (default: the current git top-level)")
+    c.add_argument("--key", required=True, help="task key, e.g. ABC-123")
+    c.add_argument("--brief", required=True, help="the task brief the worker reads first")
+    c.add_argument("--name", help="worker session name (default: <project>-<key>-<tool>)")
+    c.add_argument("--branch", help="worktree branch (default: branchPattern from the config)")
+    c.add_argument("--base", default="HEAD", help="start point of a new branch (default: HEAD)")
+    c.add_argument("--worktree", help="worktree folder (default: <worktreeRoot or repo parent>/<repo>-<key>)")
+    c.add_argument("--no-worktree", action="store_true", help="work in the repository itself")
+    c.add_argument("--model", help="model for the worker (default: from the config)")
+    c.add_argument("--dry-run", action="store_true", help="print the plan, command and prompt; start nothing")
+    c = command(sub, "supervise", "run one dispatched worker to its exit (started by dispatch)", _supervise)
+    c.add_argument("run_id", type=int)
+    c = command(sub, "wait", "wait for personal questions, requests, done, alerts and events: wait --as NAME "
+                "[--timeout 30m] [--kinds question,done]", _wait)
+    c.add_argument("--timeout", default="30m")
+    c.add_argument("--kinds", help="comma-separated message kinds that wake (default: all but update)")
+    c = command(sub, "runs", "recent worker runs: runs [--orchestrator NAME]", _runs)
+    c.add_argument("--orchestrator")
+    c.add_argument("--limit", type=int, default=50)
+    command(sub, "team", "your workers: latest run, hub state and last step (team --as ORCH)", _team)
+    c = command(sub, "tell", 'instruct a worker: tell WORKER --as ORCH "text"', _tell)
+    c.add_argument("worker")
+    c.add_argument("text", nargs="+")
+    c = command(sub, "stop", "stop a worker's process: stop WORKER --as NAME [--force]", _stop)
+    c.add_argument("worker")
+    c.add_argument("--force", action="store_true", help="stop a worker another session launched")
+
+
 def register(sub: argparse._SubParsersAction) -> None:
     """The core commands: sessions, messages, statuses and locks."""
     c = command(sub, "join", "register or update a session: join --as NAME --tool claude [--project P] [--task T]",
@@ -209,6 +307,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.set_defaults(handler=_feed)
     sub = parser.add_subparsers(dest="action", metavar="COMMAND")
     register(sub)
+    register_dispatch(sub)
     return parser
 
 
