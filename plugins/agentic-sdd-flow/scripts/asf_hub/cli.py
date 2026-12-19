@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable
 from functools import wraps
@@ -51,12 +52,14 @@ def uses_hub(fn: Callable[[Hub, argparse.Namespace], int]) -> Handler:
 
 
 def need_name(args: argparse.Namespace, action: str) -> str:
+    """The --as session name; a HubError naming the command when it is missing."""
     if not args.as_:
         raise HubError(f"--as NAME is required: asf-hub {action} --as myapp-backend-claude ...")
     return args.as_
 
 
 def _touch(hub: Hub, args: argparse.Namespace) -> None:
+    """Marks the --as session as seen, when one is given."""
     if args.as_:
         hub.touch(args.as_)
 
@@ -85,12 +88,12 @@ def _read(hub: Hub, args: argparse.Namespace) -> int:
 
 @uses_hub
 def _status(hub: Hub, args: argparse.Namespace) -> int:
-    if args.as_ and (args.state or args.text):
-        s = hub.set_status(args.as_, args.state, " ".join(args.text) if args.text else None)
+    if args.state is not None or args.text is not None:
+        s = hub.set_status(need_name(args, "status"), args.state, args.text)
         emit(args, s, [store.session_line(s)])
         return 0
     _touch(hub, args)
-    rows = hub.sessions(args.text[0] if args.text else args.as_)
+    rows = hub.sessions(args.name or args.as_)
     emit(args, rows, [store.session_line(s) for s in rows], "no sessions")
     return 0
 
@@ -179,9 +182,11 @@ def register(sub: argparse._SubParsersAction) -> None:
     command(sub, "who", "every session: online / away / lost (> 2 h), status, last seen", _who)
     c = command(sub, "sessions", "every session, or one: sessions [NAME]", _sessions)
     c.add_argument("name", nargs="?")
-    c = command(sub, "status", 'status --as NAME --state working "what I do" sets it; status [NAME] reads it', _status)
-    c.add_argument("text", nargs="*", help="status text (with --as) or the session name to read")
+    c = command(sub, "status", 'status --as NAME [--state S] [--text "what I do"] sets yours; status [NAME] reads one',
+                _status)
+    c.add_argument("name", nargs="?", help="the session to read (default: yours, or every session)")
     c.add_argument("--state", choices=store.STATES)
+    c.add_argument("--text", help="your status text")
     c = command(sub, "claim", "take a lock or extend your own: claim KEY --as NAME [--ttl 2h|30m] [--note N]", _claim)
     c.add_argument("key", help=store.KEY_EXAMPLES)
     c.add_argument("--ttl", help="30m, 2h (default), up to 7d")
@@ -196,6 +201,7 @@ def register(sub: argparse._SubParsersAction) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """The asf-hub parser with every module's commands registered."""
     parser = argparse.ArgumentParser(prog="asf-hub", description="Session hub shared by parallel agent sessions "
                                      "and their owner.")
     parser.add_argument("--json", action="store_true")
@@ -207,6 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Runs one command: 0 on success, 1 on an error, 3 when another session holds the lock."""
     args = build_parser().parse_args(argv)
     try:
         return args.handler(args)
@@ -214,5 +221,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_BUSY
     except HubError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except sqlite3.Error as exc:
+        print(f"error: hub database {store.db_path()}: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR

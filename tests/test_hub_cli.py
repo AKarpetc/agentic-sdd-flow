@@ -51,7 +51,7 @@ class CommandsTest(CliTestCase):
     def test_feed_who_sessions_locks_and_status_json(self):
         self.run_cli("join", "--as", "a-claude", "--tool", "claude", "--task", "ABC-1")
         self.run_cli("claim", "ticket:ABC-1", "--as", "a-claude", "--ttl", "30m", "--note", "build")
-        self.run_cli("status", "--as", "a-claude", "--state", "working", "building")
+        self.run_cli("status", "--as", "a-claude", "--state", "working", "--text", "building")
         code, out, _ = self.run_cli("feed", "--json")
         data = json.loads(out)
         self.assertEqual(code, 0)
@@ -103,6 +103,48 @@ class CommandsTest(CliTestCase):
         code, _, err = self.run_cli("post", "hello")
         self.assertEqual(code, 1)
         self.assertIn("--as", err)
+
+    def test_status_positional_name_reads_that_session_without_writing(self):
+        self.run_cli("join", "--as", "a-claude", "--tool", "claude")
+        self.run_cli("join", "--as", "b-codex", "--tool", "codex")
+        code, out, _ = self.run_cli("status", "--as", "a-claude", "b-codex", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual([s["name"] for s in json.loads(out)], ["b-codex"])
+        code, out, _ = self.run_cli("status", "a-claude", "--json")
+        self.assertEqual([(s["state"], s["status"]) for s in json.loads(out)], [("idle", "")])
+
+    def test_status_writes_only_with_state_or_text(self):
+        code, _, _ = self.run_cli("status", "--as", "a-claude", "--text", "building the app")
+        self.assertEqual(code, 0)
+        code, _, _ = self.run_cli("status", "--as", "a-claude", "--state", "blocked")
+        self.assertEqual(code, 0)
+        code, out, _ = self.run_cli("status", "a-claude", "--json")
+        self.assertEqual([(s["state"], s["status"]) for s in json.loads(out)], [("blocked", "building the app")])
+        code, _, err = self.run_cli("status", "--state", "working")
+        self.assertEqual(code, 1)
+        self.assertIn("--as", err)
+
+    def test_ttl_overflow_is_a_clear_error(self):
+        code, out, err = self.run_cli("claim", "ticket:1", "--as", "a-claude", "--ttl", "99999999999999999999d")
+        self.assertEqual(code, 1)
+        self.assertIn("ttl", err)
+        self.assertNotIn("Traceback", err + out)
+
+    def test_unwritable_hub_dir_is_a_clear_error(self):
+        blocker = self.dir / "file"
+        blocker.write_text("x", encoding="utf-8")
+        with patch.dict(os.environ, {"ASF_HUB_DIR": str(blocker / "hub")}):
+            code, out, err = self.run_cli("who")
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("error: "), err)
+        self.assertNotIn("Traceback", err + out)
+
+    def test_garbage_database_file_is_a_clear_error(self):
+        store.db_path().write_bytes(b"this is not a sqlite database" * 100)
+        code, out, err = self.run_cli("who")
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("error: "), err)
+        self.assertNotIn("Traceback", err + out)
 
     def test_locked_database_is_a_clear_error(self):
         store.Hub().close()

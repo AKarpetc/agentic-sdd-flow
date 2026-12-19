@@ -27,6 +27,23 @@ class Clock:
         self.at += timedelta(**kw)
 
 
+class FailingCommit:
+    """A connection whose first COMMIT fails as if another process held the database."""
+
+    def __init__(self, db: sqlite3.Connection):
+        self.db = db
+        self.failed = False
+
+    def execute(self, sql: str, *args):
+        if sql == "COMMIT" and not self.failed:
+            self.failed = True
+            raise sqlite3.OperationalError("database is locked")
+        return self.db.execute(sql, *args)
+
+    def __getattr__(self, name: str):
+        return getattr(self.db, name)
+
+
 class HubTestCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -72,6 +89,21 @@ class SchemaTest(HubTestCase):
     def test_messages_have_no_owner_notification_columns(self):
         cols = {r[1] for r in self.hub.db.execute("PRAGMA table_info(messages)")}
         self.assertEqual(cols, {"id", "at", "sender", "recipient", "project", "kind", "text", "ref"})
+
+    def test_newer_schema_is_an_error(self):
+        self.hub.db.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(len(store.MIGRATIONS) + 1),))
+        with self.assertRaisesRegex(HubError, "newer than this plugin"):
+            Hub(self.path, clock=self.clock)
+
+    def test_failed_commit_leaves_no_open_transaction(self):
+        real = self.hub.db
+        self.hub.db = FailingCommit(real)
+        with self.assertRaisesRegex(HubError, "database is busy"):
+            self.hub.post("a-claude", "lost")
+        self.assertFalse(real.in_transaction)
+        self.hub.db = real
+        self.assertEqual(self.hub.post("a-claude", "kept")["text"], "kept")
+        self.assertEqual([m["text"] for m in self.hub.feed()], ["kept"])
 
     def test_locked_database_raises_busy_error(self):
         other = sqlite3.connect(str(self.path), isolation_level=None)
@@ -130,6 +162,17 @@ class SessionsTest(HubTestCase):
         self.assertEqual(self.hub.session("a-claude")["last_seen"], "2026-12-18T10:03:00+00:00")
         with self.assertRaisesRegex(HubError, "working"):
             self.hub.set_status("a-claude", "sleeping", "")
+
+    def test_touch_creates_or_refreshes_the_session(self):
+        self.hub.join("a-claude", "claude")
+        self.clock.tick(minutes=7)
+        self.hub.touch("a-claude")
+        self.hub.touch("new-one")
+        self.assertEqual(self.hub.session("a-claude")["last_seen"], "2026-12-18T10:07:00+00:00")
+        self.assertEqual(self.hub.session("a-claude")["tool"], "claude")
+        self.assertEqual(self.hub.session("new-one")["tool"], "other")
+        with self.assertRaisesRegex(HubError, "session name"):
+            self.hub.touch("bad name")
 
     def test_any_action_with_name_creates_unknown_session_as_other(self):
         self.hub.post("ghost-x", "hello")
@@ -270,6 +313,13 @@ class LocksTest(HubTestCase):
             with self.assertRaisesRegex(HubError, "ticket:ABC-1"):
                 self.hub.claim("a-claude", bad)
 
+    def test_release_of_expired_lock_removes_its_row(self):
+        self.hub.claim("a-claude", "deploy:dev", ttl="30m")
+        self.clock.tick(minutes=31)
+        with self.assertRaisesRegex(HubError, "not held"):
+            self.hub.release("a-claude", "deploy:dev")
+        self.assertEqual(self.hub.db.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
+
     def test_release_only_by_owner_or_force(self):
         self.hub.claim("a-claude", "ticket:ABC-1")
         with self.assertRaisesRegex(HubBusy, "a-claude"):
@@ -285,7 +335,7 @@ class LocksTest(HubTestCase):
         self.assertEqual(store.parse_ttl("30m"), timedelta(minutes=30))
         self.assertEqual(store.parse_ttl(None), timedelta(hours=2))
         self.assertEqual(store.parse_ttl(store.CLAIM_TTL), timedelta(hours=8))
-        for bad in ("", "4x", "0m", "30d"):
+        for bad in ("", "4x", "0m", "30d", "99999999999999999999d"):
             with self.assertRaises(HubError):
                 store.parse_ttl(bad)
 

@@ -102,10 +102,12 @@ class HubBusy(HubError):
 
 
 def hub_dir() -> Path:
+    """The hub data directory: $ASF_HUB_DIR, else ~/.agentic-sdd-flow/hub."""
     return Path(os.environ.get("ASF_HUB_DIR") or Path.home() / ".agentic-sdd-flow" / "hub")
 
 
 def db_path() -> Path:
+    """The hub database, hub.db in the hub data directory."""
     return hub_dir() / "hub.db"
 
 
@@ -116,13 +118,18 @@ def parse_ttl(value: str | None) -> timedelta:
     m = TTL_RE.match(str(value).strip().lower())
     if not m or int(m.group(1)) <= 0:
         raise HubError(f'ttl "{value}": a number and a unit — 30m, 2h, 1d')
-    ttl = timedelta(**{TTL_UNITS[m.group(2)]: int(m.group(1))})
+    too_long = HubError(f'ttl "{value}" is longer than 7 days')
+    try:
+        ttl = timedelta(**{TTL_UNITS[m.group(2)]: int(m.group(1))})
+    except OverflowError:
+        raise too_long from None
     if ttl > MAX_TTL:
-        raise HubError(f'ttl "{value}" is longer than 7 days')
+        raise too_long
     return ttl
 
 
 def check_name(name: str | None, what: str = "session name") -> str:
+    """The stripped name when it fits NAME_RE and is not the reserved `all`; otherwise a HubError."""
     name = (name or "").strip()
     if name == ALL:
         raise HubError(f'"{ALL}" addresses everyone and cannot be a session')
@@ -132,6 +139,7 @@ def check_name(name: str | None, what: str = "session name") -> str:
 
 
 def _check_key(key: str | None) -> str:
+    """The normalised lock key when it reads `<kind>:<id>`; otherwise a HubError with examples."""
     key = _field(key)
     kind, sep, ident = key.partition(":")
     if not (kind and sep and ident.strip()):
@@ -140,14 +148,17 @@ def _check_key(key: str | None) -> str:
 
 
 def _field(value: str | None, limit: int = MAX_FIELD) -> str:
+    """One line of text with collapsed whitespace, cut to `limit`."""
     return " ".join(str(value or "").split())[:limit]
 
 
 def _iso(dt: datetime) -> str:
+    """A UTC ISO timestamp to the second."""
     return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
 def _is_busy(exc: sqlite3.OperationalError) -> bool:
+    """True when sqlite reports the database as locked or busy."""
     text = str(exc).lower()
     return "locked" in text or "busy" in text
 
@@ -164,6 +175,7 @@ def _busy_guard() -> Iterator[None]:
 
 
 def _statements(script: str) -> list[str]:
+    """Splits a migration script into complete SQL statements."""
     out, buf = [], ""
     for part in script.split(";"):
         buf += part + ";"
@@ -175,10 +187,12 @@ def _statements(script: str) -> list[str]:
 
 
 def local_time(iso: str | None, fmt: str = "%Y-%m-%d %H:%M") -> str:
+    """An ISO UTC timestamp in the local time zone; empty for None."""
     return datetime.fromisoformat(iso).astimezone().strftime(fmt) if iso else ""
 
 
 def age_text(minutes: int) -> str:
+    """Minutes since last seen as a short phrase: `just now`, `5 min ago`, `3 h ago`, `2 d ago`."""
     if minutes < 1:
         return "just now"
     if minutes < 60:
@@ -189,6 +203,8 @@ def age_text(minutes: int) -> str:
 
 
 class Hub:
+    """One connection to the hub database; every write runs in its own short transaction."""
+
     def __init__(self, path: Path | None = None, clock: Callable[[], datetime] | None = None,
                  busy_timeout: float = 10.0):
         path = path or db_path()
@@ -206,9 +222,11 @@ class Hub:
             raise
 
     def close(self) -> None:
+        """Closes the connection."""
         self.db.close()
 
     def _schema_version(self) -> int:
+        """The applied migration count from `meta`; 0 for a new database."""
         row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         return int(row[0]) if row else 0
 
@@ -235,18 +253,25 @@ class Hub:
             self.db.execute("BEGIN IMMEDIATE")
         try:
             yield self.db
+            with _busy_guard():
+                self.db.execute("COMMIT")
         except BaseException:
-            self.db.execute("ROLLBACK")
+            self._rollback()
             raise
-        with _busy_guard():
-            self.db.execute("COMMIT")
+
+    def _rollback(self) -> None:
+        """Ends an open transaction so a long-lived connection stays usable after a failed write."""
+        if self.db.in_transaction:
+            self.db.execute("ROLLBACK")
 
     def _now(self) -> str:
+        """The injected clock as a UTC ISO timestamp."""
         return _iso(self.clock())
 
     # ---------- sessions ----------
 
     def session(self, name: str) -> dict | None:
+        """The session with its presence and age, or None."""
         row = self.db.execute("SELECT * FROM sessions WHERE name = ?", (name,)).fetchone()
         return self._session_dict(row) if row else None
 
@@ -259,11 +284,13 @@ class Hub:
                    (name, tool or ("human" if name == OWNER else "other"), now, now, last))
 
     def touch(self, name: str) -> None:
+        """Marks the session as seen now, creating it as `other` when it is new."""
         name = check_name(name)
         with self._tx() as db:
             self._ensure(db, name)
 
     def join(self, name: str, tool: str, project: str | None = None, task: str | None = None) -> dict:
+        """Registers or updates a session; project and task change only when given."""
         name = check_name(name)
         if tool not in TOOLS:
             raise HubError(f'tool "{tool}": one of {", ".join(TOOLS)}')
@@ -277,6 +304,7 @@ class Hub:
         return self.session(name) or {}
 
     def set_status(self, name: str, state: str | None = None, status: str | None = None) -> dict:
+        """Sets the session's state and status text; a None field keeps its value."""
         name = check_name(name)
         if state is not None and state not in STATES:
             raise HubError(f'state "{state}": one of {", ".join(STATES)}')
@@ -289,16 +317,19 @@ class Hub:
         return self.session(name) or {}
 
     def _presence(self, last_seen: str) -> tuple[timedelta, str]:
+        """Idle time and presence: online under 15 min, lost over 2 h, away between."""
         idle = self.clock() - datetime.fromisoformat(last_seen)
         return idle, "online" if idle < ONLINE else "lost" if idle > LOST else "away"
 
     def _session_dict(self, row: sqlite3.Row) -> dict:
+        """A session row without its read cursor, plus `presence` and `age_min`."""
         d = {k: row[k] for k in row.keys() if k != "read_from"}
         idle, d["presence"] = self._presence(row["last_seen"])
         d["age_min"] = max(0, int(idle.total_seconds() // 60))
         return d
 
     def sessions(self, name: str | None = None) -> list[dict]:
+        """Every session, most recently seen first, or the one named; an unknown name is a HubError."""
         if name:
             row = self.session(check_name(name))
             if not row:
@@ -311,6 +342,7 @@ class Hub:
 
     def post(self, name: str, text: str, to: str | None = None, project: str | None = None,
              kind: str | None = "update", ref: str | None = None) -> dict:
+        """Stores a message to a session or to `all` and returns it."""
         name = check_name(name)
         to = ALL if not to or to == ALL else check_name(to, "recipient")
         kind = kind or "update"
@@ -328,6 +360,7 @@ class Hub:
         return self.message(msg_id)
 
     def message(self, msg_id: int) -> dict:
+        """The message with this id, or an empty dict."""
         row = self.db.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
         return dict(row) if row else {}
 
@@ -347,6 +380,7 @@ class Hub:
         return [dict(r) for r in rows]
 
     def last_id(self) -> int:
+        """The id of the newest message; 0 when there are none."""
         return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
 
     def snapshot(self, since: int = 0, project: str | None = None) -> dict:
@@ -428,20 +462,22 @@ class Hub:
             return dict(db.execute("SELECT * FROM locks WHERE key = ?", (key,)).fetchone())
 
     def release(self, name: str, key: str, force: bool = False) -> dict:
+        """Releases one's own lock, or another session's with `force`; an expired row is removed and reported."""
         name, key = check_name(name), _field(key)
         with self._tx() as db:
             self._ensure(db, name)
             row = db.execute("SELECT * FROM locks WHERE key = ?", (key,)).fetchone()
-            if not row or datetime.fromisoformat(row["expires_at"]) <= self.clock():
-                db.execute("DELETE FROM locks WHERE key = ?", (key,))
-                raise HubError(f'"{key}" is not held')
-            if row["owner"] != name and not force:
+            held = bool(row) and datetime.fromisoformat(row["expires_at"]) > self.clock()
+            if held and row["owner"] != name and not force:
                 raise HubBusy(f'"{key}" is held by {row["owner"]}; release another session\'s lock with --force '
                               "(force: true)")
             db.execute("DELETE FROM locks WHERE key = ?", (key,))
+        if not held:
+            raise HubError(f'"{key}" is not held')
         return {"released": key, "owner": row["owner"], "forced": row["owner"] != name}
 
     def locks(self) -> list[dict]:
+        """Live (unexpired) locks by key."""
         rows = self.db.execute("SELECT * FROM locks WHERE expires_at > ? ORDER BY key", (self._now(),)).fetchall()
         return [dict(r) for r in rows]
 
@@ -449,12 +485,14 @@ class Hub:
 # ---------- terminal lines ----------
 
 def message_line(m: dict) -> str:
+    """One message as a terminal line."""
     where = f" [{m['project']}]" if m["project"] else ""
     ref = f"  ({m['ref']})" if m["ref"] else ""
     return f"#{m['id']} {local_time(m['at'])} {m['sender']} -> {m['recipient']}{where} {m['kind']}: {m['text']}{ref}"
 
 
 def session_line(s: dict) -> str:
+    """One session as a terminal line."""
     proj = f" [{s['project']}]" if s["project"] else ""
     task = f" · {s['task']}" if s["task"] else ""
     status = f" · {s['status']}" if s["status"] else ""
@@ -462,5 +500,6 @@ def session_line(s: dict) -> str:
 
 
 def lock_line(lk: dict) -> str:
+    """One lock as a terminal line."""
     note = f" — {lk['note']}" if lk["note"] else ""
     return f"{lk['key']}  {lk['owner']} until {local_time(lk['expires_at'])}{note}"
