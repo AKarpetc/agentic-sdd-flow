@@ -165,8 +165,7 @@ def _mcp(args: argparse.Namespace) -> int:
     return mcp.serve(default_name=os.environ.get("ASF_HUB_SESSION"))
 
 
-@uses_hub
-def _dispatch(hub: Hub, args: argparse.Namespace) -> int:
+def _dispatch(args: argparse.Namespace) -> int:
     import asf_config
 
     orchestrator = need_name(args, "dispatch")
@@ -175,8 +174,16 @@ def _dispatch(hub: Hub, args: argparse.Namespace) -> int:
     p = dispatch.plan(orchestrator, args.tool, args.repo or dispatch.git_top_level(), args.key, args.brief, orch,
                       root, name=args.name, branch=args.branch, base=args.base, worktree_dir=args.worktree,
                       no_worktree=args.no_worktree, model=args.model)
-    out = dispatch.dispatch(hub, p, dry_run=args.dry_run)
-    emit(args, out, dispatch.dry_run_lines(out) if args.dry_run else [dispatch.run_line({**out, "alive": True})])
+    if args.dry_run:
+        out = dispatch.preview(p)
+        emit(args, out, dispatch.dry_run_lines(out))
+        return 0
+    hub = Hub()
+    try:
+        out = dispatch.dispatch(hub, p)
+    finally:
+        hub.close()
+    emit(args, out, [dispatch.run_line({**out, "alive": True})])
     return 0
 
 

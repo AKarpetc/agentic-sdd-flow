@@ -39,12 +39,16 @@ class Clock:
 class FakeRunner:
     """Records commands; `git worktree add` creates the folder as real git does."""
 
-    def __init__(self, code: int = 0, err: str = ""):
+    def __init__(self, code: int = 0, err: str = "", common: dict | None = None):
         self.calls: list[list[str]] = []
         self.code, self.err = code, err
+        self.common = common or {}
 
     def __call__(self, argv, cwd, env, timeout, input_):
         self.calls.append(list(argv))
+        if "--git-common-dir" in argv:
+            where = argv[argv.index("-C") + 1]
+            return (0, self.common[where] + "\n", "") if where in self.common else (128, "", "fatal: not a git repo")
         if self.code == 0 and argv[:1] == ["git"] and "worktree" in argv and "add" in argv:
             Path(argv[argv.index("add") + (3 if "-b" in argv else 1)]).mkdir(parents=True)
         if argv[:1] == ["git"] and "rev-parse" in argv:
@@ -53,12 +57,16 @@ class FakeRunner:
 
 
 class FakeSpawner:
-    def __init__(self, pid: int = 4242):
+    def __init__(self, pid: int = 4242, error: OSError | None = None):
         self.calls: list[tuple[list[str], str, dict]] = []
-        self.pid = pid
+        self.logs: list[Path | None] = []
+        self.pid, self.error = pid, error
 
-    def __call__(self, argv, cwd, env):
+    def __call__(self, argv, cwd, env, log=None):
         self.calls.append((list(argv), cwd, dict(env)))
+        self.logs.append(log)
+        if self.error:
+            raise self.error
         return self.pid
 
 
@@ -188,6 +196,17 @@ class ArgvTest(Base):
                "argv": json.dumps(dispatch.worker_argv(self.plan(tool="antigravity"), "OLD"))}
         self.assertEqual(dispatch.resume_argv(agy, "NEW")[-4:], ["--conversation", CONV, "-p", "NEW"])
 
+    def test_resuming_a_resumed_run_keeps_one_conversation_flag(self):
+        for tool, flag in (("claude", "--resume"), ("antigravity", "--conversation")):
+            run = {"name": "w", "tool": tool, "conversation": CONV,
+                   "argv": json.dumps(dispatch.worker_argv(self.plan(tool=tool), "OLD"))}
+            once = dispatch.resume_argv(run, "NEW")
+            twice = dispatch.resume_argv({**run, "argv": json.dumps(once), "conversation": "abcdef12-0000"}, "LAST")
+            self.assertEqual(twice.count(flag), 1, twice)
+            self.assertEqual(twice[twice.index(flag) + 1], "abcdef12-0000")
+            self.assertEqual(twice[twice.index("-p") + 1], "LAST")
+            self.assertNotIn(CONV, twice)
+
     def test_no_argv_contains_forbidden_flags(self):
         self.assertEqual(dispatch.FORBIDDEN_FLAGS, ("--dangerously-skip-permissions", "bypassPermissions"))
         built = []
@@ -243,15 +262,52 @@ class DispatchTest(Base):
         self.assertIn(f"session={WORKER} dir={self.tmp / 'hub'}", log)
 
     def test_existing_worktree_is_reused_and_existing_branch_checked_out(self):
-        runner = FakeRunner()
         p = self.plan()
         p.cwd.mkdir(parents=True)
+        runner = FakeRunner(common={str(self.repo): ".git", str(p.cwd): str(self.repo / ".git")})
         dispatch.dispatch(self.hub, p, runner=runner, spawner=FakeSpawner())
         self.assertFalse([c for c in runner.calls if "worktree" in c])
         runner = FakeRunner()
         p = self.plan(name="w2-claude", branch="old-branch", worktree_dir=self.tmp / "wt2", key="ABC-8")
         dispatch.dispatch(self.hub, p, runner=runner, spawner=FakeSpawner())
         self.assertEqual(runner.calls[-1][4:], ["add", str(self.tmp / "wt2"), "old-branch"])
+
+    def test_existing_plain_folder_is_not_taken_as_worktree(self):
+        p = self.plan()
+        p.cwd.mkdir(parents=True)
+        spawner = FakeSpawner()
+        with self.assertRaisesRegex(HubError, "not a worktree of .*--worktree.*--no-worktree"):
+            dispatch.dispatch(self.hub, p, runner=FakeRunner(common={str(self.repo): ".git"}), spawner=spawner)
+        other = self.tmp / "other" / ".git"
+        with self.assertRaisesRegex(HubError, "not a worktree of"):
+            dispatch.dispatch(self.hub, p, runner=FakeRunner(common={str(self.repo): ".git", str(p.cwd): str(other)}),
+                              spawner=spawner)
+        self.assertEqual((spawner.calls, self.hub.locks()), ([], []))
+
+    def test_supervisor_output_goes_to_its_own_log(self):
+        spawner = FakeSpawner()
+        run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=spawner)
+        self.assertEqual(spawner.logs, [self.tmp / "hub" / "runs" / f"{run['id']}.supervisor.log"])
+
+    def test_detached_spawner_writes_supervisor_output_to_log(self):
+        log = self.tmp / "hub" / "runs" / "1.supervisor.log"
+        pid = dispatch.detached_spawner([sys.executable, "-c", "import sys; print('out'); sys.exit('boom')"],
+                                        str(self.tmp), dict(os.environ), log)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        text = log.read_text(encoding="utf-8")
+        self.assertIn("out", text)
+        self.assertIn("boom", text)
+
+    def test_failed_supervisor_spawn_releases_lock_and_marks_run_failed(self):
+        with self.assertRaisesRegex(HubError, "supervisor"):
+            dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(),
+                              spawner=FakeSpawner(error=OSError("no python")))
+        self.assertEqual(self.hub.locks(), [])
+        self.assertEqual(dispatch.runs(self.hub)[0]["state"], "failed")
+        self.assertEqual(self.hub.session(WORKER)["state"], "blocked")
 
     def test_busy_lock_stops_before_worktree_and_launch(self):
         self.hub.claim("someone-else", "ticket:ABC-7")
@@ -382,6 +438,46 @@ class WaitStopTest(Base):
                                        killer=lambda *a: killed.append(a))["state"], "stopped")
         self.assertEqual(len(killed), 2)
 
+    def test_stop_failure_keeps_run_state_and_is_hub_error(self):
+        run = self.running()
+
+        def killer(pid: int, sig: int) -> None:
+            raise PermissionError(1, "Operation not permitted")
+
+        with self.assertRaisesRegex(HubError, "could not stop .*Operation not permitted"):
+            dispatch.stop(self.hub, WORKER, ORCH, killer=killer)
+        self.assertEqual(dispatch.run_row(self.hub, run["id"])["state"], "running")
+
+    def test_stop_of_exited_process_marks_stopped(self):
+        run = self.running()
+
+        def killer(pid: int, sig: int) -> None:
+            raise ProcessLookupError(3, "No such process")
+
+        out = dispatch.stop(self.hub, WORKER, ORCH, killer=killer)
+        self.assertEqual(out["state"], "stopped")
+        self.assertEqual(dispatch.run_row(self.hub, run["id"])["state"], "stopped")
+
+    def test_stop_before_worker_started_signals_supervisor(self):
+        run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner(pid=555))
+        self.assertIsNone(run["pid"])
+        killed: list[tuple[int, int]] = []
+        out = dispatch.stop(self.hub, WORKER, ORCH, killer=lambda *a: killed.append(a))
+        self.assertEqual(killed, [(555, signal.SIGTERM)])
+        self.assertEqual(out["state"], "stopped")
+
+    def test_run_with_dead_supervisor_and_worker_is_lost(self):
+        run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
+        self.hub.db.execute("UPDATE runs SET pid = 999 WHERE id = ?", (run["id"],))
+        with patch.object(dispatch, "is_alive", lambda pid: False):
+            rows = dispatch.runs(self.hub)
+            team = dispatch.team(self.hub, ORCH)
+        self.assertEqual((rows[0]["state"], rows[0]["alive"]), ("lost", False))
+        self.assertEqual(team[0]["state"], "lost")
+        self.assertEqual(dispatch.run_row(self.hub, run["id"])["state"], "starting")
+        with patch.object(dispatch, "is_alive", lambda pid: pid == 4242):
+            self.assertEqual(dispatch.runs(self.hub)[0]["state"], "starting")
+
     def test_runs_lists_with_alive_flag(self):
         dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
         self.hub.db.execute("UPDATE runs SET pid = ?, state = 'running'", (os.getpid(),))
@@ -454,6 +550,15 @@ class TeamTellTest(Base):
         i = argv.index("--conversation")
         self.assertEqual(argv[i + 1:i + 3], ["a1aed748-25c8-4f54-be25-593332504637", "-p"])
 
+    def test_tell_failed_spawn_releases_lock_and_marks_run_failed(self):
+        run = self.launch()
+        self.finish(run, f'{{"session_id":"{CONV}"}}\n')
+        self.hub.release(WORKER, "ticket:ABC-7")
+        with self.assertRaisesRegex(HubError, "supervisor"):
+            dispatch.tell(self.hub, WORKER, ORCH, "again", spawner=FakeSpawner(error=OSError("no python")))
+        self.assertEqual(self.hub.locks(), [])
+        self.assertEqual(dispatch.runs(self.hub)[0]["state"], "failed")
+
     def test_tell_finished_without_conversation_names_dispatch(self):
         run = self.launch()
         self.finish(run, "no id here")
@@ -513,6 +618,7 @@ class CliTest(unittest.TestCase):
                      "report.md", "--mode auto"):
             self.assertIn(part, out)
         self.assertFalse((self.tmp / "hub" / "runs").exists())
+        self.assertFalse((self.tmp / "hub" / "hub.db").exists())
 
     def test_dispatch_repo_defaults_to_git_top_level(self):
         self.configure()

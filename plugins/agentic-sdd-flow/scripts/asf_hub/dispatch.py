@@ -33,7 +33,7 @@ WAKE_KINDS = ("question", "request", "done", "alert", "event")
 ALIVE_STATES = ("starting", "running")
 
 Runner = Callable[..., "tuple[int, str, str]"]
-Spawner = Callable[[list, str, dict], int]
+Spawner = Callable[..., int]
 
 
 def subprocess_runner(argv: list, cwd: str | None, env: dict | None, timeout: float,
@@ -49,10 +49,16 @@ def subprocess_runner(argv: list, cwd: str | None, env: dict | None, timeout: fl
     return out.returncode, out.stdout, out.stderr
 
 
-def detached_spawner(argv: list, cwd: str, env: dict) -> int:
-    """Starts a process in its own session, detached from the caller, and returns its pid."""
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+def detached_spawner(argv: list, cwd: str, env: dict, log: Path | None = None) -> int:
+    """Starts a process in its own session, detached from the caller, with its output appended to `log`."""
+    if log is None:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        return proc.pid
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as out:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
     return proc.pid
 
 
@@ -193,6 +199,10 @@ def resume_argv(run: dict, text: str) -> list[str]:
     argv = json.loads(run["argv"])
     if "-p" not in argv:
         raise HubError(f"the last run of {run['name']} has no -p prompt to replace; start it again with asf-hub dispatch")
+    for flag in ("--resume", "--conversation"):
+        while flag in argv:
+            j = argv.index(flag)
+            del argv[j:j + 2]
     i = argv.index("-p")
     argv[i + 1] = text
     if run["tool"] == "claude":
@@ -202,7 +212,13 @@ def resume_argv(run: dict, text: str) -> list[str]:
 
 def prepare_worktree(p: Plan, runner: Runner) -> str:
     """An existing folder is reused; otherwise `git worktree add` on a new branch from base or the existing one."""
-    if not p.worktree or p.cwd.exists():
+    if not p.worktree:
+        return "reused"
+    if p.cwd.exists():
+        mine, theirs = _common_dir(runner, p.repo), _common_dir(runner, p.cwd)
+        if mine is None or mine != theirs:
+            raise HubError(f"{p.cwd} exists but is not a worktree of {p.repo}: pick another folder with --worktree "
+                           "or run in the repository with --no-worktree")
         return "reused"
     git = ["git", "-C", str(p.repo)]
     exists = runner(git + ["rev-parse", "--verify", "--quiet", f"refs/heads/{p.branch}"], None, None,
@@ -214,6 +230,15 @@ def prepare_worktree(p: Plan, runner: Runner) -> str:
         last = (err or "").strip().splitlines()[-1:] or [f"exit code {code}"]
         raise HubError(f"git worktree add failed: {last[0]}")
     return "created"
+
+
+def _common_dir(runner: Runner, where: Path) -> Path | None:
+    """The shared .git directory of the repository or worktree at `where`; None outside git."""
+    code, out, _ = runner(["git", "-C", str(where), "rev-parse", "--git-common-dir"], None, None, GIT_TIMEOUT, None)
+    if code != 0 or not out.strip():
+        return None
+    path = Path(out.strip())
+    return (path if path.is_absolute() else where / path).resolve()
 
 
 def git_top_level(runner: Runner = subprocess_runner) -> str:
@@ -262,24 +287,32 @@ def _new_run(h: Hub, run: dict, argv: list) -> int:
     return run_id
 
 
-def _spawn(h: Hub, run_id: int, name: str, spawner: Spawner) -> None:
-    """Starts the supervisor of the run; a failure marks the run failed and the worker blocked."""
+def _spawn(h: Hub, run_id: int, name: str, lock: str, spawner: Spawner) -> None:
+    """Starts the supervisor of the run; a failure marks the run failed, the worker blocked and frees its lock."""
     try:
-        pid = spawner(supervisor_argv(run_id), str(SCRIPTS_DIR), worker_env(name))
+        pid = spawner(supervisor_argv(run_id), str(SCRIPTS_DIR), worker_env(name),
+                      logs_dir() / f"{run_id}.supervisor.log")
     except OSError as exc:
         h.db.execute("UPDATE runs SET state = 'failed', ended_at = ? WHERE id = ?", (_now(h), run_id))
         h.set_status(name, "blocked", f"supervisor did not start: {exc}")
+        if any(lk["key"] == lock and lk["owner"] == name for lk in h.locks()):
+            h.release(name, lock)
         raise HubError(f"the supervisor of {name} did not start: {exc}") from exc
     h.db.execute("UPDATE runs SET supervisor_pid = ? WHERE id = ?", (pid, run_id))
+
+
+def preview(p: Plan) -> dict:
+    """What dispatch would launch: the plan, the worker argv and its prompt; touches nothing."""
+    prompt = worker_prompt(p, hub_command())
+    return {"plan": plan_dict(p), "argv": worker_argv(p, prompt), "prompt": prompt}
 
 
 def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawner = detached_spawner,
              dry_run: bool = False) -> dict:
     """Launches a worker: lock, worktree, hub session, run row, supervisor; `dry_run` only returns the plan."""
-    prompt = worker_prompt(p, hub_command())
-    argv = worker_argv(p, prompt)
     if dry_run:
-        return {"plan": plan_dict(p), "argv": argv, "prompt": prompt}
+        return preview(p)
+    argv = preview(p)["argv"]
     h.claim(p.name, p.lock, CLAIM_TTL, f"worker of {p.orchestrator}")
     try:
         prepare_worktree(p, runner)
@@ -292,7 +325,7 @@ def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawn
     run_id = _new_run(h, {"name": p.name, "tool": p.tool, "orchestrator": p.orchestrator, "project": p.project,
                           "card": p.key, "key": p.lock, "cwd": str(p.cwd), "branch": p.branch,
                           "report": str(p.report)}, argv)
-    _spawn(h, run_id, p.name, spawner)
+    _spawn(h, run_id, p.name, p.lock, spawner)
     where = f"{p.cwd}" + (f" ({p.branch})" if p.branch else "")
     h.post(p.orchestrator, f"launched {p.name} ({p.tool}): {p.key} in {where}", project=p.project, ref=p.key)
     return run_row(h, run_id)
@@ -393,9 +426,16 @@ def runs(h: Hub, orchestrator: str | None = None, limit: int = 50) -> list[dict]
     out = []
     for r in rows:
         d = dict(r)
-        d["alive"] = d["state"] in ALIVE_STATES and is_alive(d["pid"] or d["supervisor_pid"])
+        d["alive"] = _alive(d)
+        if d["state"] in ALIVE_STATES and not d["alive"]:
+            d["state"] = "lost"
         out.append(d)
     return out
+
+
+def _alive(run: dict) -> bool:
+    """True for a starting or running run whose worker or supervisor process still exists."""
+    return run["state"] in ALIVE_STATES and (is_alive(run["pid"]) or is_alive(run["supervisor_pid"]))
 
 
 def run_line(r: dict) -> str:
@@ -439,7 +479,7 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
         raise HubError("the instruction is empty")
     orchestrator = check_name(orchestrator)
     run = last_run(h, name)
-    if run["state"] in ALIVE_STATES and is_alive(run["pid"] or run["supervisor_pid"]):
+    if _alive(run):
         m = h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"])
         return {"how": "message", "message": m}
     if not run.get("conversation"):
@@ -456,7 +496,7 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
     run_id = _new_run(h, run, argv)
     h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"])
     h.set_status(run["name"], "idle", f"resuming its conversation on an instruction from {orchestrator}")
-    _spawn(h, run_id, run["name"], spawner)
+    _spawn(h, run_id, run["name"], run["key"], spawner)
     return {"how": "resume", "run": run_row(h, run_id)}
 
 
@@ -468,14 +508,21 @@ def stop(h: Hub, name: str, by: str, force: bool = False,
     human = (h.session(by) or {}).get("tool") == "human"
     if not (force or human or by == run["orchestrator"]):
         raise HubError(f"{run['name']} was launched by {run['orchestrator']}; stop another session's worker with --force")
-    if run["state"] not in ALIVE_STATES or not run["pid"]:
+    target = run["pid"] or run["supervisor_pid"]
+    if run["state"] not in ALIVE_STATES or not target:
         raise HubError(f"{run['name']} is not running (state {run['state']})")
+    # Marked first so the supervisor, seeing the worker exit, records it as stopped.
     h.db.execute("UPDATE runs SET state = 'stopped' WHERE id = ?", (run["id"],))
-    note = ""
+    note = "" if run["pid"] else " before its process started"
     try:
-        killer(run["pid"], signal.SIGTERM)
+        killer(target, signal.SIGTERM)
     except ProcessLookupError:
         note = " (the process had already exited)"
+    except OSError as exc:
+        h.db.execute("UPDATE runs SET state = ? WHERE id = ?", (run["state"], run["id"]))
+        raise HubError(f"could not stop {run['name']} (pid {target}): {exc.strerror or exc}") from exc
+    if not run["pid"]:
+        h.set_status(run["name"], "blocked", f"stopped by {by} before its process started")
     h.post(by, f"stopped {run['name']}{note}", to=run["name"], project=run["project"], kind="event", ref=run["card"])
     return run_row(h, run["id"])
 
