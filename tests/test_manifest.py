@@ -173,7 +173,7 @@ class Manifests(unittest.TestCase):
     def test_mcp_servers_resolve(self):
         core = json.loads(read(os.path.join(CORE, ".mcp.json")))["mcpServers"]
         dotnet = json.loads(read(os.path.join(DOTNET, ".mcp.json")))["mcpServers"]
-        self.assertEqual(set(core), {"postgres-mcp", "mssql-mcp"})
+        self.assertEqual(set(core), {"asf-hub", "postgres-mcp", "mssql-mcp"})
         self.assertEqual(set(dotnet), {"cwm-roslyn-navigator"})
         navigator = dotnet["cwm-roslyn-navigator"]["command"]
         self.assertTrue(navigator.startswith("${CLAUDE_PLUGIN_ROOT}/"))

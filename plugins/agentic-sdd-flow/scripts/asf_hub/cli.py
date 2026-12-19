@@ -1,15 +1,16 @@
-"""Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks.
+"""Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks, mcp.
 
 Other hub modules add their commands through a `register(sub)` function called from `build_parser`."""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Callable
 from functools import wraps
 
-from . import store
+from . import mcp, store
 from .store import Hub, HubBusy, HubError
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -154,6 +155,10 @@ def _feed(hub: Hub, args: argparse.Namespace) -> int:
     return 0
 
 
+def _mcp(args: argparse.Namespace) -> int:
+    return mcp.serve(default_name=os.environ.get("ASF_HUB_SESSION"))
+
+
 def register(sub: argparse._SubParsersAction) -> None:
     """The core commands: sessions, messages, statuses and locks."""
     c = command(sub, "join", "register or update a session: join --as NAME --tool claude [--project P] [--task T]",
@@ -186,6 +191,8 @@ def register(sub: argparse._SubParsersAction) -> None:
     c.add_argument("--force", action="store_true")
     command(sub, "locks", "live locks", _locks)
     command(sub, "feed", "recent messages, sessions online and live locks (the default command)", _feed)
+    help_ = "serve the hub tools over MCP on stdio; the session name comes from ASF_HUB_SESSION"
+    sub.add_parser("mcp", help=help_, description=help_).set_defaults(handler=_mcp)
 
 
 def build_parser() -> argparse.ArgumentParser:
