@@ -1,5 +1,7 @@
 """Session pointer of the four language packs and the full contract on the session's first write to a pack."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -7,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 import _paths
 
@@ -206,6 +209,93 @@ class FirstWrite(PackHookCase):
         self.assertEqual(self.run_hook("asf-dotnet", "pretool", None, raw="garbage"), "")
         self.assertEqual(self.run_hook("asf-dotnet", "pretool", {"tool_name": "Edit", "tool_input": "x"}), "")
         self.assertEqual(self.run_hook("asf-dotnet", "pretool", [1, 2]), "")
+
+
+class FailingStream(io.StringIO):
+    """A stdout whose writes fail, like a closed pipe."""
+
+    def write(self, text):
+        raise BrokenPipeError("stdout closed")
+
+
+class PretoolOrder(unittest.TestCase):
+    """The marker is checked before the block is built, and a failed insert leaves it unclaimed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = os.path.realpath(tmp.name)
+        self.project = os.path.join(self.root, "project")
+        os.makedirs(self.project)
+        environment = mock.patch.dict(os.environ, {"ASF_STATE_DIR": os.path.join(self.root, "state")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.processes = []
+
+        def fake_run(args, **kwargs):
+            self.processes.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        runner = mock.patch.object(subprocess, "run", fake_run)
+        runner.start()
+        self.addCleanup(runner.stop)
+
+    def load(self, pack):
+        module = _paths.load_module("inject_pack_order_" + pack.replace("-", "_"),
+                                    os.path.join(PACKS[pack], "scripts", "inject-pack.py"))
+        self.builds = []
+        build = module.build_fields
+
+        def counting_build(payload, mode):
+            self.builds.append(mode)
+            return build(payload, mode)
+
+        module.build_fields = counting_build
+        return module
+
+    def write(self, module, pack, stream=None):
+        payload = {"cwd": self.project, "session_id": "s1", "tool_name": "Edit",
+                   "tool_input": {"file_path": SOURCES[pack]}}
+        out = stream or io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(module.pretool(payload), 0)
+        return "" if stream else out.getvalue()
+
+    def marker(self, pack):
+        return os.path.join(self.root, "state", "s1", pack + ".contract")
+
+    def test_a_second_matching_write_builds_nothing_runs_no_process_and_prints_nothing(self):
+        for pack in PACKS:
+            with self.subTest(pack=pack):
+                module = self.load(pack)
+                self.assertIn("# Rules Contract", self.write(module, pack))
+                self.builds.clear()
+                self.processes.clear()
+                self.assertEqual(self.write(module, pack), "")
+                self.assertEqual(self.builds, [])
+                self.assertEqual(self.processes, [])
+
+    def test_a_failed_print_releases_the_marker_so_the_next_write_inserts(self):
+        for pack in PACKS:
+            with self.subTest(pack=pack):
+                module = self.load(pack)
+                self.write(module, pack, stream=FailingStream())
+                self.assertFalse(os.path.exists(self.marker(pack)))
+                self.assertIn("# Rules Contract", self.write(module, pack))
+                self.assertTrue(os.path.exists(self.marker(pack)))
+
+    def test_a_failed_build_claims_nothing_so_the_next_write_inserts(self):
+        module = self.load("asf-dotnet")
+        build = module.build_fields
+
+        def failing_build(payload, mode):
+            raise OSError("contract unreadable")
+
+        module.build_fields = failing_build
+        self.assertEqual(self.write(module, "asf-dotnet"), "")
+        self.assertFalse(os.path.exists(self.marker("asf-dotnet")))
+        module.build_fields = build
+        self.assertIn("# Rules Contract", self.write(module, "asf-dotnet"))
 
 
 class Hooks(unittest.TestCase):

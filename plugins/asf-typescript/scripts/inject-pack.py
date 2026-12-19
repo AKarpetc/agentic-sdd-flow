@@ -142,13 +142,19 @@ def pretool(payload):
             manifest = json.load(handle)
         if not pack_pointer.wants_contract(payload, manifest, project_dir_of(payload)):
             return 0
+        if pack_pointer.already_claimed(payload, manifest["name"]):
+            return 0
         block = SESSION_HEADER.format(**build_fields(payload, "pretool"))
+        output = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": block}})
         if not pack_pointer.claim(payload, manifest["name"]):
             return 0
-        output = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": block}})
     except Exception:
         return 0
-    print(output)
+    try:
+        sys.stdout.write(output + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pack_pointer.release(payload, manifest["name"])
     return 0
 
 

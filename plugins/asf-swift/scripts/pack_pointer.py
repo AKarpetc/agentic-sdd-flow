@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import os
 import re
@@ -55,6 +56,24 @@ def marker_path(session_id: str, pack: str) -> str:
         raise ValueError("session id %r is not a plain name" % session_id)
     state = os.environ.get("ASF_STATE_DIR") or os.path.join(os.path.expanduser("~"), ".agentic-sdd-flow", "state")
     return os.path.join(state, session_id, pack + ".contract")
+
+
+def already_claimed(payload: dict, pack: str) -> bool:
+    """Whether the session already carries the pack's full contract; never without a session id."""
+    session_id = payload.get("session_id")
+    if not session_id:
+        return False
+    return os.path.exists(marker_path(session_id, pack))
+
+
+def release(payload: dict, pack: str) -> None:
+    """Remove the session's marker so the next write inserts the contract again."""
+    session_id = payload.get("session_id")
+    if not session_id:
+        return
+    # The hook must exit 0 even when the marker cannot be removed.
+    with contextlib.suppress(OSError, ValueError):
+        os.remove(marker_path(session_id, pack))
 
 
 def claim(payload: dict, pack: str) -> bool:
