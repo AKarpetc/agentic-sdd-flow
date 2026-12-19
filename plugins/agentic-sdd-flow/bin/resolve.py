@@ -152,13 +152,21 @@ def run_packs(pack, packs, files):
 
 
 def mark_active(project_dir, run_id, packs, files):
-    """Write the active-pack mark, or return exit 3 when a fresh mark names another run."""
+    """Write the active-pack mark, or return exit 3 when a fresh mark names another run.
+
+    The check and the write are not atomic: two runs starting at the same moment can both pass.
+    """
     current = active_pack.read(project_dir)
     if current is not None and current["runId"] != run_id:
         print(f"another run {current['runId']} is in progress in {project_dir} (started {current.get('startedAt')})",
               file=sys.stderr)
         return 3
-    print(json.dumps(active_pack.write(project_dir, run_id, packs, files), indent=2))
+    try:
+        mark = active_pack.write(project_dir, run_id, packs, files)
+    except OSError as error:
+        print(f"cannot write the active-pack mark in {project_dir}: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(mark, indent=2))
     return 0
 
 
@@ -382,7 +390,10 @@ def main(argv=None):
 
     project_dir = os.path.abspath(args.project_dir or asf_config.find_project_root())
     if args.clear_active:
-        active_pack.clear(project_dir, args.clear_active)
+        try:
+            active_pack.clear(project_dir, args.clear_active)
+        except OSError as error:
+            print(f"cannot clear the active-pack mark in {project_dir}: {error}", file=sys.stderr)
         return 0
     config_dir = os.path.abspath(args.config_dir or asf_config.find_project_root(project_dir))
     cfg = asf_config.load_config(config_dir)

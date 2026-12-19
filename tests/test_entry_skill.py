@@ -248,6 +248,12 @@ class ActivePackMark(unittest.TestCase):
                 quick = text.split("## 3q.", 1)[1].split("## 3m.", 1)[0]
                 self.assertNotIn("--mark-active", quick)
 
+    def test_the_run_state_keeps_the_run_id_for_resume(self):
+        text = read(os.path.join(CORE_REFS, "stop-report.md"))
+        state = text.split("## Run state", 1)[1].split("## Resume", 1)[0]
+        self.assertIn('"runId"', state)
+        self.assertIn("`--resume` reuses it", state)
+
     def test_the_core_skill_says_the_entry_skill_owns_the_mark(self):
         text = read(os.path.join(_paths.CORE_ROOT, "skills", "feature", "SKILL.md"))
         self.assertIn("--mark-active", text)

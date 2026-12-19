@@ -477,9 +477,6 @@ class SwiftPackDetection(ResolveCase):
         self.assertEqual(self.resolve("mixed")["pack"]["name"], "asf-dotnet")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ActivePackMark(ResolveCase):
     """`--mark-active` names the run's packs in the active-pack mark; `--clear-active` removes it."""
@@ -562,3 +559,36 @@ class ActivePackMark(ResolveCase):
         self.assertFalse(os.path.exists(self.mark_file()))
         again = self.mark("--clear-active", "PROJ-1-202612191000")
         self.assertEqual(again.returncode, 0, again.stderr)
+
+    def block_mark_dir(self):
+        """A regular file where the mark's directory belongs, so creating or removing the mark fails."""
+        self._write("svc/.superpowers", "")
+
+    def test_an_unwritable_mark_exits_1_with_a_message_and_no_traceback(self):
+        self.block_mark_dir()
+        res = self.mark("--mark-active", "PROJ-1-202612191000", "--mark-file", "a.py")
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("cannot write the active-pack mark in %s: " % self.project, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+
+    def test_clear_active_with_a_file_in_place_of_the_mark_dir_exits_0_without_a_traceback(self):
+        self.block_mark_dir()
+        res = self.mark("--clear-active", "PROJ-1-202612191000")
+        self.assertEqual(res.returncode, 0)
+        self.assertNotIn("Traceback", res.stderr)
+
+    def test_an_unremovable_mark_exits_0_with_a_message_and_no_traceback(self):
+        self.active_pack.write(self.project, "PROJ-1-202612191000", ["asf-python"], ["a.py"])
+        sdd = os.path.dirname(self.mark_file())
+        os.chmod(sdd, 0o500)
+        self.addCleanup(os.chmod, sdd, 0o700)
+        res = self.mark("--clear-active", "PROJ-1-202612191000")
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("cannot clear the active-pack mark in %s: " % self.project, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertTrue(os.path.isfile(self.mark_file()))
+
+
+if __name__ == "__main__":
+    unittest.main()
