@@ -106,6 +106,8 @@ def _read_claude(entries: list[dict]) -> list[dict]:
                     out.append(_event("prompt", " ".join(str(t) for t in texts), at))
         elif kind == "assistant" and isinstance(message, dict):
             key = (message.get("id"), e.get("requestId"))
+            if key == (None, None):
+                key = ("line", e.get("uuid") or len(out))
             if isinstance(message.get("usage"), dict):
                 if key not in usage:
                     usage[key] = dict(_event("usage", "", at))

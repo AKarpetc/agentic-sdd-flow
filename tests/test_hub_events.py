@@ -97,6 +97,16 @@ class ReadTest(unittest.TestCase):
         total = events.usage_total(events.read(self.claude))
         self.assertEqual(total, {"input": 13, "output": 27, "cacheRead": 100, "cacheWrite": 50})
 
+    def test_claude_lines_without_ids_are_separate_messages(self):
+        line = lambda uuid: {"type": "assistant", "uuid": uuid, "timestamp": "2026-12-21T10:00:00Z",
+                             "message": {"role": "assistant", "content": [{"type": "text", "text": "No response."}],
+                                         "usage": {"input_tokens": 1, "output_tokens": 2}}}
+        path = write([line("u1"), line("u2")])
+        self.addCleanup(path.unlink)
+        read = events.read(path)
+        self.assertEqual([e["kind"] for e in read].count("message"), 2)
+        self.assertEqual(events.usage_total(read)["output"], 4)
+
     def test_acp_log_becomes_the_same_events(self):
         self.assertEqual(self.kinds(self.acp), [
             ("prompt", "Do LIVE-1"), ("message", "Creating."), ("edit", "/w/live.txt"),
