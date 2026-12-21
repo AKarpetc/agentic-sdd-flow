@@ -114,6 +114,35 @@ class HookRunTest(unittest.TestCase):
         got = self.sessions()["proj-1-worker-claude"]
         self.assertEqual((got["tool"], got["state"]), ("claude", "working"))
 
+    def set_state(self, name: str, state: str) -> None:
+        hub = Hub(self.hub_dir / "hub.db")
+        try:
+            hub.join(name, "claude")
+            hub.set_status(name, state=state, status="from the worker")
+        finally:
+            hub.close()
+
+    def test_a_named_worker_that_exits_is_not_marked_done_by_the_hook(self):
+        self.set_state("w1", "working")
+        self.run_hook(event("SessionEnd", cwd=str(self.project), reason="other"), env={"ASF_HUB_SESSION": "w1"})
+        self.assertEqual(self.sessions()["w1"]["state"], "working")
+
+    def test_the_end_of_a_turn_keeps_the_done_a_worker_set(self):
+        self.set_state("w1", "done")
+        for name in ("PostToolUse", "Stop"):
+            self.run_hook(event(name, cwd=str(self.project)), env={"ASF_HUB_SESSION": "w1"})
+        self.assertEqual(self.sessions()["w1"]["state"], "done")
+
+    def test_a_new_start_leaves_done(self):
+        self.set_state("w1", "done")
+        self.run_hook(event("SessionStart", cwd=str(self.project)), env={"ASF_HUB_SESSION": "w1"})
+        self.assertEqual(self.sessions()["w1"]["state"], "idle")
+
+    def test_a_tracked_session_that_ends_is_done(self):
+        self.track_sessions()
+        self.run_hook(event("SessionEnd", cwd=str(self.project), reason="other"))
+        self.assertEqual(self.sessions()["web-api-abcdef-claude"]["state"], "done")
+
     def test_a_tracked_project_names_the_session_after_its_folder(self):
         self.track_sessions()
         self.run_hook(event("Notification", cwd=str(self.project / "src"), notification_type="permission_prompt",

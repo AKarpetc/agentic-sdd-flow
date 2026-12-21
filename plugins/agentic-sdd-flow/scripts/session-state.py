@@ -27,6 +27,7 @@ STATES = {
     "Interrupt": "idle",
     "SessionEnd": "done",
 }
+LEAVE_DONE = ("SessionStart", "UserPromptSubmit")
 NAME_PART_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -98,8 +99,14 @@ def record(payload: dict) -> None:
         from asf_hub.store import Hub
 
         name, project = target
+        event = str(payload.get("hook_event_name"))
+        if event == "SessionEnd" and project is None:
+            return  # a named worker reports done itself; its supervisor handles an exit without it
         hub = Hub(busy_timeout=BUSY_TIMEOUT)
         try:
+            current = (hub.session(name) or {}).get("state")
+            if current == "done" and event not in LEAVE_DONE:
+                return
             hub.join(name, "claude", project=project)
             hub.set_status(name, state=state, status=status)
         finally:
