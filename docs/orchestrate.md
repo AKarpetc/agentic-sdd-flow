@@ -139,6 +139,12 @@ ASF_BOT_PASSWORD=<password for acting commands>
 `asf-hub bot install` writes a launchd agent that keeps `asf-hub bot run` alive; `asf-hub bot once` handles one
 round. Other chats get "closed", at most once an hour.
 
+One bot per project: `--name acme` reads `~/.agentic-sdd-flow/bots/acme.env` instead, with two more keys —
+`ASF_BOT_PROJECTS=Acme,web-api` (the hub `project` values it shows and notifies about, as `asf-hub who` prints
+them) and `ASF_BOT_ROOT=/path/to/project` (handed to its orchestrator). Each named bot keeps its own offset, window
+and notifications, starts its own orchestrator `orchestrator-<name>` and gets its own launchd agent
+(`asf-hub bot install --name acme`).
+
 | Command | Needs `/unlock` | Does |
 |---|---|---|
 | `/status` | no | `asf-hub brief` |

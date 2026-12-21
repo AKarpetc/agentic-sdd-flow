@@ -140,6 +140,12 @@ ASF_BOT_PASSWORD=<пароль для действующих команд>
 `asf-hub bot install` пишет агент launchd, который держит `asf-hub bot run`; `asf-hub bot once` — один круг.
 Чужим чатам бот отвечает «closed», не чаще раза в час.
 
+Бот на проект: `--name acme` читает вместо этого `~/.agentic-sdd-flow/bots/acme.env` с двумя ключами сверху —
+`ASF_BOT_PROJECTS=Acme,web-api` (значения `project` в хабе, как их печатает `asf-hub who`, — бот показывает и
+уведомляет только о них) и `ASF_BOT_ROOT=/путь/к/проекту` (передаётся его оркестратору). У каждого именованного бота
+свой offset, окно и уведомления, свой оркестратор `orchestrator-<имя>` и свой агент launchd
+(`asf-hub bot install --name acme`).
+
 | Команда | Нужен `/unlock` | Что делает |
 |---|---|---|
 | `/status` | нет | `asf-hub brief` |

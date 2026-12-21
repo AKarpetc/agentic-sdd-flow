@@ -11,7 +11,7 @@ import os
 import time
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -41,10 +41,19 @@ class Settings:
     token: str
     owner_chat: int
     password: str = ""
+    name: str = "default"
+    projects: list[str] = field(default_factory=list)
+    root: str = ""
+
+    @property
+    def orchestrator(self) -> str:
+        return "orchestrator" if self.name == "default" else f"orchestrator-{self.name}"
 
 
-def env_file() -> Path:
-    return hub_dir().parent / ".env"
+def env_file(name: str = "default") -> Path:
+    """~/.agentic-sdd-flow/.env for the default bot, ~/.agentic-sdd-flow/bots/<name>.env for a named one."""
+    base = hub_dir().parent
+    return base / ".env" if name == "default" else base / "bots" / f"{name}.env"
 
 
 def _read_env(path: Path) -> dict[str, str]:
@@ -60,20 +69,27 @@ def _read_env(path: Path) -> dict[str, str]:
     return values
 
 
-def load_settings(path: Path | None = None) -> Settings:
-    """ASF_BOT_TOKEN, ASF_BOT_OWNER_CHAT, ASF_BOT_PASSWORD from the environment, else ~/.agentic-sdd-flow/.env."""
-    file_values = _read_env(path or env_file())
+def load_settings(path: Path | None = None, name: str | None = None) -> Settings:
+    """A bot's settings: ASF_BOT_TOKEN, ASF_BOT_OWNER_CHAT, ASF_BOT_PASSWORD, ASF_BOT_PROJECTS, ASF_BOT_ROOT.
+
+    The default bot also reads them from the environment; a named bot only from its own file."""
+    name = name or "default"
+    path = path or env_file(name)
+    file_values = _read_env(path)
 
     def value(key: str) -> str:
-        return os.environ.get(key) or file_values.get(key, "")
+        own = os.environ.get(key) if name == "default" else None
+        return own or file_values.get(key, "")
 
     token = value("ASF_BOT_TOKEN")
     if not token:
-        raise ValueError(f"ASF_BOT_TOKEN is not set: put the BotFather token in {path or env_file()}")
+        raise ValueError(f"ASF_BOT_TOKEN is not set: put the BotFather token in {path}")
     chat = value("ASF_BOT_OWNER_CHAT")
     if not chat.lstrip("-").isdigit():
-        raise ValueError("ASF_BOT_OWNER_CHAT is not set: write to the bot, run `asf-hub bot chats`, put the id in .env")
-    return Settings(token=token, owner_chat=int(chat), password=value("ASF_BOT_PASSWORD"))
+        raise ValueError(f"ASF_BOT_OWNER_CHAT is not set in {path}: write to the bot, run `asf-hub bot chats`")
+    projects = [p.strip() for p in value("ASF_BOT_PROJECTS").split(",") if p.strip()]
+    return Settings(token=token, owner_chat=int(chat), password=value("ASF_BOT_PASSWORD"), name=name,
+                    projects=projects, root=value("ASF_BOT_ROOT"))
 
 
 class TelegramApi:
@@ -108,16 +124,19 @@ class Bot:
 
     # ---------- state in the hub's meta table ----------
 
+    def _key(self, key: str) -> str:
+        return f"bot:{self.settings.name}:{key}"
+
     def _get(self, key: str) -> str | None:
-        row = self.hub.db.execute("SELECT value FROM meta WHERE key = ?", (f"bot:{key}",)).fetchone()
+        row = self.hub.db.execute("SELECT value FROM meta WHERE key = ?", (self._key(key),)).fetchone()
         return row[0] if row else None
 
     def _set(self, key: str, value: str | None) -> None:
         if value is None:
-            self.hub.db.execute("DELETE FROM meta WHERE key = ?", (f"bot:{key}",))
+            self.hub.db.execute("DELETE FROM meta WHERE key = ?", (self._key(key),))
         else:
             self.hub.db.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
-                                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (f"bot:{key}", value))
+                                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (self._key(key), value))
 
     def _time(self, key: str) -> datetime | None:
         raw = self._get(key)
@@ -156,7 +175,7 @@ class Bot:
         if command in ("/start", "/help"):
             self.send(HELP)
         elif command == "/status":
-            self.send("\n".join(brief.lines(brief.collect(self.hub))))
+            self.send("\n".join(brief.lines(brief.collect(self.hub, self.settings.projects))))
         elif command == "/unlock":
             if rest:
                 self.api("deleteMessage", {"chat_id": chat, "message_id": msg.get("message_id")})
@@ -222,8 +241,9 @@ class Bot:
         """One message with every session that turned blocked, waiting or done and every newly failed run."""
         first = self._get("init") is None
         lines = []
+        keep = set(self.settings.projects)
         for s in self.hub.sessions():
-            if s["tool"] == "human":
+            if s["tool"] == "human" or (keep and s["project"] not in keep):
                 continue
             signature = f"{s['state']}|{s['status_at']}"
             if self._get(f"seen:{s['name']}") == signature:
@@ -234,7 +254,7 @@ class Bot:
                 status = f" — {s['status']}" if s["status"] and s["state"] != "done" else ""
                 lines.append(f"{mark} {s['name']} {s['state']}{status}")
         for r in dispatch.runs(self.hub, limit=50):
-            if r["state"] not in FAILED_RUNS or self._get(f"run:{r['id']}"):
+            if r["state"] not in FAILED_RUNS or (keep and r["project"] not in keep) or self._get(f"run:{r['id']}"):
                 continue
             self._set(f"run:{r['id']}", r["state"])
             if not first:
@@ -258,16 +278,20 @@ def run_forever(bot: Bot, log: Callable[[str], None]) -> None:
 LAUNCH_AGENT = "com.agentic-sdd-flow.hub-bot"
 
 
-def launch_agent_plist(core_root: Path) -> str:
-    """A launchd agent that keeps `asf-hub bot run` alive and logs beside the hub."""
-    log = hub_dir() / "bot.log"
-    args = ["/usr/bin/env", "python3", str(Path(core_root) / "scripts" / "asf-hub.py"), "bot", "run"]
+def launch_agent_label(name: str = "default") -> str:
+    return LAUNCH_AGENT if name == "default" else f"{LAUNCH_AGENT}.{name}"
+
+
+def launch_agent_plist(core_root: Path, name: str = "default") -> str:
+    """A launchd agent that keeps `asf-hub bot run --name <name>` alive and logs beside the hub."""
+    log = hub_dir() / f"bot-{name}.log"
+    args = ["/usr/bin/env", "python3", str(Path(core_root) / "scripts" / "asf-hub.py"), "bot", "run", "--name", name]
     items = "".join(f"\n    <string>{a}</string>" for a in args)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>{LAUNCH_AGENT}</string>
+  <key>Label</key><string>{launch_agent_label(name)}</string>
   <key>ProgramArguments</key>
   <array>{items}
   </array>

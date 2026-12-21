@@ -22,20 +22,24 @@ def _minutes(hub: Hub, iso: str | None) -> int:
     return max(0, int((hub.clock() - datetime.fromisoformat(iso)).total_seconds() // 60))
 
 
-def collect(hub: Hub) -> dict:
-    """The brief as data: state counts of live sessions, those needing the owner, working ones, runs, locks."""
-    live = [s for s in hub.sessions() if s["state"] != "done" and s["presence"] != "lost"]
+def collect(hub: Hub, projects: list[str] | None = None) -> dict:
+    """The brief as data: state counts of live sessions, those needing the owner, working ones, runs, locks.
+
+    With `projects`, only sessions and runs of those projects count."""
+    keep = set(projects or [])
+    sessions = [s for s in hub.sessions() if not keep or s["project"] in keep]
+    live = [s for s in sessions if s["state"] != "done" and s["presence"] != "lost"]
     counts = {state: n for state in STATES if (n := sum(1 for s in live if s["state"] == state))}
     attention = sorted((s for s in live if s["state"] in ATTENTION),
                        key=lambda s: (ATTENTION.index(s["state"]), s["status_at"] or ""))
     working = [s for s in live if s["state"] == "working"]
-    runs = dispatch.runs(hub, limit=200)
+    runs = [r for r in dispatch.runs(hub, limit=200) if not keep or r["project"] in keep]
     since = hub.clock() - FAILED_WINDOW
     failed = [r for r in runs if r["state"] in FAILED
               and r["ended_at"] and datetime.fromisoformat(r["ended_at"]) >= since]
     return {
         "counts": counts,
-        "hidden": len(hub.sessions()) - len(live),
+        "hidden": len(sessions) - len(live),
         "attention": [{"name": s["name"], "state": s["state"], "status": s["status"], "task": s["task"],
                        "minutes": _minutes(hub, s["status_at"])} for s in attention],
         "working": [{"name": s["name"], "task": s["task"], "minutes": s["age_min"],

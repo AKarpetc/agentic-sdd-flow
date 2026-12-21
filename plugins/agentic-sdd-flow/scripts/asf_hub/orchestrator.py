@@ -25,8 +25,8 @@ You are the orchestrator of the owner's agent sessions. Stay cheap: never write 
 read repositories; the workers do the work and the hub knows their state.
 
 - "What is going on?", "status" → call `hub_brief` once and relay its lines as they are.
-- An instruction for a worker → `{asf_hub} tell <worker> --as orchestrator "<text>"`; stop one →
-  `{asf_hub} stop <worker> --as orchestrator`; its runs → `{asf_hub} runs`.
+- An instruction for a worker → `{asf_hub} tell <worker> --as {name} "<text>"`; stop one →
+  `{asf_hub} stop <worker> --as {name}`; its runs → `{asf_hub} runs`.
 - New tickets → the `/agentic-sdd-flow:orchestrate` skill when it is available; otherwise say what to run.
 - Anything other people see — git push, an MR, a stand deploy, Slack, Jira — only after the owner says yes to that
   exact action in this conversation. Never push or merge to master or main.
@@ -35,18 +35,21 @@ read repositories; the workers do the work and the hub knows their state.
 """
 
 
-def profile_dir() -> Path:
-    return Path.home() / ".agentic-sdd-flow" / NAME
+def profile_dir(name: str = NAME) -> Path:
+    return Path.home() / ".agentic-sdd-flow" / name
 
 
-def write_profile(core_root: Path) -> Path:
+def write_profile(core_root: Path, name: str = NAME, root: str = "") -> Path:
     """Writes the orchestrator folder: CLAUDE.md, .mcp.json with asf-hub only, and Haiku settings."""
-    directory = profile_dir()
+    directory = profile_dir(name)
     (directory / ".claude").mkdir(parents=True, exist_ok=True)
     asf_hub = Path(core_root) / "bin" / "asf-hub"
-    (directory / "CLAUDE.md").write_text(ROLE.format(asf_hub=asf_hub), encoding="utf-8")
+    role = ROLE.format(asf_hub=asf_hub, name=name)
+    if root:
+        role += f"\nThe project is `{root}`: pass `--project-dir {root}` to asf-hub commands that start work.\n"
+    (directory / "CLAUDE.md").write_text(role, encoding="utf-8")
     server = {"command": "python3", "args": [str(Path(core_root) / "scripts" / "asf-hub.py"), "mcp"],
-              "env": {"ASF_HUB_SESSION": NAME}}
+              "env": {"ASF_HUB_SESSION": name}}
     (directory / ".mcp.json").write_text(json.dumps({"mcpServers": {"asf-hub": server}}, indent=2) + "\n",
                                          encoding="utf-8")
     settings = {"model": "haiku",
@@ -56,10 +59,10 @@ def write_profile(core_root: Path) -> Path:
     return directory
 
 
-def session_argv(claude: str) -> list[str]:
+def session_argv(claude: str, name: str = NAME) -> list[str]:
     """The interactive session: Haiku, only the profile's MCP config, a fixed name and Remote Control."""
     return [claude, "--model", "haiku", "--strict-mcp-config", "--mcp-config", ".mcp.json",
-            "-n", NAME, "--remote-control", NAME]
+            "-n", name, "--remote-control", name]
 
 
 def ensure_trust(directory: Path, config: Path | None = None) -> None:
@@ -91,25 +94,25 @@ def open_in_terminal(argv: list[str]) -> None:
     subprocess.run(argv, check=True, capture_output=True, timeout=LAUNCH_TIMEOUT)
 
 
-def running(hub: Hub) -> bool:
+def running(hub: Hub, name: str = NAME) -> bool:
     """True while the orchestrator session is open: recorded, not done and seen in the last two hours."""
-    session = hub.session(NAME)
+    session = hub.session(name)
     return bool(session) and session["state"] != "done" and session["presence"] != "lost"
 
 
 def launch(hub: Hub, core_root: Path, runner: Callable[[list[str]], None] = open_in_terminal,
-           claude: str | None = None) -> str:
+           claude: str | None = None, name: str = NAME, root: str = "") -> str:
     """Starts the orchestrator in a Terminal window unless it is already open; returns the line for the owner."""
-    if running(hub):
-        return f"{NAME} already running: Claude app → Remote Control → {NAME}"
-    directory = write_profile(core_root)
+    if running(hub, name):
+        return f"{name} already running: Claude app → Remote Control → {name}"
+    directory = write_profile(core_root, name, root)
     ensure_trust(directory)
-    argv = session_argv(claude or shutil.which("claude") or "claude")
+    argv = session_argv(claude or shutil.which("claude") or "claude", name)
     script = directory / "launch.command"
     script.write_text("#!/bin/zsh -l\n"
                       f"cd {shlex.quote(str(directory))}\n"
-                      f"export ASF_HUB_SESSION={NAME}\n"
+                      f"export ASF_HUB_SESSION={shlex.quote(name)}\n"
                       f"exec {' '.join(shlex.quote(a) for a in argv)}\n", encoding="utf-8")
     script.chmod(0o700)
     runner(["open", "-a", "Terminal", str(script)])
-    return f"{NAME} starting: Claude app → Remote Control → {NAME} (a minute to show up)"
+    return f"{name} starting: Claude app → Remote Control → {name} (a minute to show up)"

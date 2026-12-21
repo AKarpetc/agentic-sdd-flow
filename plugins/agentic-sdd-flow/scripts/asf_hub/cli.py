@@ -284,12 +284,12 @@ CORE_ROOT = Path(__file__).resolve().parents[2]
 
 def _bot(args: argparse.Namespace) -> int:
     if args.action == "install":
-        path = Path.home() / "Library" / "LaunchAgents" / f"{bot.LAUNCH_AGENT}.plist"
+        path = Path.home() / "Library" / "LaunchAgents" / f"{bot.launch_agent_label(args.name)}.plist"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(bot.launch_agent_plist(CORE_ROOT), encoding="utf-8")
+        path.write_text(bot.launch_agent_plist(CORE_ROOT, args.name), encoding="utf-8")
         print(f"wrote {path}\nstart it: launchctl bootstrap gui/$(id -u) {path}")
         return 0
-    settings = bot.load_settings()
+    settings = bot.load_settings(name=args.name)
     if args.action == "chats":
         for update in bot.TelegramApi(settings.token)("getUpdates", {"timeout": 0}) or []:
             chat = (update.get("message") or {}).get("chat") or {}
@@ -297,7 +297,8 @@ def _bot(args: argparse.Namespace) -> int:
         return 0
     hub = Hub()
     try:
-        b = bot.Bot(hub, settings, launcher=lambda: orchestrator.launch(hub, CORE_ROOT))
+        b = bot.Bot(hub, settings, launcher=lambda: orchestrator.launch(hub, CORE_ROOT, name=settings.orchestrator,
+                                                                       root=settings.root))
         if args.action == "once":
             print(f"handled {b.poll_once(timeout=0)} updates")
             return 0
@@ -312,6 +313,8 @@ def register_bot(sub: argparse._SubParsersAction) -> None:
              "bot install (a launchd agent); settings in ~/.agentic-sdd-flow/.env")
     c = sub.add_parser("bot", help=help_, description=help_)
     c.add_argument("action", choices=("run", "once", "chats", "install"))
+    c.add_argument("--name", default="default",
+                   help="a project bot: settings in ~/.agentic-sdd-flow/bots/<name>.env (default: ~/.agentic-sdd-flow/.env)")
     c.set_defaults(handler=_bot)
 
 

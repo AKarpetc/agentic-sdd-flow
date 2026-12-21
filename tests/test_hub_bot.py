@@ -168,6 +168,43 @@ class SettingsTest(unittest.TestCase):
                 bot.load_settings(Path(tmp) / ".env")
 
 
+class ProjectBotsTest(BotCase):
+    def test_a_named_bot_reads_its_own_env_file(self):
+        bots = self.home / "hub" / ".." / "bots"
+        bots.mkdir(parents=True)
+        (bots / "acme.env").write_text("ASF_BOT_TOKEN=acme-token\nASF_BOT_OWNER_CHAT=5\n"
+                                        "ASF_BOT_PROJECTS=Acme, web-api\nASF_BOT_ROOT=/work/Acme\n", encoding="utf-8")
+        s = bot.load_settings(name="acme")
+        self.assertEqual((s.name, s.token, s.owner_chat, s.projects, s.root),
+                         ("acme", "acme-token", 5, ["Acme", "web-api"], "/work/Acme"))
+
+    def test_a_project_bot_shows_and_notifies_only_its_projects(self):
+        acme = bot.Bot(self.hub, bot.Settings(token="t", owner_chat=OWNER_CHAT, password="p", name="acme",
+                                               projects=["Acme"]), api=self.tg, launcher=lambda: "x")
+        self.hub.join("a", "claude", project="Acme")
+        self.hub.join("b", "claude", project="Other")
+        acme.poll_once(timeout=0)
+        self.clock.tick(minutes=1)
+        self.hub.set_status("a", state="blocked", status="needs permission")
+        self.hub.set_status("b", state="blocked", status="needs permission")
+        acme.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent(), ["! a blocked — needs permission"])
+        self.tg.message("/status")
+        acme.poll_once(timeout=0)
+        self.assertIn("a blocked", self.tg.sent()[-1])
+        self.assertNotIn("b blocked", self.tg.sent()[-1])
+
+    def test_two_bots_on_one_hub_keep_separate_offsets(self):
+        other = bot.Bot(self.hub, bot.Settings(token="t2", owner_chat=OWNER_CHAT, name="income"),
+                        api=self.tg, launcher=lambda: "x")
+        self.say("/status")
+        self.tg.queue.append({"update_id": 1, "message": {"message_id": 1, "chat": {"id": OWNER_CHAT},
+                                                          "text": "/status"}})
+        before = len(self.tg.sent())
+        other.poll_once(timeout=0)
+        self.assertEqual(len(self.tg.sent()), before + 1)
+
+
 class OrchestratorProfileTest(unittest.TestCase):
     def test_the_profile_holds_only_the_hub_and_a_haiku_model(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -188,6 +225,17 @@ class OrchestratorProfileTest(unittest.TestCase):
         self.assertEqual(argv[-4:], ["-n", "orchestrator", "--remote-control", "orchestrator"])
         self.assertIn("--strict-mcp-config", argv)
         self.assertNotIn("--dangerously-skip-permissions", argv)
+
+    def test_each_bot_has_its_own_orchestrator_folder_and_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"HOME": tmp}):
+                directory = orchestrator.write_profile(Path(tmp) / "core", name="orchestrator-acme",
+                                                       root="/work/Acme")
+            self.assertEqual(directory.name, "orchestrator-acme")
+            mcp = json.loads((directory / ".mcp.json").read_text(encoding="utf-8"))
+            self.assertEqual(mcp["mcpServers"]["asf-hub"]["env"]["ASF_HUB_SESSION"], "orchestrator-acme")
+            self.assertIn("/work/Acme", (directory / "CLAUDE.md").read_text(encoding="utf-8"))
+        self.assertEqual(orchestrator.session_argv("claude", "orchestrator-acme")[-1], "orchestrator-acme")
 
     def test_a_running_orchestrator_is_not_launched_twice(self):
         with tempfile.TemporaryDirectory() as tmp:
