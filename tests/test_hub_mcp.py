@@ -65,6 +65,13 @@ class ProtocolTest(McpTestCase):
         reply = self.server().handle({"jsonrpc": "2.0", "id": 4, "method": "resources/list"})
         self.assertEqual(reply["error"]["code"], -32601)
 
+    def test_mcp_hub_post_mode(self):
+        srv = self.server("o-claude")
+        reply = self.call(srv, "hub_post", text="go", to="w-claude", kind="request", mode="steer")
+        self.assertEqual(json.loads(self.text(reply))["mode"], "steer")
+        tools = {t["name"]: t for t in mcp.tool_list("o-claude")}
+        self.assertEqual(tools["hub_post"]["inputSchema"]["properties"]["mode"]["enum"], list(store.MODES))
+
     def test_tools_list_has_the_eleven_tools(self):
         reply = self.server().handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tools = reply["result"]["tools"]

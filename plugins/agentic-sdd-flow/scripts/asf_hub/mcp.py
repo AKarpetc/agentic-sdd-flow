@@ -46,7 +46,10 @@ TOOLS: list[dict] = [
      "props": {"name": NAME, "text": {"type": "string"},
                "to": {"type": "string", "description": "Session name or 'all' (default)."},
                "project": {"type": "string"}, "kind": {"type": "string", "enum": list(store.KINDS)},
-               "ref": {"type": "string", "description": "Ticket 'ABC-1', document path or git branch."}},
+               "ref": {"type": "string", "description": "Ticket 'ABC-1', document path or git branch."},
+               "mode": {"type": "string", "enum": list(store.MODES),
+                        "description": "When a running recipient gets it: queue (default, at its turn's edge), "
+                                       "steer (at its next tool call), interrupt (ends its turn; humans only)."}},
      "required": ["name", "text"]},
     {"name": "hub_set_status",
      "description": "Set this session's status: state working | blocked | waiting | idle | done and a short text "
@@ -148,7 +151,7 @@ class Server:
                                 _str(args, "task")))
         if name == "hub_post":
             return _dump(h.post(self._name(args), _str(args, "text", True) or "", _str(args, "to"),
-                                _str(args, "project"), _str(args, "kind"), _str(args, "ref")))
+                                _str(args, "project"), _str(args, "kind"), _str(args, "ref"), _str(args, "mode")))
         if name == "hub_read":
             got = h.read(self._name(args), bool(args.get("all")), _str(args, "project"))
             return f"personal unread: {got['personal_unread']}\n" + _dump(got["messages"])

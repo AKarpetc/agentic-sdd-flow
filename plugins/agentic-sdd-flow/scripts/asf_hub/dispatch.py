@@ -514,8 +514,13 @@ def team(h: Hub, orchestrator: str) -> list[dict]:
         s = h.session(r["name"]) or {}
         last = h.db.execute("SELECT * FROM messages WHERE sender = ? AND kind != 'event' ORDER BY id DESC LIMIT 1",
                             (r["name"],)).fetchone()
+        told = h.db.execute("SELECT * FROM messages WHERE recipient = ? AND kind = 'request' ORDER BY id DESC LIMIT 1",
+                            (r["name"],)).fetchone()
+        read = [x for x in h.receipt(told["id"]) if x["session"] == r["name"]] if told else []
         out.append({**r, "hub_state": s.get("state", ""), "hub_status": s.get("status", ""),
-                    "age_min": s.get("age_min"), "last_message": dict(last) if last else None})
+                    "age_min": s.get("age_min"), "last_message": dict(last) if last else None,
+                    "last_instruction": dict(told) if told else None,
+                    "instruction_read_at": read[0]["at"] if read else None})
     return out
 
 
@@ -526,19 +531,26 @@ def team_line(t: dict) -> str:
                                                else t["state"])
     last = f"\n    last step: {t['last_message']['text'][:200]}" if t["last_message"] else ""
     report = f"\n    report: {t['report']}" if t["report"] and Path(t["report"]).exists() else ""
+    told = t.get("last_instruction")
+    if told:
+        when = local_time(t["instruction_read_at"], "%H:%M") if t.get("instruction_read_at") else ""
+        report += f"\n    last instruction #{told['id']}: " + (f"read {when}" if when else "not read yet")
     return (f"{t['name']} ({t['tool']}) {t['card']} — {t['hub_state'] or '?'}: {t['hub_status'][:200]}{age}; "
             f"{proc}{last}{report}")
 
 
-def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = detached_spawner) -> dict:
-    """An instruction to a worker: a running one gets a hub request, a finished one resumes its conversation."""
+def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = detached_spawner,
+         now: bool = False) -> dict:
+    """An instruction to a worker: a running one gets it at its next tool call (`now`: its turn ends — a human
+    sender only), a finished one resumes its conversation."""
     text = str(text or "").strip()
     if not text:
         raise HubError("the instruction is empty")
     orchestrator = check_name(orchestrator)
     run = last_run(h, name)
     if _alive(run):
-        m = h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"])
+        m = h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"],
+                   mode="interrupt" if now else "steer")
         return {"how": "message", "message": m}
     if not run.get("conversation"):
         run["conversation"] = conversation_id(Path(run["log"]))

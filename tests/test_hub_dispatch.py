@@ -655,6 +655,35 @@ class TeamTellTest(Base):
         got = self.hub.read_personal(WORKER)
         self.assertEqual((got[0]["kind"], got[0]["text"], got[0]["ref"]), ("request", "use the API", "ABC-7"))
 
+    def test_tell_running_worker_posts_steer(self):
+        run = self.launch()
+        self.hub.db.execute("UPDATE runs SET pid = ?, state = 'running' WHERE id = ?", (os.getpid(), run["id"]))
+        out = dispatch.tell(self.hub, WORKER, ORCH, "use the API", spawner=FakeSpawner())
+        self.assertEqual(out["message"]["mode"], "steer")
+
+    def test_tell_now_from_owner_posts_interrupt(self):
+        run = self.launch()
+        self.hub.db.execute("UPDATE runs SET pid = ?, state = 'running' WHERE id = ?", (os.getpid(), run["id"]))
+        self.hub.join("owner", "human")
+        out = dispatch.tell(self.hub, WORKER, "owner", "stop, wrong branch", spawner=FakeSpawner(), now=True)
+        self.assertEqual(out["message"]["mode"], "interrupt")
+
+    def test_tell_now_from_orchestrator_is_refused(self):
+        run = self.launch()
+        self.hub.db.execute("UPDATE runs SET pid = ?, state = 'running' WHERE id = ?", (os.getpid(), run["id"]))
+        with self.assertRaisesRegex(HubError, "only a human session may interrupt"):
+            dispatch.tell(self.hub, WORKER, ORCH, "stop", spawner=FakeSpawner(), now=True)
+
+    def test_team_shows_last_instruction_receipt(self):
+        run = self.launch()
+        self.hub.db.execute("UPDATE runs SET pid = ?, state = 'running' WHERE id = ?", (os.getpid(), run["id"]))
+        m = dispatch.tell(self.hub, WORKER, ORCH, "use the API", spawner=FakeSpawner())["message"]
+        [t] = dispatch.team(self.hub, ORCH)
+        self.assertIn(f"last instruction #{m['id']}: not read yet", dispatch.team_line(t))
+        self.hub.take_personal(WORKER, ("request",))
+        [t] = dispatch.team(self.hub, ORCH)
+        self.assertRegex(dispatch.team_line(t), rf"last instruction #{m['id']}: read \d\d:\d\d")
+
     def test_tell_finished_claude_resumes_conversation_from_log(self):
         run = self.launch()
         self.finish(run, f'{{"type":"system","subtype":"init","session_id":"{CONV}"}}\n')

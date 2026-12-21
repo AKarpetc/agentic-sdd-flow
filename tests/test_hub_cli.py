@@ -180,3 +180,20 @@ class ParserTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeliveryCliTest(CliTestCase):
+    def test_cli_post_mode_and_receipt(self):
+        code, out, _ = self.run_cli("post", "--as", "o-claude", "--to", "w-claude", "--kind", "request",
+                                    "--mode", "steer", "--json", "go")
+        self.assertEqual(code, 0)
+        m = json.loads(out)
+        self.assertEqual(m["mode"], "steer")
+        self.assertIn(f"nobody has read #{m['id']}", self.run_cli("receipt", str(m["id"]))[1])
+        self.run_cli("read", "--as", "w-claude")
+        self.assertRegex(self.run_cli("receipt", str(m["id"]))[1], r"w-claude read it at \d{4}-\d\d-\d\d \d\d:\d\d")
+
+    def test_cli_interrupt_needs_a_human_sender(self):
+        code, _, err = self.run_cli("post", "--as", "o-claude", "--to", "w-claude", "--mode", "interrupt", "stop")
+        self.assertNotEqual(code, 0)
+        self.assertIn("only a human session", err)

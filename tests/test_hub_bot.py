@@ -337,6 +337,18 @@ class PermissionTest(BotCase):
         self.assertIn("reply_markup", msg)
 
 
+class NowTest(BotCase):
+    def test_bot_now_needs_password_and_interrupts(self):
+        cur = self.hub.db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, cwd, argv, state, pid, "
+                                  "started_at) VALUES ('w1', 'claude', 'orch', 'acme', 'ABC-1', '/w', '[]', 'running', "
+                                  "?, ?)", (os.getpid(), T0.isoformat()))
+        self.assertIsNotNone(cur.lastrowid)
+        self.assertIn("send the password", self.say("/now w1 stop, wrong branch")[-1])
+        self.say("s3cret")
+        [m] = self.hub.take_personal("w1", ("request",))
+        self.assertEqual((m["mode"], m["text"], m["sender"]), ("interrupt", "stop, wrong branch", "owner"))
+
+
 class SettingsTest(unittest.TestCase):
     def test_settings_come_from_the_environment_then_the_env_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -428,6 +440,22 @@ class OrchestratorProfileTest(unittest.TestCase):
         self.assertEqual(argv[-4:], ["-n", "orchestrator", "--remote-control", "orchestrator"])
         self.assertIn("--strict-mcp-config", argv)
         self.assertNotIn("--dangerously-skip-permissions", argv)
+
+    def test_launch_script_exports_wake(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HOME": tmp}):
+            ran: list[list[str]] = []
+            hub = Hub(Path(tmp) / "hub.db")
+            self.addCleanup(hub.close)
+            orchestrator.launch(hub, Path(tmp) / "core", runner=ran.append, claude="/bin/claude",
+                                name="orchestrator-acme")
+            script = (Path(tmp) / ".agentic-sdd-flow" / "orchestrator-acme" / "launch.command").read_text(
+                encoding="utf-8")
+        self.assertIn("export ASF_HUB_WAKE=1\n", script)
+        self.assertIn("export ASF_HUB_SESSION=orchestrator-acme\n", script)
+
+    def test_role_says_messages_arrive_on_their_own(self):
+        self.assertIn("arrive on their own", orchestrator.ROLE)
+        self.assertIn("asf-hub wait", orchestrator.ROLE)
 
     def test_each_bot_has_its_own_orchestrator_folder_and_session(self):
         with tempfile.TemporaryDirectory() as tmp:

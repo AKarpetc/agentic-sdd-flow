@@ -38,7 +38,8 @@ HELP = ("/status — who needs you, who works, failed runs\n"
         "<password> — open acting commands for 4 h (the message is deleted)\n"
         "/lock — close them now\n"
         "/orch — start the orchestrator; talk to it in the Claude app (Remote Control)\n"
-        "/tell <worker> <text> — an instruction to a worker\n"
+        "/tell <worker> <text> — an instruction to a worker, read at its next step\n"
+        "/now <worker> <text> — the same, ending the worker's current turn\n"
         "/allow <id>, /deny <id> — answer a worker's permission request (or press its buttons)\n"
         "/stop <worker> — stop a worker")
 
@@ -204,7 +205,7 @@ class Bot:
         elif command == "/lock":
             self._set("unlock_until", None)
             self.send("locked")
-        elif command in ("/orch", "/stop", "/tell", "/allow"):
+        elif command in ("/orch", "/stop", "/tell", "/now", "/allow"):
             self.send(self._act(command, rest.strip()))
         elif command == "/deny":
             self.send(self._decide(rest.strip(), False))
@@ -315,13 +316,15 @@ class Bot:
             return self._decide(rest, True)
         worker, _, text = rest.partition(" ")
         if not worker:
-            return f"{command} <worker>" + (" <text>" if command == "/tell" else "")
+            return f"{command} <worker>" + (" <text>" if command in ("/tell", "/now") else "")
         if command == "/stop":
             row = dispatch.stop(self.hub, worker, OWNER)
             return f"stopped {row['name']}"
-        out = dispatch.tell(self.hub, worker, OWNER, text)
-        return f"{worker}: " + ("request posted, read between steps" if out["how"] == "message"
-                                else "resuming its conversation")
+        out = dispatch.tell(self.hub, worker, OWNER, text, now=command == "/now")
+        if out["how"] != "message":
+            return f"{worker}: resuming its conversation"
+        return f"{worker}: " + ("ending its turn with your message" if command == "/now"
+                                else "gets it at its next step")
 
     # ---------- notifications ----------
 

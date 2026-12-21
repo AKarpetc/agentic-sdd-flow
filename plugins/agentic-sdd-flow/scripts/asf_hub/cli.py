@@ -76,8 +76,16 @@ def _join(hub: Hub, args: argparse.Namespace) -> int:
 
 @uses_hub
 def _post(hub: Hub, args: argparse.Namespace) -> int:
-    m = hub.post(need_name(args, "post"), " ".join(args.text), args.to, args.project, args.kind, args.ref)
+    m = hub.post(need_name(args, "post"), " ".join(args.text), args.to, args.project, args.kind, args.ref, args.mode)
     emit(args, m, [store.message_line(m)])
+    return 0
+
+
+@uses_hub
+def _receipt(hub: Hub, args: argparse.Namespace) -> int:
+    rows = hub.receipt(args.id)
+    emit(args, rows, [f"{r['session']} read it at {local_time(r['at']) if r['at'] else 'an unknown time'}"
+                      for r in rows], f"nobody has read #{args.id}")
     return 0
 
 
@@ -227,8 +235,8 @@ def _team(hub: Hub, args: argparse.Namespace) -> int:
 
 @uses_hub
 def _tell(hub: Hub, args: argparse.Namespace) -> int:
-    out = dispatch.tell(hub, args.worker, need_name(args, "tell"), " ".join(args.text))
-    line = (f"{args.worker}: request posted to the hub (read between steps)" if out["how"] == "message"
+    out = dispatch.tell(hub, args.worker, need_name(args, "tell"), " ".join(args.text), now=args.now)
+    line = (f"{args.worker}: request #{out['message']['id']} posted ({out['message']['mode']})" if out["how"] == "message"
             else f"{args.worker}: resuming its conversation — " + dispatch.run_line({**out["run"], "alive": True}))
     emit(args, out, [line])
     return 0
@@ -283,9 +291,10 @@ def register_dispatch(sub: argparse._SubParsersAction) -> None:
     c.add_argument("--orchestrator")
     c.add_argument("--limit", type=int, default=50)
     command(sub, "team", "your workers: latest run, hub state and last step (team --as ORCH)", _team)
-    c = command(sub, "tell", 'instruct a worker: tell WORKER --as ORCH "text"', _tell)
+    c = command(sub, "tell", 'instruct a worker: tell WORKER --as ORCH [--now] "text"', _tell)
     c.add_argument("worker")
     c.add_argument("text", nargs="+")
+    c.add_argument("--now", action="store_true", help="end the running worker's turn with it (human senders only)")
     c = command(sub, "permits", "open permission requests of workers: permits [--project P]", _permits)
     c.add_argument("--project")
     c = command(sub, "permit", "answer a worker's permission request: permit ID allow|deny --as NAME", _permit)
@@ -379,6 +388,11 @@ def register(sub: argparse._SubParsersAction) -> None:
     c.add_argument("--project")
     c.add_argument("--kind", default="update", choices=store.KINDS)
     c.add_argument("--ref", help="ticket, document path or branch")
+    c.add_argument("--mode", default="queue", choices=store.MODES,
+                   help="when a running recipient gets it: queue (turn's edge), steer (next tool call), "
+                        "interrupt (ends its turn; human senders only)")
+    c = command(sub, "receipt", "who has read a message and when: receipt MESSAGE_ID", _receipt)
+    c.add_argument("id", type=int)
     c = command(sub, "read", "unread messages for the session (personal and broadcast), marked read; --all adds history",
                 _read)
     c.add_argument("--all", action="store_true")
