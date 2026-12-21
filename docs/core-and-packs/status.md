@@ -123,6 +123,13 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-21) — core 0.9.0
+
+- The orchestrator opens with a `status` turn, so the hub can wake it before the owner writes; it answers a session's question about the hub's state in one line and relays any other question to the owner word for word.
+- A `SessionStart` hook (`tool-path.py`) puts `~/.gemini/bin` on every session's Bash `PATH` when `agy` is installed there, so a session no longer reports Antigravity missing; `dispatch` finds the same folder.
+- Review fixes from 0.8.2–0.8.4: the gate asks about a tool joining a read verb to a write one (`get_and_delete_branch`); a `glab`/`gh` write that exits 0 without a link stays "outcome unknown"; transcript lines without ids are separate messages; wake-watcher claims are serialised and a missing hub is not created; an interrupt is shown again on the next prompt and never restarts the ended turn; the bot polls every 3 s while a worker runs, sends requests without a project, ignores stickers while locked and answers strangers' buttons; the agy supervisor survives malformed params and a busy hub.
+- Hub schema stays 4: no restart is needed for the schema.
+
 ## Done (2026-12-21) — core 0.8.4
 
 - One event model for worker logs: `asf_hub/events.py` reads Claude Code transcripts, `claude -p` logs and Antigravity ACP logs into `prompt`, `message`, `command`, `edit`, `read`, `tool`, `subagent`, `permission`, `usage`, `result`; `asf-hub events`, `team` shows the last action and tokens, the supervisor records `runs.usage` (`input`, `output`, `cacheRead`, `cacheWrite`) for both tools.
