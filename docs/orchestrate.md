@@ -292,6 +292,35 @@ Code session with the plugin has it. Its tools: `hub_join`, `hub_read`, `hub_pos
 `ASF_HUB_SESSION`; workers launched by `dispatch` get it set to their name. To give Antigravity or Codex the same
 tools, register that command in their MCP settings with the absolute path of your checkout.
 
+## Context relay
+
+A worker the orchestrator launched hands its work to a fresh session when its context window fills, so a ticket that
+needs several windows runs to the end without you. The supervisor, not a model, watches the fill on every answer:
+
+| Tool | Context used | Window |
+|---|---|---|
+| Claude Code | the last answer's input tokens with cache read and cache write | `relay.window` by model name, `[1m]` → 1 000 000, else `default` (200 000); a log that already used more counts as 1 000 000 |
+| Antigravity | `usage_update.used` | `usage_update.size` |
+
+At `relay.at` (default 0.7) the supervisor ends the turn at a safe point — a hub `interrupt` from `asf-hub` for Claude,
+`session/cancel` for Antigravity — and runs a handoff turn in the same conversation (`claude -p --resume`, a second
+`session/prompt`): the worker writes `<dir>/<KEY>/handoff-<N>.md` (Done, In progress, Next, Decisions, Open questions,
+How to check) and posts `done` with that path as `ref`. The supervisor then commits what is left as
+`<KEY>: WIP handoff <N>`, and starts the successor under the same name in the same folder with
+`brief-r<N+1>.md` — the brief, the handoff and what memory recalls for the ticket. The orchestrator gets the event
+`relay N → N+1: context P%`.
+
+- No `done` within `relay.handoffTimeout` (default `10m`): the supervisor writes the handoff itself from the commits,
+  the open changes, the worker's last posts and the log tail, and still starts the successor.
+- No progress between two handoffs (no commit besides the WIP one, the report unchanged, the same Done), or
+  `relay.max` links (default 5): the worker becomes `blocked` with `relay stopped: …`, and the bot tells you.
+- A stopped worker gets no successor. `relay.at: 0` turns relay off. The hub schema does not change: each link is a
+  run of its own.
+
+```json
+"orchestration": { "relay": { "at": 0.7, "max": 5, "handoffTimeout": "10m", "window": { "default": 200000, "[1m]": 1000000 } } }
+```
+
 ## Memory
 
 One memory per machine for every agent: what a session found out — how to build and test, a trap of a stand, a

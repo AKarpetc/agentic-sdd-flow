@@ -115,6 +115,9 @@ mention anything stuck, re-arm.
   the finished worker; at most two fix rounds, then list what is left. Report the key to the user (branch,
   commits, checks, verdict) and pass each point of the report's "What to remember" to `memory_propose` with
   `repo` — only facts that hold beyond this task.
+- `event` from `asf-hub` starting with `relay N → N+1` → nothing to do: the worker's context filled, it wrote
+  a handoff and a successor under the same name goes on in the same folder. `blocked` with `relay stopped`
+  (no progress between two handoffs, or `orchestration.relay.max` reached) → bring it to the user.
 - `event` without a `done` (the process exited, the worker is `blocked`) → `asf-hub team --as <orch>`, show
   the user the tail of the run log it names, and offer `asf-hub tell` to resume it or a new
   `asf-hub dispatch`.

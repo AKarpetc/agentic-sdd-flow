@@ -67,6 +67,11 @@ class OrchestrateSkill(unittest.TestCase):
         self.assertIn("asf-hub memory recall --repo", text)
         self.assertIn("memory_propose", text)
 
+    def test_skill_explains_relay_events_and_stops(self):
+        text = read(SKILL)
+        self.assertIn("relay", text)
+        self.assertIn("relay stopped", text)
+
     def test_skill_says_agy_off_path_is_still_found(self):
         self.assertIn("~/.gemini/bin/agy", read(SKILL))
 

@@ -25,7 +25,7 @@ Claude app. Each part runs without a model unless a model is the point.
 | Orchestrator | one cheap long-lived Haiku session with only the hub: answers "status", hands out instructions, relays workers' questions; the hub wakes it, it never polls | `~/.agentic-sdd-flow/orchestrator-<name>/`, Remote Control |
 | `orchestrate` skill | briefs tickets, launches workers in their own worktrees, reviews each branch with the pack's reviewer, reports | a Claude Code session in the project |
 | Memory | one memory for every agent: a session starts with up to 8 facts of its repository, agents propose facts, a Haiku consolidator decides with rules the code enforces; `memory_recall`, `memory_propose`, `asf-hub memory` | `~/.agentic-sdd-flow/memory/memory.db` |
-| Workers | Claude Code (`claude -p`, auto mode) and Antigravity (`agy acp` behind a gate that asks the owner before a push, an MR or a deploy); logs read into one event model | one git worktree per ticket |
+| Workers | Claude Code (`claude -p`, auto mode) and Antigravity (`agy acp` behind a gate that asks the owner before a push, an MR or a deploy); logs read into one event model; when the context fills, the supervisor has the worker write a handoff and starts a fresh successor | one git worktree per ticket |
 
 Nothing is pushed, merged or published without the owner's yes to that action. Details:
 [docs/orchestrate.md](docs/orchestrate.md) ([Russian](docs/orchestrate.ru.md)).
