@@ -29,6 +29,8 @@ takes `--as <orch>`, your session name. The full reference is
 - The worker's route follows the target repository's routing policy (`routing` in the resolve output):
   `quick` by default, at most `mix`. Write it into the brief's Constraints.
 - One worker per key. You do not edit code in a worker's worktree; changes go to the worker through `tell`.
+- Antigravity is there when `agy` is on PATH or at `~/.gemini/bin/agy`: dispatch finds either, so `which agy`
+  failing is no reason to drop the agy workers or the agy review.
 
 ## 1. Check the config
 
