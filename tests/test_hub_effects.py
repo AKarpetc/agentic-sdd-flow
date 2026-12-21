@@ -66,6 +66,48 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(got["key"], "mr-create:/w:f/y")
 
 
+class ReviewClassifyTest(unittest.TestCase):
+    def test_a_mention_of_the_command_is_not_an_effect(self):
+        for command in ('grep -rn "glab mr create" docs/', 'git commit -m "docs: gh pr comment"',
+                        "echo 'glab mr create -s f/x'", "cat notes.txt | grep 'gh pr create'"):
+            with self.subTest(command=command):
+                self.assertIsNone(effects.classify("Bash", {"command": command}, "/w"))
+
+    def test_the_command_counts_after_cd_env_and_other_commands(self):
+        with patch.object(effects, "repo_id", lambda cwd: f"repo@{cwd}"):
+            got = effects.classify("Bash", {"command": "cd /w/api && GITLAB_HOST=x glab mr create --source-branch=f/x"},
+                                   "/w")
+        self.assertEqual(got["key"], "mr-create:repo@/w/api:f/x")
+
+    def test_repo_flag_and_remote_identify_the_project(self):
+        got = effects.classify("Bash", {"command": "glab mr create -R acme/api -s f/x"}, "/w")
+        self.assertEqual(got["key"], "mr-create:acme/api:f/x")
+        with patch.object(effects, "repo_id", lambda cwd: "git.example.com/acme/api"):
+            a = effects.classify("Bash", {"command": "glab mr create -s f/x --title One"}, "/w/one")
+            b = effects.classify("Bash", {"command": "glab mr create -s f/x --title Two"}, "/w/two")
+        self.assertEqual(a["key"], b["key"])
+
+    def test_remote_urls_normalise_to_host_and_path(self):
+        for url in ("git@git.example.com:acme/api.git", "https://user:pw@git.example.com/acme/api.git",
+                    "ssh://git@git.example.com/acme/api"):
+            with self.subTest(url=url):
+                self.assertEqual(effects.normalize_remote(url), "git.example.com/acme/api")
+
+    def test_an_mr_without_a_known_branch_gets_a_coarse_key_not_a_title_hash(self):
+        with patch.object(effects, "current_branch", lambda cwd: ""), \
+                patch.object(effects, "repo_id", lambda cwd: "acme/api"):
+            a = effects.classify("Bash", {"command": "glab mr create --title One"}, "/w")
+            b = effects.classify("Bash", {"command": "glab mr create --title Two"}, "/w")
+        self.assertEqual(a["key"], b["key"])
+        self.assertEqual(a["kind"], "mr-create")
+
+    def test_more_mcp_project_fields(self):
+        got = effects.classify("mcp__gh__create_pull_request", {"owner": "acme", "repo": "api", "head": "f/x"})
+        self.assertEqual(got["key"], "mr-create:acme/api:f/x")
+        got = effects.classify("mcp__gl__create_merge_request", {"id": 42, "source_branch": "f/x"})
+        self.assertEqual(got["key"], "mr-create:42:f/x")
+
+
 class LifecycleTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -99,6 +141,43 @@ class LifecycleTest(unittest.TestCase):
         effects.begin(self.hub, self.eff, "w1")
         effects.resolve(self.hub, self.eff["key"], "done", "owner", "https://x/12")
         self.assertIn("https://x/12", effects.reason(effects.begin(self.hub, self.eff, "w1")))
+
+
+class ReviewLifecycleTest(LifecycleTest):
+    def test_finish_by_call_id_closes_the_effect_whatever_the_key_now_is(self):
+        effects.begin(self.hub, self.eff, "w1", call_id="toolu_1")
+        effects.finish(self.hub, None, True, "https://x/12", call_id="toolu_1")
+        self.assertEqual(effects.get(self.hub, self.eff["key"])["state"], "done")
+
+    def test_a_stale_started_call_may_run_again(self):
+        clock = [effects.datetime(2026, 12, 21, 10, 0, tzinfo=effects.timezone.utc)]
+        self.hub.clock = lambda: clock[0]
+        effects.begin(self.hub, self.eff, "w1")
+        self.assertEqual(effects.begin(self.hub, self.eff, "w1")["decision"], "unknown")
+        clock[0] += effects.timedelta(minutes=16)
+        self.assertEqual(effects.begin(self.hub, self.eff, "w1")["decision"], "proceed")
+
+    def test_a_done_comment_may_repeat_after_a_day_an_mr_never(self):
+        clock = [effects.datetime(2026, 12, 21, 10, 0, tzinfo=effects.timezone.utc)]
+        self.hub.clock = lambda: clock[0]
+        note = effects.classify("mcp__gl__create_note", {"iid": 1, "body": "ping"})
+        for e in (note, self.eff):
+            effects.begin(self.hub, e, "w1")
+            effects.finish(self.hub, e["key"], True, "ok")
+        clock[0] += effects.timedelta(hours=25)
+        self.assertEqual(effects.begin(self.hub, note, "w1")["decision"], "proceed")
+        dup = effects.begin(self.hub, self.eff, "w1")
+        self.assertEqual(dup["decision"], "duplicate")
+        self.assertIn("closed", effects.reason(dup))
+
+    def test_a_worker_cannot_resolve_its_own_effect(self):
+        self.hub.db.execute("INSERT INTO runs (name, tool, orchestrator, cwd, argv, started_at) "
+                            "VALUES ('w1', 'claude', 'orch', '/w', '[]', 't')")
+        effects.begin(self.hub, self.eff, "w1")
+        with self.assertRaisesRegex(effects.HubError, "orchestrator or the owner"):
+            effects.resolve(self.hub, self.eff["key"], "absent", "w1")
+        self.assertIn("ask your orchestrator", effects.reason(effects.begin(self.hub, self.eff, "w1")))
+        effects.resolve(self.hub, self.eff["key"], "absent", "orch")
 
 
 class HookTest(unittest.TestCase):
@@ -162,6 +241,27 @@ class HookTest(unittest.TestCase):
         run(call)
         run({**call, "hookEventName": "PostToolUse", "error": "permission check failed: user denied"}, "--post")
         self.assertEqual(json.loads(run(call).stdout)["decision"], "force_ask")
+
+    def test_agy_records_only_after_the_call_ran(self):
+        call = {"toolCall": {"id": "c7", "name": "call_mcp_tool", "args": {
+            "ServerName": "gl", "ToolName": "create_note", "Arguments": {"iid": 3, "body": "hi"}}},
+            "cwd": "/w", "hookEventName": "PreToolUse"}
+        run = lambda payload, *extra: subprocess.run(  # noqa: E731
+            [sys.executable, str(AGY_GATE), *extra], input=json.dumps(payload), capture_output=True, text=True,
+            env=self.env(), timeout=30)
+        self.assertEqual(json.loads(run(call).stdout)["decision"], "force_ask")
+        self.assertEqual(json.loads(run(call).stdout)["decision"], "force_ask")
+        run({**call, "hookEventName": "PostToolUse"}, "--post")
+        self.assertEqual(json.loads(run(call).stdout)["decision"], "deny")
+
+    def test_claude_post_finds_the_call_by_its_id(self):
+        pre = {"tool_name": "Bash", "cwd": "/w", "tool_use_id": "toolu_9", "hook_event_name": "PreToolUse",
+               "tool_input": {"command": "glab mr create -R acme/api -s f/q"}}
+        self.claude(pre)
+        self.claude({**pre, "hook_event_name": "PostToolUse", "tool_input": {"command": "true"},
+                     "tool_response": {"stdout": "https://x/mr/5"}})
+        out = json.loads(self.claude(pre).stdout)["hookSpecificOutput"]
+        self.assertIn("https://x/mr/5", out["permissionDecisionReason"])
 
     def test_hooks_json_binds_claude_effects(self):
         hooks = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]

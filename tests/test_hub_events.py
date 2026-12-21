@@ -132,6 +132,31 @@ class ReadTest(unittest.TestCase):
         self.assertNotIn("abcdefgh12345", e["text"])
 
 
+class RobustTest(unittest.TestCase):
+    def test_odd_shapes_never_raise(self):
+        lines = [
+            {"type": "assistant", "message": {"id": "a", "usage": {"input_tokens": "lots"}, "content": "text"}},
+            {"type": "assistant", "message": {"id": "b", "usage": ["x"], "content": [{"type": "tool_use"}]}},
+            {"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk", "content": "plain"}}},
+        ]
+        for chunk in (lines[:2], [lines[2], {"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "x", "usage": 5}},
+                                  {"jsonrpc": "2.0", "method": "session/update",
+                                   "params": {"update": {"sessionUpdate": "usage_update", "_meta": "no"}}}]):
+            path = write(chunk)
+            self.addCleanup(path.unlink)
+            got = events.read(path)
+            self.assertIsInstance(got, list)
+            events.usage_total(got)
+
+    def test_tail_reads_only_the_end_of_a_big_log(self):
+        path = write([{"type": "user", "message": {"content": f"prompt {i}"}} for i in range(2000)])
+        self.addCleanup(path.unlink)
+        tail = events.read(path, tail_bytes=2000)
+        self.assertLess(len(tail), 100)
+        self.assertEqual(tail[-1]["text"], "prompt 1999")
+
+
 class SurfacesTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -27,25 +27,47 @@ def _event(kind: str, text: object, at: object = None, tool: str = "", path: str
             "tool": tool, "path": path, "id": id_}
 
 
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _int(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    return int(value) if isinstance(value, str) and value.isdigit() else 0
+
+
 def _usage(raw: dict, names: dict) -> dict:
-    return {key: int(raw.get(field) or 0) for key, field in names.items()}
+    return {key: _int(raw.get(field)) for key, field in names.items()}
 
 
-def _lines(path: Path) -> list[dict]:
+def _lines(path: Path, tail_bytes: int | None = None) -> list[dict]:
+    """The JSON lines of the file, streamed; with `tail_bytes` only those that start in its last bytes."""
+    out = []
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
-            raw = handle.readlines()
+            if tail_bytes:
+                handle.seek(0, 2)
+                size = handle.tell()
+                if size > tail_bytes:
+                    handle.seek(size - tail_bytes)
+                    handle.readline()
+                else:
+                    handle.seek(0)
+            out = [entry for entry in map(_json, handle) if entry is not None]
     except OSError:
         return []
-    out = []
-    for line in raw:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(entry, dict):
-            out.append(entry)
     return out
+
+
+def _json(line: str) -> dict | None:
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None
 
 
 def _claude_tool(block: dict, at: object) -> dict:
@@ -129,7 +151,7 @@ def _read_acp(entries: list[dict]) -> list[dict]:
             kind = update.get("sessionUpdate")
             if kind == "agent_message_chunk":
                 mid = str(update.get("messageId") or len(out))
-                piece = str((update.get("content") or {}).get("text") or "")
+                piece = str(_dict(update.get("content")).get("text") or "")
                 if mid in chunks:
                     chunks[mid]["raw"] += piece
                     chunks[mid]["text"] = mask(" ".join(chunks[mid]["raw"].split()), MAX_TEXT)
@@ -148,7 +170,7 @@ def _read_acp(entries: list[dict]) -> list[dict]:
                 out.append(_event(mapped, text or update.get("title"), tool=str(update.get("name") or ""),
                                   path=where, id_=str(update.get("toolCallId") or "")))
             elif kind == "usage_update":
-                turn_usage = ((update.get("_meta") or {}).get("antigravity") or {}).get("turnUsage")
+                turn_usage = _dict(_dict(update.get("_meta")).get("antigravity")).get("turnUsage")
                 if isinstance(turn_usage, dict):
                     turn = turn_usage
         elif "result" in e and isinstance(e.get("result"), dict) and "stopReason" in e["result"]:
@@ -164,9 +186,11 @@ def _read_acp(entries: list[dict]) -> list[dict]:
     return out
 
 
-def read(path: Path | str) -> list[dict]:
-    """The events of a worker log or transcript, in order; an unreadable file has none."""
-    entries = _lines(Path(path))
+def read(path: Path | str, tail_bytes: int | None = None) -> list[dict]:
+    """The events of a worker log or transcript, in order; an unreadable file has none.
+
+    `tail_bytes` reads only the end of a big log (the last action, recent tokens)."""
+    entries = _lines(Path(path), tail_bytes)
     if not entries:
         return []
     return _read_acp(entries) if "jsonrpc" in entries[0] else _read_claude(entries)

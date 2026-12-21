@@ -27,13 +27,14 @@ def main() -> int:
 
         effect = effects.classify(str(payload.get("tool_name") or ""), payload.get("tool_input") or {},
                                   str(payload.get("cwd") or ""))
-        if effect is None:
-            return 0
         event = payload.get("hook_event_name")
+        call_id = str(payload.get("tool_use_id") or "") or None
+        if effect is None and (event == "PreToolUse" or not call_id):
+            return 0
         hub = Hub(busy_timeout=BUSY_TIMEOUT)
         try:
-            if event == "PreToolUse":
-                out = effects.begin(hub, effect, name)
+            if event == "PreToolUse" and effect is not None:
+                out = effects.begin(hub, effect, name, call_id)
                 if out["decision"] != "proceed":
                     print(json.dumps({"hookSpecificOutput": {
                         "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -41,7 +42,10 @@ def main() -> int:
             elif event in ("PostToolUse", "PostToolUseFailure"):
                 ok = event == "PostToolUse"
                 output = payload.get("tool_response") if ok else payload.get("error")
-                effects.finish(hub, effect["key"], ok, output if isinstance(output, str) else json.dumps(output))
+                if isinstance(output, dict) and isinstance(output.get("stdout"), str):
+                    output = output["stdout"]
+                effects.finish(hub, effect["key"] if effect else None, ok,
+                               output if isinstance(output, str) else json.dumps(output), call_id)
         finally:
             hub.close()
     except Exception as exc:  # noqa: BLE001 — a hook failure must never stop the session

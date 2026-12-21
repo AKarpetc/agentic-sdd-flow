@@ -35,6 +35,7 @@ WAIT_INTERVAL = 10
 WAKE_KINDS = ("question", "request", "done", "alert", "event")
 ALIVE_STATES = ("starting", "running")
 START_GRACE = timedelta(seconds=60)
+TEAM_TAIL_BYTES = 2_000_000
 
 Runner = Callable[..., "tuple[int, str, str]"]
 Spawner = Callable[..., int]
@@ -433,7 +434,11 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
 def record_usage(h: Hub, run_id: int) -> None:
     """The run's token use, read from its log in the common event model."""
     run = run_row(h, run_id)
-    total = events.usage_total(events.read(Path(run["log"]))) if run.get("log") else {}
+    try:
+        total = events.usage_total(events.read(Path(run["log"]))) if run.get("log") else {}
+    except Exception as exc:  # noqa: BLE001 — a bad log must not keep the run marked running
+        print(f"usage of run #{run_id} not recorded: {exc}", file=sys.stderr)
+        return
     if any(total.values()):
         h.db.execute("UPDATE runs SET usage = ? WHERE id = ?", (json.dumps(total), run_id))
 
@@ -526,8 +531,10 @@ def team(h: Hub, orchestrator: str) -> list[dict]:
         told = h.db.execute("SELECT * FROM messages WHERE recipient = ? AND kind = 'request' ORDER BY id DESC LIMIT 1",
                             (r["name"],)).fetchone()
         read = [x for x in h.receipt(told["id"]) if x["session"] == r["name"]] if told else []
-        log = events.read(Path(r["log"])) if r.get("log") else []
-        out.append({**r, "last_action": events.last_action(log), "tokens": events.usage_total(log),
+        log = events.read(Path(r["log"]), tail_bytes=TEAM_TAIL_BYTES) if r.get("log") else []
+        stored = json.loads(r["usage"]) if r.get("usage") else {}
+        tokens = stored if "input" in stored else events.usage_total(log)
+        out.append({**r, "last_action": events.last_action(log), "tokens": tokens,
                     "hub_state": s.get("state", ""), "hub_status": s.get("status", ""),
                     "age_min": s.get("age_min"), "last_message": dict(last) if last else None,
                     "last_instruction": dict(told) if told else None,

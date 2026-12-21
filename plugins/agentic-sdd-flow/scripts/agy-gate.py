@@ -37,17 +37,15 @@ def receipt(payload: dict, session: str, post: bool) -> dict | None:
         hub = Hub(busy_timeout=1.0)
         try:
             if post:
-                effects.finish(hub, effect["key"], not payload.get("error"), str(payload.get("error") or ""))
+                effects.record(hub, effect, session, not payload.get("error"), str(payload.get("error") or ""))
                 return None
-            out = effects.begin(hub, effect, session)
+            out = effects.check(hub, effect)
         finally:
             hub.close()
     except Exception as exc:  # noqa: BLE001 — without the hub the owner is still asked
         print(f"agy-gate: {exc}", file=sys.stderr)
         return None
-    if out["decision"] == "proceed":
-        return None
-    return {"decision": "deny", "reason": effects.reason(out)}
+    return {"decision": "deny", "reason": effects.reason(out)} if out else None
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -124,8 +124,10 @@ CREATE TABLE IF NOT EXISTS effects (
     result TEXT NOT NULL DEFAULT '',
     session TEXT NOT NULL,
     started_at TEXT NOT NULL,
-    finished_at TEXT
+    finished_at TEXT,
+    call_id TEXT
 );
+CREATE INDEX IF NOT EXISTS effects_call ON effects (call_id);
 """,
 ]
 
