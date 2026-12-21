@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from asf_hub import redact  # noqa: E402
 
 MAX_STATUS = 200
 REPEAT_SECONDS = 60
@@ -26,16 +27,12 @@ STATES = {
     "Interrupt": "idle",
     "SessionEnd": "done",
 }
-SECRET_RE = re.compile(r"(?i)\b(token|password|passwd|secret|api[_-]?key|authorization)\b(\s*[=:]\s*|\s+)\S+"
-                       r"|\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,})"
-                       r"|\b[A-Za-z0-9+/_-]{32,}={0,2}")
 NAME_PART_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def mask(text: str) -> str:
     """The text with credentials replaced by ***, cut to MAX_STATUS characters."""
-    masked = SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}***" if m.group(1) else "***", text)
-    return masked[:MAX_STATUS]
+    return redact.mask(text, MAX_STATUS)
 
 
 def transition(payload: dict) -> tuple[str, str | None] | None:

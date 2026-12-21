@@ -90,6 +90,26 @@ CREATE TABLE IF NOT EXISTS runs (
     ended_at TEXT
 );
 """,
+    """
+ALTER TABLE runs ADD COLUMN usage TEXT;
+CREATE TABLE IF NOT EXISTS permissions (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL,
+    worker TEXT NOT NULL,
+    orchestrator TEXT NOT NULL,
+    project TEXT NOT NULL DEFAULT '',
+    card TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'pending',
+    decided_by TEXT,
+    asked_at TEXT NOT NULL,
+    decided_at TEXT,
+    tg_message_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS permissions_state ON permissions (state);
+""",
 ]
 
 
