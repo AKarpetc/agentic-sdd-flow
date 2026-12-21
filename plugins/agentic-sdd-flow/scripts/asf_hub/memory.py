@@ -108,6 +108,7 @@ CREATE TRIGGER IF NOT EXISTS records_tri_au AFTER UPDATE OF text ON records BEGI
     INSERT INTO records_tri(rowid, text) VALUES (new.id, new.text);
 END;
 """
+REBUILD_TRIGRAM = "INSERT INTO records_tri(records_tri) VALUES ('rebuild');"
 
 DROP_TRIGRAM_TRIGGERS = """
 DROP TRIGGER IF EXISTS records_tri_ai;
@@ -255,9 +256,7 @@ class Memory:
             self.db.executescript(DROP_TRIGRAM_TRIGGERS)
             self.has_trigram = False
             return
-        self.db.executescript(TRIGRAM)
-        if not indexed:
-            self.db.execute("INSERT INTO records_tri(records_tri) VALUES ('rebuild')")
+        self.db.executescript("BEGIN;" + TRIGRAM + ("" if indexed else REBUILD_TRIGRAM) + "COMMIT;")
         self.has_trigram = True
 
     def _now(self) -> str:
@@ -465,15 +464,15 @@ class Memory:
     def forget(self, record_id: int, reason: str, by: str, owner: bool = False, scope: Scope | None = None) -> dict:
         """Archives an active record; the owner's only with owner=True; with a scope, only a record of it or of
         the user."""
-        record = self.get(record_id)
-        if not record:
-            raise MemoryStoreError(f"no memory record #{record_id}")
-        self._guard_owner(record, owner)
-        if scope is not None and not in_scope(record, scope):
-            raise MemoryStoreError(f"record #{record_id} belongs to another repository")
-        if record["status"] != "active":
-            raise MemoryStoreError(f"#{record_id} is already {record['status']}")
         with self.tx() as db:
+            record = self.get(record_id)
+            if not record:
+                raise MemoryStoreError(f"no memory record #{record_id}")
+            self._guard_owner(record, owner)
+            if scope is not None and not in_scope(record, scope):
+                raise MemoryStoreError(f"record #{record_id} belongs to another repository")
+            if record["status"] != "active":
+                raise MemoryStoreError(f"#{record_id} is already {record['status']}")
             db.execute("UPDATE records SET status = 'archived' WHERE id = ?", (int(record_id),))
             self.journal("FORGET", by, str(reason or ""), record_id=int(record_id), before={str(record_id): record},
                          after=self.get(record_id))

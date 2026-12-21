@@ -79,6 +79,15 @@ def _flag(tokens: list[str], names: tuple[str, ...]) -> str:
     return ""
 
 
+def _head(tokens: list[str]) -> tuple[str, ...]:
+    """The command and its subcommand, past a repo option that gh and glab take before the subcommand."""
+    rest = tokens[1:]
+    if tokens[0] in ("gh", "glab"):
+        while rest and (rest[0] in REPO_FLAGS or rest[0].startswith("--repo=")):
+            rest = rest[2:] if rest[0] in REPO_FLAGS else rest[1:]
+    return (tokens[0], *rest[:2])
+
+
 def _mr(repo: str, branch: str, tool: str) -> dict:
     return {"key": f"mr-create:{repo}:{branch}", "kind": "mr-create", "target": f"{repo} {branch}", "tool": tool}
 
@@ -99,7 +108,7 @@ def _command(command: str, cwd: str) -> dict | None:
         if tokens[0] == "cd" and len(tokens) > 1:
             here = tokens[1] if os.path.isabs(tokens[1]) else os.path.join(here, tokens[1])
             continue
-        head = tuple(tokens[:3])
+        head = _head(tokens)
         if head in MR_CREATE:
             repo = _flag(tokens, REPO_FLAGS) or repo_id(here)
             return _mr(repo, _flag(tokens, BRANCH_FLAGS) or current_branch(here) or NO_BRANCH, "cli")

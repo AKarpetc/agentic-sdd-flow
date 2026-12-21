@@ -201,6 +201,9 @@ class TrigramChangeTest(unittest.TestCase):
         mem = self.open(trigram=False)
         self.assertEqual(self.tri_triggers(mem), [])
         self.assertFalse(mem.has_trigram)
+        with mem.tx():
+            rid = mem.insert_record("Tests need Docker", "semantic", SHOP, "agent:w0", 0.7)
+        self.assertEqual(mem.get(rid)["text"], "Tests need Docker")
 
 
 class BuiltinNameTest(unittest.TestCase):

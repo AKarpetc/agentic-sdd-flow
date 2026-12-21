@@ -42,6 +42,8 @@ def main() -> int:
             elif event in ("PostToolUse", "PostToolUseFailure"):
                 ok = event == "PostToolUse"
                 output = payload.get("tool_response") if ok else payload.get("error")
+                if isinstance(output, dict) and output.get("isError") is True:
+                    ok = False
                 if isinstance(output, dict) and isinstance(output.get("stdout"), str):
                     output = output["stdout"]
                 effects.finish(hub, effect["key"] if effect else None, ok,
