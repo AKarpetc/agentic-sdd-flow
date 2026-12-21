@@ -506,6 +506,14 @@ class Hub:
                            [(name, r["id"], self._now()) for r in rows])
         return [dict(r) for r in rows]
 
+    def requeue(self, name: str, msg_id: int) -> None:
+        """The message to this session waits again for its next turn: its mode becomes queue and it is unread."""
+        name = check_name(name)
+        with self._tx() as db:
+            if db.execute("UPDATE messages SET mode = 'queue' WHERE id = ? AND recipient = ?",
+                          (int(msg_id), name)).rowcount:
+                db.execute("DELETE FROM reads WHERE session = ? AND message_id = ?", (name, int(msg_id)))
+
     def receipt(self, msg_id: int) -> list[dict]:
         """Who has read the message and when (None for reads recorded before read times were kept)."""
         return [{"session": r["session"], "at": r["at"]} for r in

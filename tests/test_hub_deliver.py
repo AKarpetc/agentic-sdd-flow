@@ -52,6 +52,13 @@ class DeliverTest(unittest.TestCase):
         self.assertIn("stop and wait for me", got["stopReason"])
         self.assertIn("stop and wait for me", got["hookSpecificOutput"]["additionalContext"])
 
+    def test_the_interrupt_is_shown_again_when_the_session_resumes(self):
+        self.post("stop and wait for me", mode="interrupt", sender="owner")
+        self.out("PostToolUse")
+        resumed = self.out("UserPromptSubmit")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("stop and wait for me", resumed)
+        self.assertIsNone(self.out("UserPromptSubmit"))
+
     def test_user_prompt_submit_delivers_every_mode(self):
         self.post("queued")
         self.post("steered", mode="steer")

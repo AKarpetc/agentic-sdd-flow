@@ -52,4 +52,5 @@ def hook_output(event: str, payload: dict, h: Hub, name: str) -> dict | None:
     if interrupt:
         out["continue"] = False
         out["stopReason"] = mask(f"Interrupted by {interrupt['sender']}: {interrupt['text']}", 300)
+        h.requeue(name, interrupt["id"])  # an ended turn may drop additionalContext; the resume shows it again
     return out
