@@ -3,6 +3,7 @@
 Claude Code runs it from a Stop hook with asyncRewake; its exit 2 wakes the session with the text on stderr."""
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import signal
@@ -67,17 +68,21 @@ def is_watcher(pid: int) -> bool:
 
 def claim_watcher(state_dir: Path, name: str, pid: int, kill: Callable[[int, int], None] = os.kill,
                   is_watcher: Callable[[int], bool] = is_watcher) -> None:
-    """Makes this process the session's only watcher: the previous one, if still a watcher, gets SIGTERM."""
+    """Makes this process the session's only watcher: the previous one, if still a watcher, gets SIGTERM.
+
+    Claims are serialised by a lock file, so two watchers started together cannot both survive."""
     state_dir.mkdir(parents=True, exist_ok=True)
     path = _pid_file(state_dir, name)
-    try:
-        previous = int(path.read_text(encoding="utf-8").strip() or 0)
-    except (OSError, ValueError):
-        previous = 0
-    if previous and previous != pid and is_watcher(previous):
-        with suppress(ProcessLookupError, PermissionError):
-            kill(previous, signal.SIGTERM)
-    path.write_text(str(pid), encoding="utf-8")
+    with open(path.with_suffix(".lock"), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            previous = int(path.read_text(encoding="utf-8").strip() or 0)
+        except (OSError, ValueError):
+            previous = 0
+        if previous and previous != pid and is_watcher(previous):
+            with suppress(ProcessLookupError, PermissionError):
+                kill(previous, signal.SIGTERM)
+        path.write_text(str(pid), encoding="utf-8")
 
 
 def release_watcher(state_dir: Path, name: str, pid: int) -> None:

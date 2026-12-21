@@ -87,6 +87,23 @@ class WatchTest(unittest.TestCase):
         self.assertEqual((state / f"wake-{ORCH}.pid").read_text(encoding="utf-8"), "303")
 
 
+    def test_a_claim_waits_for_a_claim_in_progress(self):
+        import fcntl
+        import threading
+        state = self.dir / "state"
+        state.mkdir()
+        done = threading.Event()
+        with open(state / f"wake-{ORCH}.lock", "w", encoding="utf-8") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            worker = threading.Thread(target=lambda: (wake.claim_watcher(state, ORCH, 404, kill=lambda p, s: None,
+                                                                         is_watcher=lambda p: False), done.set()))
+            worker.start()
+            self.assertFalse(done.wait(0.3))
+        worker.join(5)
+        self.assertTrue(done.is_set())
+        self.assertEqual((state / f"wake-{ORCH}.pid").read_text(encoding="utf-8"), "404")
+
+
 class ReviewFixTest(WatchTest):
     def test_a_hub_error_is_retried_until_the_deadline(self):
         from asf_hub.store import HubError
@@ -163,6 +180,11 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(out.returncode, 2)
         self.assertIn("done from w1: finished ABC-1", out.stderr)
         self.assertFalse((self.hub_dir / "state" / f"wake-{ORCH}.pid").exists())
+
+    def test_script_without_a_hub_exits_0_and_creates_none(self):
+        out = self.run_hook(ASF_HUB_SESSION=ORCH, ASF_HUB_WAKE="1")
+        self.assertEqual(out.returncode, 0)
+        self.assertFalse((self.hub_dir / "hub.db").exists())
 
     def test_script_on_a_newer_schema_exits_0(self):
         h = Hub(self.hub_dir / "hub.db")

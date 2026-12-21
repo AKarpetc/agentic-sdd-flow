@@ -23,8 +23,10 @@ def main() -> int:
         return 0
     sys.stdin.read()
     from asf_hub import wake
-    from asf_hub.store import Hub, HubError, hub_dir
+    from asf_hub.store import Hub, HubError, db_path, hub_dir
 
+    if not db_path().exists():
+        return 0
     try:
         hub = Hub(busy_timeout=BUSY_TIMEOUT)
     except (HubError, OSError) as exc:
