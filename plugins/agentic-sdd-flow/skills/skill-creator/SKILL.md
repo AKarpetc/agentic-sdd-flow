@@ -200,6 +200,14 @@ Claude reads REDLINING.md or OOXML.md only when the user needs those features.
 - **Avoid deeply nested references** - Keep references one level deep from SKILL.md. All reference files should link directly from SKILL.md.
 - **Structure longer reference files** - For files longer than 100 lines, include a table of contents at the top so Claude can see the full scope when previewing.
 
+## Skills that also run in Antigravity
+
+A project skill in `.claude/skills/<name>/SKILL.md` is listed for Antigravity by `asf-hosts`
+(docs/hosts.md). Antigravity skips it unless the YAML frontmatter has `name` equal to the folder name and a
+non-empty `description`. A skill that calls the `Workflow` tool, an `mcp__` tool or `${CLAUDE_PLUGIN_ROOT}` adds a
+`## Antigravity` section saying what to do there (`call_mcp_tool` with `ServerName` and `ToolName`, paths relative
+to the skill folder), or goes into `hosts.antigravity.skills.exclude`.
+
 ## Skill Creation Process
 
 Skill creation involves these steps:

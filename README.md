@@ -370,6 +370,13 @@ reviewer and reports per ticket; nothing is pushed. It needs an `orchestration` 
 `.claude/agentic-sdd-flow.json`. Setup, the config keys, the CLI and MCP reference and the safety rules:
 [docs/orchestrate.md](docs/orchestrate.md) ([Russian](docs/orchestrate.ru.md)).
 
+## Antigravity from the same sources
+
+`asf-hosts sync` builds what Antigravity reads from the project's `.claude/`: `.agents/skills.json` pointing at
+the Claude skills, rule symlinks in `.agents/rules/`, the pack rules, and a plugin with the project's subagents.
+The core's PostToolUse hook reruns it after every edit under `.claude/{agents,skills,rules}/`. Setup, the rule
+frontmatter both hosts read and the skill requirements: [docs/hosts.md](docs/hosts.md) ([Russian](docs/hosts.ru.md)).
+
 ## MCP servers
 
 The core's `.mcp.json` declares three servers. `asf-hub` needs no setup; the two database servers are optional and give the SQL agents live schema and plan access. Both database servers are configured to fail closed when their environment variables are unset, and every other tool keeps working either way; the SQL Server server has been observed doing so, the Postgres server has not been exercised. Point them at a development database, never production.

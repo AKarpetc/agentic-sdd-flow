@@ -353,6 +353,27 @@ class ResolveTests(ResolveCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("orchestration.trackSessions", res.stderr)
 
+    def _check_hosts(self, name, hosts):
+        self._make_pack("asf-dotnet", ["*.sln"])
+        self._write(f"{name}/App.sln", "")
+        self._write(f"{name}/.claude/agentic-sdd-flow.json", json.dumps({"hosts": hosts}))
+        return self._run(["--project-dir", os.path.join(self.tmp, name),
+                          "--packs-dir", os.path.join(self.tmp, "packs"), "--check"])
+
+    def test_check_accepts_a_valid_antigravity_block(self):
+        res = self._check_hosts("hosts-ok", {"antigravity": {
+            "dir": ".agents", "skills": {"paths": [".claude/skills"], "exclude": ["local-browser"]},
+            "packRules": ["asf-dotnet"], "agents": {"plugin": "acme-skills", "source": ".claude/agents"}}})
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_check_rejects_unknown_hosts_and_wrong_types(self):
+        res = self._check_hosts("hosts-bad", {"codex": {}, "antigravity": {
+            "skils": {}, "packRules": "asf-dotnet", "agents": {"plugin": ""}}})
+        self.assertEqual(res.returncode, 2)
+        for text in ("hosts: unknown host 'codex'", "hosts.antigravity key 'skils'", "Did you mean 'skills'",
+                     "hosts.antigravity.packRules", "hosts.antigravity.agents.plugin"):
+            self.assertIn(text, res.stderr)
+
     def test_check_rejects_branch_pattern_without_key(self):
         res = self._check_orchestration("orch-branch", {"branchPattern": "feature/main"})
         self.assertEqual(res.returncode, 2)

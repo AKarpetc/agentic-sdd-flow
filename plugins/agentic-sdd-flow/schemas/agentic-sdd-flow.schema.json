@@ -167,6 +167,41 @@
         }
       }
     },
+    "hosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Other agent hosts kept in step with the project's .claude/ sources by `asf-hosts sync` and the PostToolUse hook.",
+      "properties": {
+        "antigravity": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Antigravity: skills.json pointing at the Claude skills, rule symlinks, pack rule copies and a generated plugin with the project's subagents.",
+          "properties": {
+            "dir": { "type": "string", "description": "Customization root written by asf-hosts, relative to the project (default .agents)." },
+            "skills": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Skill directories listed in skills.json.",
+              "properties": {
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Skill directories relative to the project (default [\".claude/skills\"])." },
+                "exclude": { "type": "array", "items": { "type": "string" }, "description": "Claude-only skills Antigravity must not load; skills with a broken frontmatter are left out as well." }
+              }
+            },
+            "packRules": { "type": "array", "items": { "type": "string" }, "description": "Packs whose rules are copied into the rules folder: rules contracts always on, full texts on demand (model_decision)." },
+            "agents": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["plugin"],
+              "description": "Project subagents converted into an Antigravity plugin under ~/.gemini/config/plugins/.",
+              "properties": {
+                "plugin": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "Name of the generated Antigravity plugin." },
+                "source": { "type": "string", "description": "Subagent directory relative to the project (default .claude/agents)." }
+              }
+            }
+          }
+        }
+      }
+    },
     "handoffs": {
       "type": "object",
       "deprecated": true,

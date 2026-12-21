@@ -397,6 +397,53 @@ def check_orchestration(raw):
     return errors
 
 
+HOSTS = ("antigravity",)
+ANTIGRAVITY_KEYS = ("dir", "skills", "packRules", "agents")
+
+
+def _str_list(value):
+    return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+
+
+def check_hosts(raw):
+    """Validate the `hosts` block; an absent block is valid."""
+    if raw is None:
+        return []
+    if not isinstance(raw, dict):
+        return ["Config key 'hosts' must be a JSON object keyed by host name."]
+    errors = [f"hosts: unknown host '{name}'; known hosts are {', '.join(HOSTS)}." for name in raw if name not in HOSTS]
+    agy = raw.get("antigravity")
+    if agy is None:
+        return errors
+    if not isinstance(agy, dict):
+        return errors + ["hosts.antigravity must be a JSON object."]
+    errors += [_unknown_key_error("hosts.antigravity", key, ANTIGRAVITY_KEYS) for key in agy if key not in ANTIGRAVITY_KEYS]
+    if "dir" in agy and (not isinstance(agy["dir"], str) or not agy["dir"].strip() or os.path.isabs(agy["dir"])):
+        errors.append("hosts.antigravity.dir must be a relative directory, e.g. '.agents'.")
+    skills = agy.get("skills", {})
+    if not isinstance(skills, dict):
+        errors.append("hosts.antigravity.skills must be a JSON object with 'paths' and 'exclude'.")
+    else:
+        errors += [_unknown_key_error("hosts.antigravity.skills", key, ("paths", "exclude"))
+                   for key in skills if key not in ("paths", "exclude")]
+        errors += [f"hosts.antigravity.skills.{key} must be a list of non-empty strings."
+                   for key in ("paths", "exclude") if key in skills and not _str_list(skills[key])]
+    if "packRules" in agy and not _str_list(agy["packRules"]):
+        errors.append("hosts.antigravity.packRules must be a list of pack names, e.g. ['asf-dotnet'].")
+    agents = agy.get("agents")
+    if agents is not None:
+        if not isinstance(agents, dict):
+            errors.append("hosts.antigravity.agents must be a JSON object with 'plugin' and optional 'source'.")
+        else:
+            errors += [_unknown_key_error("hosts.antigravity.agents", key, ("plugin", "source"))
+                       for key in agents if key not in ("plugin", "source")]
+            if not isinstance(agents.get("plugin"), str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", agents["plugin"]):
+                errors.append("hosts.antigravity.agents.plugin must be a plugin name in lower-case-with-dashes.")
+            if "source" in agents and (not isinstance(agents["source"], str) or not agents["source"].strip()):
+                errors.append("hosts.antigravity.agents.source must be a directory relative to the project.")
+    return errors
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Resolve pack, roles, commands, and extensions.")
     parser.add_argument("--project-dir", default=None, help="Target project directory (pack detection)")
@@ -443,6 +490,7 @@ def main(argv=None):
         raw_ext = cfg.get("extensions", {})
         errors = check_extensions(config_dir, raw_ext, plugin_dirs, asf_config.legacy_handoffs(cfg))
         errors += check_orchestration(cfg.get("orchestration"))
+        errors += check_hosts(cfg.get("hosts"))
         for warning in warnings:
             print(f"WARNING: {warning}", file=sys.stderr)
         if errors:

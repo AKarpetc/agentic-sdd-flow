@@ -1,5 +1,5 @@
 {
-  "description": "Injects the core contract, the overlay and the routing policy into sessions, subagents and plan-driven prompts; keeps the agent pulse for the status line; records the session's state in the hub.",
+  "description": "Injects the core contract, the overlay and the routing policy into sessions, subagents and plan-driven prompts; keeps the agent pulse for the status line; records the session's state in the hub; keeps the Antigravity copies of .claude/ in step.",
   "hooks": {
     "SessionStart": [
       {
@@ -140,6 +140,16 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/session-state.py\"",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hosts-sync-hook.py\"",
+            "timeout": 15
           }
         ]
       }

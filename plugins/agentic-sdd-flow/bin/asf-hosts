@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Antigravity copies of the project's .claude/ sources: asf-hosts sync|check [--global] [--fix].
+exec python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/asf-hosts.py" "$@"
