@@ -1,0 +1,186 @@
+"""One event model for worker logs: Claude Code transcripts and `claude -p` stream-json, Antigravity ACP streams.
+
+An event is `{at, kind, text, tool, path, id}`; kinds are prompt, message, command, edit, read, tool, subagent,
+permission, usage (with `usage`) and result."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .redact import mask
+
+MAX_TEXT = 300
+ACTIONS = ("command", "edit", "tool", "subagent", "permission")
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+READ_TOOLS = ("Read", "Grep", "Glob")
+SUBAGENT_TOOLS = ("Agent", "Task")
+ACP_KINDS = {"execute": "command", "edit": "edit", "read": "read", "delete": "edit", "move": "edit"}
+CLAUDE_USAGE = {"input": "input_tokens", "output": "output_tokens", "cacheRead": "cache_read_input_tokens",
+                "cacheWrite": "cache_creation_input_tokens"}
+ACP_USAGE = {"input": "inputTokens", "output": "outputTokens", "cacheRead": "cachedReadTokens",
+             "cacheWrite": "cachedWriteTokens"}
+
+
+def _event(kind: str, text: object, at: object = None, tool: str = "", path: str = "", id_: str = "") -> dict:
+    at = str(at)[:-1] + "+00:00" if isinstance(at, str) and at.endswith("Z") else at
+    return {"at": at or None, "kind": kind, "text": mask(" ".join(str(text or "").split()), MAX_TEXT),
+            "tool": tool, "path": path, "id": id_}
+
+
+def _usage(raw: dict, names: dict) -> dict:
+    return {key: int(raw.get(field) or 0) for key, field in names.items()}
+
+
+def _lines(path: Path) -> list[dict]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            raw = handle.readlines()
+    except OSError:
+        return []
+    out = []
+    for line in raw:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    return out
+
+
+def _claude_tool(block: dict, at: object) -> dict:
+    name, args = str(block.get("name") or ""), block.get("input")
+    if not isinstance(args, dict):
+        args = {}
+    tid = str(block.get("id") or "")
+    if name == "Bash":
+        return _event("command", args.get("command"), at, name, id_=tid)
+    if name in EDIT_TOOLS:
+        target = str(args.get("file_path") or args.get("notebook_path") or "")
+        return _event("edit", target, at, name, target, tid)
+    if name in READ_TOOLS:
+        target = str(args.get("file_path") or args.get("path") or "")
+        return _event("read", target or args.get("pattern"), at, name, target, tid)
+    if name in SUBAGENT_TOOLS:
+        return _event("subagent", args.get("description") or args.get("subagent_type"), at, name, id_=tid)
+    return _event("tool", name, at, name, id_=tid)
+
+
+def _read_claude(entries: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    seen: set = set()
+    usage: dict[tuple, dict] = {}  # one usage event per message, updated by its later lines
+    for e in entries:
+        kind, at, message = e.get("type"), e.get("timestamp"), e.get("message")
+        if e.get("isSidechain") or e.get("isMeta"):
+            continue
+        if kind == "user" and isinstance(message, dict):
+            content = message.get("content")
+            if isinstance(content, str):
+                out.append(_event("prompt", content, at))
+            elif isinstance(content, list):
+                texts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+                if texts:
+                    out.append(_event("prompt", " ".join(str(t) for t in texts), at))
+        elif kind == "assistant" and isinstance(message, dict):
+            key = (message.get("id"), e.get("requestId"))
+            if isinstance(message.get("usage"), dict):
+                if key not in usage:
+                    usage[key] = dict(_event("usage", "", at))
+                    out.append(usage[key])
+                usage[key]["usage"] = _usage(message["usage"], CLAUDE_USAGE)
+            for block in message.get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                mark = (key, block.get("id") or json.dumps(block, sort_keys=True))
+                if mark in seen:
+                    continue
+                seen.add(mark)
+                if block.get("type") == "text":
+                    out.append(_event("message", block.get("text"), at))
+                elif block.get("type") == "tool_use":
+                    out.append(_claude_tool(block, at))
+        elif kind == "result":
+            out.append(_event("result", e.get("result") or e.get("subtype"), at))
+    return out
+
+
+def _read_acp(entries: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    chunks: dict[str, dict] = {}
+    calls: set = set()
+    turn: dict | None = None
+    for e in entries:
+        method, params = e.get("method"), e.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        if method == "session/prompt":
+            text = " ".join(str(p.get("text") or "") for p in params.get("prompt") or [] if isinstance(p, dict))
+            out.append(_event("prompt", text))
+        elif method == "session/request_permission":
+            call = params.get("toolCall")
+            if not isinstance(call, dict):
+                call = {}
+            out.append(_event("permission", call.get("title") or call.get("name")))
+        elif method == "session/update":
+            update = params.get("update")
+            if not isinstance(update, dict):
+                update = {}
+            kind = update.get("sessionUpdate")
+            if kind == "agent_message_chunk":
+                mid = str(update.get("messageId") or len(out))
+                piece = str((update.get("content") or {}).get("text") or "")
+                if mid in chunks:
+                    chunks[mid]["raw"] += piece
+                    chunks[mid]["text"] = mask(" ".join(chunks[mid]["raw"].split()), MAX_TEXT)
+                else:
+                    chunks[mid] = dict(_event("message", piece), raw=piece)
+                    out.append(chunks[mid])
+            elif kind in ("tool_call", "tool_call_update") and update.get("toolCallId") not in calls:
+                calls.add(update.get("toolCallId"))
+                mapped = ACP_KINDS.get(str(update.get("kind") or ""), "tool")
+                raw = update.get("rawInput")
+                if not isinstance(raw, dict):
+                    raw = {}
+                where = next((str(loc.get("path")) for loc in update.get("locations") or []
+                              if isinstance(loc, dict) and loc.get("path")), "")
+                text = raw.get("CommandLine") if mapped == "command" else (where or update.get("title"))
+                out.append(_event(mapped, text or update.get("title"), tool=str(update.get("name") or ""),
+                                  path=where, id_=str(update.get("toolCallId") or "")))
+            elif kind == "usage_update":
+                turn_usage = ((update.get("_meta") or {}).get("antigravity") or {}).get("turnUsage")
+                if isinstance(turn_usage, dict):
+                    turn = turn_usage
+        elif "result" in e and isinstance(e.get("result"), dict) and "stopReason" in e["result"]:
+            final = e["result"].get("usage") if isinstance(e["result"].get("usage"), dict) else turn
+            if final:
+                out.append(dict(_event("usage", ""), usage=_usage(final, ACP_USAGE)))
+            turn = None
+            out.append(_event("result", e["result"].get("stopReason")))
+    if turn:
+        out.append(dict(_event("usage", ""), usage=_usage(turn, ACP_USAGE)))
+    for event in out:
+        event.pop("raw", None)
+    return out
+
+
+def read(path: Path | str) -> list[dict]:
+    """The events of a worker log or transcript, in order; an unreadable file has none."""
+    entries = _lines(Path(path))
+    if not entries:
+        return []
+    return _read_acp(entries) if "jsonrpc" in entries[0] else _read_claude(entries)
+
+
+def usage_total(events: list[dict]) -> dict:
+    """Tokens of all `usage` events: input, output, cacheRead, cacheWrite."""
+    total = {key: 0 for key in CLAUDE_USAGE}
+    for event in events:
+        for key, value in (event.get("usage") or {}).items():
+            total[key] += value
+    return total
+
+
+def last_action(events: list[dict]) -> dict | None:
+    """The latest command, edit, tool call, subagent or permission request."""
+    return next((e for e in reversed(events) if e["kind"] in ACTIONS), None)

@@ -129,6 +129,9 @@ agy acp --add-dir ~/.agentic-sdd-flow/agy-gate/<project>
 запуска, кладёт текущий шаг воркера в его статус в хабе (не чаще раза в минуту), а расход токенов — в запуск
 (`asf-hub runs --json`, поле `usage`).
 
+Логи воркеров обоих инструментов читаются в одну модель событий (`asf-hub events`), и по ней супервизор записывает
+расход запуска (`runs.usage`: `input`, `output`, `cacheRead`, `cacheWrite`).
+
 `asf-hub tell` работающему воркеру публикует запрос, который он прочтёт между шагами; завершившемуся воркеру —
 продолжает тот же разговор с этим указанием (`--resume` у Claude, `session/load` у Antigravity). Воркера, в логе которого нет id разговора, продолжить
 нельзя: запустите его заново через `asf-hub dispatch`.
@@ -241,7 +244,8 @@ ASF_BOT_PASSWORD=<пароль для действующих команд; бе�
 | `asf-hub supervise RUN_ID` | ведёт одного воркера до выхода; запускается из `dispatch` |
 | `asf-hub wait --as NAME [--timeout 30m] [--kinds question,done]` | ждёт личного сообщения этих видов (по умолчанию все, кроме `update`) |
 | `asf-hub runs [--orchestrator NAME] [--limit 50]` | последние запуски воркеров с путями к логам |
-| `asf-hub team --as ORCH` | ваши воркеры: последний запуск, состояние в хабе, последний шаг, отчёт |
+| `asf-hub team --as ORCH` | ваши воркеры: последний запуск, состояние в хабе, последний шаг, отчёт, последнее действие и токены по логу |
+| `asf-hub events RUN_ID\|PATH [--kinds K,…] [--limit N]` | события воркера из его лога или транскрипта Claude Code в одной модели: `prompt`, `message`, `command`, `edit`, `read`, `tool`, `subagent`, `permission`, `usage`, `result` |
 | `asf-hub tell WORKER --as ORCH [--now] "text"` | указание воркеру: работающему (`steer`; `--now` — `interrupt`) или завершившемуся |
 | `asf-hub permits [--project P]` | открытые запросы прав воркеров |
 | `asf-hub permit ID allow\|deny --as NAME` | ответ на запрос; решает первый ответ |

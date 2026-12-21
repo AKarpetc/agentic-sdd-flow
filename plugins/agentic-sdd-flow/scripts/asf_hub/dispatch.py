@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import acp, permits
+from . import acp, events, permits
 from .store import CLAIM_TTL, OWNER, Hub, HubError, age_text, check_name, hub_dir, local_time
 
 TOOLS = ("claude", "antigravity")
@@ -422,11 +422,20 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
             for p in permits.pending(h):
                 if p["run_id"] == run_id:
                     permits.close(h, p["id"], "worker exited")
+    record_usage(h, run_id)
     stopped = run_row(h, run_id)["state"] == "stopped"
     h.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = COALESCE(?, conversation) "
                  "WHERE id = ?", ("stopped" if stopped else "exited", code, _now(h), conversation_id(log), run_id))
     _finish(h, run, code, "stopped" if stopped else None)
     return code
+
+
+def record_usage(h: Hub, run_id: int) -> None:
+    """The run's token use, read from its log in the common event model."""
+    run = run_row(h, run_id)
+    total = events.usage_total(events.read(Path(run["log"]))) if run.get("log") else {}
+    if any(total.values()):
+        h.db.execute("UPDATE runs SET usage = ? WHERE id = ?", (json.dumps(total), run_id))
 
 
 def _finish(h: Hub, run: dict, code: int, why: str | None) -> None:
@@ -517,7 +526,9 @@ def team(h: Hub, orchestrator: str) -> list[dict]:
         told = h.db.execute("SELECT * FROM messages WHERE recipient = ? AND kind = 'request' ORDER BY id DESC LIMIT 1",
                             (r["name"],)).fetchone()
         read = [x for x in h.receipt(told["id"]) if x["session"] == r["name"]] if told else []
-        out.append({**r, "hub_state": s.get("state", ""), "hub_status": s.get("status", ""),
+        log = events.read(Path(r["log"])) if r.get("log") else []
+        out.append({**r, "last_action": events.last_action(log), "tokens": events.usage_total(log),
+                    "hub_state": s.get("state", ""), "hub_status": s.get("status", ""),
                     "age_min": s.get("age_min"), "last_message": dict(last) if last else None,
                     "last_instruction": dict(told) if told else None,
                     "instruction_read_at": read[0]["at"] if read else None})
@@ -531,6 +542,11 @@ def team_line(t: dict) -> str:
                                                else t["state"])
     last = f"\n    last step: {t['last_message']['text'][:200]}" if t["last_message"] else ""
     report = f"\n    report: {t['report']}" if t["report"] and Path(t["report"]).exists() else ""
+    if t.get("last_action"):
+        report += f"\n    last action: {t['last_action']['kind']} {t['last_action']['text']}"
+    tokens = t.get("tokens") or {}
+    if any(tokens.values()):
+        report += f"\n    tokens in {tokens['input']} / out {tokens['output']} (cache read {tokens['cacheRead']})"
     told = t.get("last_instruction")
     if told:
         when = local_time(t["instruction_read_at"], "%H:%M") if t.get("instruction_read_at") else ""

@@ -128,6 +128,9 @@ The Antigravity worker speaks the Agent Client Protocol with its supervisor: the
 message to the run's log, puts the worker's current step in its hub status (at most once a minute) and its token
 usage on the run (`asf-hub runs --json`, field `usage`).
 
+Worker logs of both tools read into one event model (`asf-hub events`), and the supervisor records the run's tokens
+from it (`runs.usage`: `input`, `output`, `cacheRead`, `cacheWrite`).
+
 `asf-hub tell` to a running worker posts a request it reads between steps; to a finished worker it resumes the same
 conversation with the instruction (`--resume` for Claude, `session/load` for Antigravity). A worker whose log holds no conversation id cannot be resumed:
 start it again with `asf-hub dispatch`.
@@ -240,7 +243,8 @@ time).
 | `asf-hub supervise RUN_ID` | run one worker to its exit; `dispatch` starts it |
 | `asf-hub wait --as NAME [--timeout 30m] [--kinds question,done]` | block until a personal message of these kinds arrives (default: every kind but `update`) |
 | `asf-hub runs [--orchestrator NAME] [--limit 50]` | recent worker runs with their log paths |
-| `asf-hub team --as ORCH` | your workers: latest run, hub state, last step, report |
+| `asf-hub team --as ORCH` | your workers: latest run, hub state, last step, last action and tokens from the log, report |
+| `asf-hub events RUN_ID\|PATH [--kinds K,…] [--limit N]` | a worker's events from its log or a Claude Code transcript in one model: `prompt`, `message`, `command`, `edit`, `read`, `tool`, `subagent`, `permission`, `usage`, `result` |
 | `asf-hub tell WORKER --as ORCH [--now] "text"` | instruct a worker, running (`steer`; `--now`: `interrupt`) or finished |
 | `asf-hub permits [--project P]` | open permission requests of workers |
 | `asf-hub permit ID allow\|deny --as NAME` | answer one; the first answer wins |

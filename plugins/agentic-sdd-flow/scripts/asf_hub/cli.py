@@ -14,7 +14,7 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import bot, brief, dispatch, importer, mcp, orchestrator, permits, store, ui
+from . import bot, brief, dispatch, events, importer, mcp, orchestrator, permits, store, ui
 from .store import Hub, HubBusy, HubError, local_time
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -78,6 +78,21 @@ def _join(hub: Hub, args: argparse.Namespace) -> int:
 def _post(hub: Hub, args: argparse.Namespace) -> int:
     m = hub.post(need_name(args, "post"), " ".join(args.text), args.to, args.project, args.kind, args.ref, args.mode)
     emit(args, m, [store.message_line(m)])
+    return 0
+
+
+@uses_hub
+def _events(hub: Hub, args: argparse.Namespace) -> int:
+    target = args.target
+    if target.isdigit():
+        target = dispatch.run_row(hub, int(target))["log"]
+    rows = events.read(Path(target))
+    if args.kinds:
+        keep = {k.strip() for k in args.kinds.split(",")}
+        rows = [e for e in rows if e["kind"] in keep]
+    rows = rows[-args.limit:] if args.limit else rows
+    emit(args, rows, [f"{local_time(e['at'], '%H:%M:%S') if e['at'] else '':8}  {e['kind']}  {e['text']}"
+                      for e in rows], "no events")
     return 0
 
 
@@ -391,6 +406,10 @@ def register(sub: argparse._SubParsersAction) -> None:
     c.add_argument("--mode", default="queue", choices=store.MODES,
                    help="when a running recipient gets it: queue (turn's edge), steer (next tool call), "
                         "interrupt (ends its turn; human senders only)")
+    c = command(sub, "events", "a worker's events from its log or a transcript: events RUN_ID|PATH", _events)
+    c.add_argument("target", help="a run id from asf-hub runs, or the path of a log or Claude Code transcript")
+    c.add_argument("--kinds", help="comma-separated: prompt,message,command,edit,read,tool,subagent,permission,usage,result")
+    c.add_argument("--limit", type=int, default=0, help="only the last N events")
     c = command(sub, "receipt", "who has read a message and when: receipt MESSAGE_ID", _receipt)
     c.add_argument("id", type=int)
     c = command(sub, "read", "unread messages for the session (personal and broadcast), marked read; --all adds history",
