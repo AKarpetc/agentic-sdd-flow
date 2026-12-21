@@ -1,0 +1,89 @@
+"""Hub brief: who needs the owner, who works or went silent, failed runs and locks, in a few lines."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from . import dispatch
+from .store import STATES, Hub
+
+MAX_CHARS = 1500
+MAX_ROWS = 6
+STATUS_WIDTH = 70
+SILENT = timedelta(minutes=10)
+FAILED_WINDOW = timedelta(hours=24)
+ATTENTION = ("blocked", "waiting")
+FAILED = ("failed", "lost", "stopped")
+
+
+def _minutes(hub: Hub, iso: str | None) -> int:
+    """Whole minutes from `iso` to the hub clock; 0 when unknown."""
+    if not iso:
+        return 0
+    return max(0, int((hub.clock() - datetime.fromisoformat(iso)).total_seconds() // 60))
+
+
+def collect(hub: Hub) -> dict:
+    """The brief as data: state counts of live sessions, those needing the owner, working ones, runs, locks."""
+    live = [s for s in hub.sessions() if s["state"] != "done" and s["presence"] != "lost"]
+    counts = {state: n for state in STATES if (n := sum(1 for s in live if s["state"] == state))}
+    attention = sorted((s for s in live if s["state"] in ATTENTION),
+                       key=lambda s: (ATTENTION.index(s["state"]), s["status_at"] or ""))
+    working = [s for s in live if s["state"] == "working"]
+    runs = dispatch.runs(hub, limit=200)
+    since = hub.clock() - FAILED_WINDOW
+    failed = [r for r in runs if r["state"] in FAILED
+              and r["ended_at"] and datetime.fromisoformat(r["ended_at"]) >= since]
+    return {
+        "counts": counts,
+        "hidden": len(hub.sessions()) - len(live),
+        "attention": [{"name": s["name"], "state": s["state"], "status": s["status"], "task": s["task"],
+                       "minutes": _minutes(hub, s["status_at"])} for s in attention],
+        "working": [{"name": s["name"], "task": s["task"], "minutes": s["age_min"],
+                     "silent": s["age_min"] >= SILENT.total_seconds() // 60} for s in working],
+        "runs_alive": sum(1 for r in runs if r["alive"]),
+        "failed_runs": [{"id": r["id"], "name": r["name"], "state": r["state"], "exit_code": r["exit_code"],
+                         "card": r["card"]} for r in failed],
+        "locks": len(hub.locks()),
+    }
+
+
+def _cut(text: str, width: int = STATUS_WIDTH) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+def _section(title: str, rows: list[str]) -> list[str]:
+    if not rows:
+        return []
+    shown = rows[:MAX_ROWS]
+    more = [f"  +{len(rows) - MAX_ROWS} more"] if len(rows) > MAX_ROWS else []
+    return [title, *shown, *more]
+
+
+def lines(data: dict) -> list[str]:
+    """The brief as text for a terminal or a chat message, at most MAX_CHARS long."""
+    if not data["counts"] and not data["failed_runs"] and not data["runs_alive"]:
+        return ["no active sessions"]
+    total = sum(data["counts"].values())
+    parts = [f"{total} sessions: " + " · ".join(f"{n} {state}" for state, n in data["counts"].items())]
+    if data["hidden"]:
+        parts.append(f"{data['hidden']} done/lost hidden")
+    parts.append(f"{data['runs_alive']} runs alive")
+    parts.append(f"{data['locks']} locks")
+    out = [" | ".join(parts)]
+    out += _section("Needs you:", [
+        f"  {'!' if s['state'] == 'blocked' else '?'} {s['name']} {s['state']} {s['minutes']} min"
+        + (f" [{_cut(s['task'], 30)}]" if s["task"] else "") + (f" — {_cut(s['status'])}" if s["status"] else "")
+        for s in data["attention"]])
+    out += _section("Working:", [
+        f"  {s['name']}" + (f" [{_cut(s['task'], 30)}]" if s["task"] else "")
+        + (f" silent {s['minutes']} min" if s["silent"] else "")
+        for s in data["working"]])
+    out += _section("Failed runs (24 h):", [
+        f"  #{r['id']} {r['name']} {r['card']} {r['state']}"
+        + (f", code {r['exit_code']}" if r["exit_code"] is not None else "")
+        for r in data["failed_runs"]])
+    text = "\n".join(out)
+    if len(text) > MAX_CHARS:
+        text = text[:MAX_CHARS - 1] + "…"
+    return text.split("\n")

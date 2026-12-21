@@ -115,8 +115,8 @@ mention anything stuck, re-arm.
 
 ## 7. While it runs
 
-- "status?" → `asf-hub team --as <orch>`, shown as one table: worker, tool, key, hub state, last step,
-  process.
+- "status?" → `asf-hub brief`, shown as it prints: who needs the owner and why, who works or went silent,
+  failed runs. `asf-hub team --as <orch>` only when asked for every worker's last step.
 - An instruction for a worker → `asf-hub tell <worker> --as <orch> "<text>"`: a running worker reads it
   between steps, a finished one resumes its conversation.
 - Stop a worker → `asf-hub stop <worker> --as <orch>`.

@@ -138,6 +138,7 @@ time).
 | `asf-hub post --as NAME [--to X\|all] [--kind K] [--ref R] "text"` | send a message (`--ref`: a ticket, a document path or a branch) |
 | `asf-hub read --as NAME [--all] [--project P]` | your unread messages, personal and broadcast, then marks them read; `--all` adds history |
 | `asf-hub who` | every session with presence, status and last seen |
+| `asf-hub brief` | a few lines: sessions that need you (blocked, waiting) with the reason, working and silent (> 10 min) ones, runs failed in 24 h, live runs and locks; at most 1 500 characters |
 | `asf-hub sessions [NAME]` | every session, or one |
 | `asf-hub claim KEY --as NAME [--ttl 2h] [--note N]` | take a lock or extend your own |
 | `asf-hub release KEY --as NAME [--force]` | release your lock; `--force` releases another session's |
@@ -162,7 +163,7 @@ worktree `<worktreeRoot or the repository's parent>/<repo>-<KEY>`, branch from `
 
 The core's `.mcp.json` declares the `asf-hub` server (`python3 <plugin>/scripts/asf-hub.py mcp`), so every Claude
 Code session with the plugin has it. Its tools: `hub_join`, `hub_read`, `hub_post`, `hub_set_status`,
-`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`. A tool call without a session name uses
+`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`, `hub_brief`. A tool call without a session name uses
 `ASF_HUB_SESSION`; workers launched by `dispatch` get it set to their name. To give Antigravity or Codex the same
 tools, register that command in their MCP settings with the absolute path of your checkout.
 

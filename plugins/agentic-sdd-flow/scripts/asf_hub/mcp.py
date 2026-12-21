@@ -9,7 +9,7 @@ import sys
 from collections.abc import Callable
 from typing import Any, BinaryIO, TextIO
 
-from . import store
+from . import brief, store
 from .store import Hub, HubError
 
 SERVER_INFO = {"name": "asf-hub", "version": "1.0.0"}
@@ -77,6 +77,11 @@ TOOLS: list[dict] = [
      "props": {"name": NAME, "key": {"type": "string"}, "force": {"type": "boolean"}},
      "required": ["name", "key"]},
     {"name": "hub_locks", "description": "List active locks: key, holder, expiry, note.",
+     "props": {}, "required": []},
+    {"name": "hub_brief",
+     "description": "A few lines for the owner: sessions that need them (blocked, waiting) with the reason, "
+                    "working and silent ones, runs failed in 24 h, live runs and locks. Prefer it to hub_who and "
+                    "hub_read when asked what is going on.",
      "props": {}, "required": []},
 ]
 TOOL_NAMES = tuple(t["name"] for t in TOOLS)
@@ -154,6 +159,8 @@ class Server:
             return _dump(h.sessions())
         if name == "hub_locks":
             return _dump(h.locks())
+        if name == "hub_brief":
+            return "\n".join(brief.lines(brief.collect(h)))
         return _dump(h.sessions(_str(args, "name")))  # hub_get_status
 
     def handle(self, message: Any) -> dict | None:

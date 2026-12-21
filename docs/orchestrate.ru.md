@@ -139,6 +139,7 @@ Claude — продолжает тот же разговор с этим ука�
 | `asf-hub post --as NAME [--to X\|all] [--kind K] [--ref R] "text"` | отправляет сообщение (`--ref`: тикет, путь к документу или ветка) |
 | `asf-hub read --as NAME [--all] [--project P]` | ваши непрочитанные сообщения, личные и общие, и отмечает их прочитанными; `--all` добавляет историю |
 | `asf-hub who` | все сессии с присутствием, статусом и временем, когда их видели |
+| `asf-hub brief` | несколько строк: сессии, которым нужен владелец (blocked, waiting), с причиной, работающие и замолчавшие (> 10 мин), запуски, упавшие за 24 ч, живые запуски и замки; не длиннее 1 500 символов |
 | `asf-hub sessions [NAME]` | все сессии или одна |
 | `asf-hub claim KEY --as NAME [--ttl 2h] [--note N]` | берёт блокировку или продлевает свою |
 | `asf-hub release KEY --as NAME [--force]` | снимает вашу блокировку; `--force` снимает чужую |
@@ -163,7 +164,7 @@ worktree `<worktreeRoot или родитель репозитория>/<repo>-<
 
 `.mcp.json` ядра объявляет сервер `asf-hub` (`python3 <plugin>/scripts/asf-hub.py mcp`), поэтому он есть в каждой
 сессии Claude Code с плагином. Его инструменты: `hub_join`, `hub_read`, `hub_post`, `hub_set_status`,
-`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`. Вызов инструмента без имени сессии берёт
+`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`, `hub_brief`. Вызов инструмента без имени сессии берёт
 `ASF_HUB_SESSION`; воркерам, запущенным через `dispatch`, он задан их именем. Чтобы дать те же инструменты
 Antigravity или Codex, зарегистрируйте эту команду в их настройках MCP с абсолютным путём к вашему клону.
 

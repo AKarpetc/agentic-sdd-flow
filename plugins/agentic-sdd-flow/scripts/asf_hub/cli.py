@@ -14,7 +14,7 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import dispatch, importer, mcp, store, ui
+from . import brief, dispatch, importer, mcp, store, ui
 from .store import Hub, HubBusy, HubError
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -114,6 +114,13 @@ def _sessions(hub: Hub, args: argparse.Namespace) -> int:
     _touch(hub, args)
     rows = hub.sessions(args.name)
     emit(args, rows, [store.session_line(s) for s in rows], "no sessions")
+    return 0
+
+
+@uses_hub
+def _brief(hub: Hub, args: argparse.Namespace) -> int:
+    data = brief.collect(hub)
+    emit(args, data, brief.lines(data))
     return 0
 
 
@@ -313,6 +320,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     c.add_argument("--all", action="store_true")
     c.add_argument("--project")
     command(sub, "who", "every session: online / away / lost (> 2 h), status, last seen", _who)
+    command(sub, "brief", "a few lines: who needs you and why, who works or went silent, failed runs, locks", _brief)
     c = command(sub, "sessions", "every session, or one: sessions [NAME]", _sessions)
     c.add_argument("name", nargs="?")
     c = command(sub, "status", 'status --as NAME [--state S] [--text "what I do"] sets yours; status [NAME] reads one',
