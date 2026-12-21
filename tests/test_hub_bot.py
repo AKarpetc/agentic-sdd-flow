@@ -349,6 +349,39 @@ class NowTest(BotCase):
         self.assertEqual((m["mode"], m["text"], m["sender"]), ("interrupt", "stop, wrong branch", "owner"))
 
 
+
+class SmallFixesTest(BotCase):
+    def add_run(self, project: str, state: str = "starting") -> dict:
+        cur = self.hub.db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, cwd, argv, started_at, "
+                                  "state) VALUES ('w9', 'antigravity', 'orch', ?, 'ABC-9', '/w', '[]', ?, ?)",
+                                  (project, T0.isoformat(), state))
+        return dict(self.hub.db.execute("SELECT * FROM runs WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+    def test_a_sticker_while_locked_is_not_a_password_attempt(self):
+        for _ in range(bot.MAX_FAILS):
+            self.tg.message("")
+            self.bot.poll_once(timeout=0)
+        self.say("s3cret")
+        self.assertTrue(self.bot._unlocked())
+
+    def test_a_strangers_button_press_is_answered_with_nothing(self):
+        self.tg.press("perm:1:allow", chat=555)
+        self.bot.poll_once(timeout=0)
+        self.assertEqual([p["text"] for m, p in self.tg.calls if m == "answerCallbackQuery"], [""])
+
+    def test_a_project_bot_still_sends_a_request_with_no_project(self):
+        acme = bot.Bot(self.hub, bot.Settings(token="t", owner_chat=OWNER_CHAT, password="p", name="acme",
+                                               projects=["Acme"]), api=self.tg, launcher=lambda: "x")
+        acme.poll_once(timeout=0)
+        permits.ask(self.hub, self.add_run(""), "git push origin HEAD")
+        acme.poll_once(timeout=0)
+        self.assertTrue(any(text.startswith("🔐") for text in self.tg.sent()))
+
+    def test_polls_are_short_while_a_worker_runs_so_requests_reach_telegram_fast(self):
+        self.assertEqual(self.bot.poll_timeout(), bot.POLL_TIMEOUT)
+        self.add_run("acme", state="running")
+        self.assertEqual(self.bot.poll_timeout(), bot.SHORT_POLL)
+
 class SettingsTest(unittest.TestCase):
     def test_settings_come_from_the_environment_then_the_env_file(self):
         with tempfile.TemporaryDirectory() as tmp:

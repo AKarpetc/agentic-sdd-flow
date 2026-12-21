@@ -24,6 +24,7 @@ from .store import OWNER, Hub, HubError, hub_dir, local_time
 
 API = "https://api.telegram.org"
 POLL_TIMEOUT = 25
+SHORT_POLL = 3
 CHUNK = 4000
 WINDOW = timedelta(hours=4)
 LOCKOUT = timedelta(hours=1)
@@ -159,8 +160,15 @@ class Bot:
         for start in range(0, len(text), CHUNK):
             self.api("sendMessage", {"chat_id": self.settings.owner_chat, "text": text[start:start + CHUNK]})
 
-    def poll_once(self, timeout: int = POLL_TIMEOUT) -> int:
+    def poll_timeout(self) -> int:
+        """Short while a worker runs, so its permission request is not held behind a long poll."""
+        alive = self.hub.db.execute("SELECT 1 FROM runs WHERE state IN ({}) LIMIT 1".format(  # noqa: S608
+            ", ".join("?" * len(dispatch.ALIVE_STATES))), dispatch.ALIVE_STATES).fetchone()
+        return SHORT_POLL if alive else POLL_TIMEOUT
+
+    def poll_once(self, timeout: int | None = None) -> int:
         """One getUpdates round, then notifications; returns how many updates it handled."""
+        timeout = self.poll_timeout() if timeout is None else timeout
         offset = int(self._get("offset") or 0)
         updates = self.api("getUpdates", {"offset": offset + 1, "timeout": timeout,
                                           "allowed_updates": self.allowed_updates()}) or []
@@ -189,6 +197,8 @@ class Bot:
         if chat != self.settings.owner_chat:
             self._stranger(chat)
             return
+        if not text:
+            return
         if not text.startswith("/"):
             self._plain(msg, text)
             return
@@ -215,6 +225,7 @@ class Bot:
     def button(self, query: dict) -> None:
         """A press on a permission request's button: Deny at once, Allow inside the password window."""
         if (query.get("from") or {}).get("id") != self.settings.owner_chat:
+            self.api("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": ""})
             return
         found = BUTTON_RE.match(str(query.get("data") or ""))
         if not found:
@@ -355,7 +366,7 @@ class Bot:
         self._set("init", "1")
         if lines:
             self.send("\n".join(lines))
-        self._notify_permissions(list(keep) or None)
+        self._notify_permissions([*keep, ""] if keep else None)
 
     def _notify_permissions(self, projects: list[str] | None) -> None:
         """Each new request once with Allow/Deny buttons; once decided anywhere, its message shows the outcome."""
