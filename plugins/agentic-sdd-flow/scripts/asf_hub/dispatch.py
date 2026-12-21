@@ -492,7 +492,8 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
                 plan_relay = {"at": settings["at"], "prompt": relay.HANDOFF_PROMPT.format(path=link.handoff),
                               "timeout": parse_ttl(str(settings.get("handoffTimeout") or "10m")).total_seconds()} \
                     if settings and link else None
-                code = acp.drive(h, run_row(h, run_id), proc, launch, out, relay=plan_relay)
+                code = acp.drive(h, run_row(h, run_id), proc, launch, out,
+                                 **({"relay": plan_relay} if plan_relay else {}))
                 if code == acp.RELAYED and settings and link:
                     share = relay.fill(events.context(log), settings["window"]) or float(settings["at"])
                     if not relay.handoff_done(h, link):
