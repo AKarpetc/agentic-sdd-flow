@@ -299,7 +299,7 @@ needs several windows runs to the end without you. The supervisor, not a model, 
 
 | Tool | Context used | Window |
 |---|---|---|
-| Claude Code | the last answer's input tokens with cache read and cache write | `relay.window` by model name, `[1m]` → 1 000 000, else `default` (200 000); a log that already used more counts as 1 000 000 |
+| Claude Code | the last answer's input tokens with cache read and cache write | `relay.window` by model name: `default` 1 000 000 (Opus and Sonnet 5.5 report no window but use 1 000 000), `haiku` 200 000; a log that already used more counts as 1 000 000 |
 | Antigravity | `usage_update.used` | `usage_update.size` |
 
 At `relay.at` (default 0.7) the supervisor ends the turn at a safe point — a hub `interrupt` from `asf-hub` for Claude,
@@ -318,7 +318,7 @@ How to check) and posts `done` with that path as `ref`. The supervisor then comm
   run of its own.
 
 ```json
-"orchestration": { "relay": { "at": 0.7, "max": 5, "handoffTimeout": "10m", "window": { "default": 200000, "[1m]": 1000000 } } }
+"orchestration": { "relay": { "at": 0.7, "max": 5, "handoffTimeout": "10m", "window": { "default": 1000000, "haiku": 200000 } } }
 ```
 
 ## Memory

@@ -15,13 +15,13 @@ class RelayConfigTest(unittest.TestCase):
     def test_relay_defaults_fill_a_config_without_relay(self):
         orch = asf_config.orchestration_config({"orchestration": {}})
         self.assertEqual(orch["relay"], {"at": 0.7, "max": 5, "handoffTimeout": "10m",
-                                         "window": {"default": 200000, "[1m]": 1000000}})
+                                         "window": {"default": 1000000, "haiku": 200000}})
         self.assertTrue(relay.enabled(orch))
 
     def test_relay_fields_and_window_keys_merge(self):
         orch = asf_config.orchestration_config({"orchestration": {"relay": {"at": 0.6, "window": {"opus": 400000}}}})
         self.assertEqual((orch["relay"]["at"], orch["relay"]["max"]), (0.6, 5))
-        self.assertEqual(orch["relay"]["window"], {"default": 200000, "[1m]": 1000000, "opus": 400000})
+        self.assertEqual(orch["relay"]["window"], {"default": 1000000, "haiku": 200000, "opus": 400000})
 
     def test_relay_at_zero_turns_it_off(self):
         self.assertFalse(relay.enabled(asf_config.orchestration_config({"orchestration": {"relay": {"at": 0}}})))

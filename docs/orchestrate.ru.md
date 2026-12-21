@@ -301,7 +301,7 @@ Antigravity или Codex, зарегистрируйте эту команду �
 
 | Инструмент | Занято | Окно |
 |---|---|---|
-| Claude Code | входные токены последнего ответа с чтением и записью кэша | `relay.window` по имени модели, `[1m]` → 1 000 000, иначе `default` (200 000); если в логе уже больше — 1 000 000 |
+| Claude Code | входные токены последнего ответа с чтением и записью кэша | `relay.window` по имени модели: `default` 1 000 000 (Opus и Sonnet 5.5 окно не сообщают, но работают с 1 000 000), `haiku` 200 000; если в логе уже больше — 1 000 000 |
 | Antigravity | `usage_update.used` | `usage_update.size` |
 
 На пороге `relay.at` (0.7 по умолчанию) супервизор завершает ход в безопасной точке — `interrupt` хаба от `asf-hub` у
@@ -319,7 +319,7 @@ How to check) и отправляет `done` с этим путём в `ref`. З
   отдельный запуск.
 
 ```json
-"orchestration": { "relay": { "at": 0.7, "max": 5, "handoffTimeout": "10m", "window": { "default": 200000, "[1m]": 1000000 } } }
+"orchestration": { "relay": { "at": 0.7, "max": 5, "handoffTimeout": "10m", "window": { "default": 1000000, "haiku": 200000 } } }
 ```
 
 ## Память
