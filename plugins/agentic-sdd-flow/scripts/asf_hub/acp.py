@@ -2,11 +2,20 @@
 from __future__ import annotations
 
 import json
+import queue
 import shlex
+import subprocess
+import sys
+import threading
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import IO
 
-from . import gate
-from .store import hub_dir
+from . import gate, permits
+from .redact import mask
+from .store import MAX_STATUS, Hub, hub_dir
 
 GATE_SCRIPT = Path(__file__).resolve().parents[1] / "agy-gate.py"
 GATE_HOOK = "asf-worker-gate"
@@ -22,3 +31,203 @@ def write_gate(ask: dict | None = None, root: Path | None = None) -> Path:
     hooks = {GATE_HOOK: {"PreToolUse": [{"matcher": "*", "hooks": [{"command": command, "timeout": 5}]}]}}
     (root / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
     return root
+
+
+PIPES = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "text": True, "bufsize": 1,
+         "encoding": "utf-8", "errors": "replace"}
+STATUS_EVERY = timedelta(seconds=60)
+SETUP_TIMEOUT = 120.0
+EXIT_TIMEOUT = 10.0
+NOT_SUPPORTED = -32601
+HUB_SCRIPT = Path(__file__).resolve().parents[1] / "asf-hub.py"
+_VALUE_FLAGS = {"--model": "model", "--conversation": "conversation", "-p": "prompt"}
+
+
+class AcpError(RuntimeError):
+    """The agent answered a call with an error, or went away before answering."""
+
+
+@dataclass
+class AcpLaunch:
+    launch: list[str]
+    model: str | None = None
+    conversation: str | None = None
+    prompt: str = ""
+
+
+def split_argv(argv: list[str]) -> AcpLaunch:
+    """The stored worker argv: the `agy acp` command, then --model, --conversation and -p for the client."""
+    out = AcpLaunch(launch=[])
+    values: dict[str, str] = {}
+    i = 0
+    while i < len(argv):
+        if argv[i] in _VALUE_FLAGS and i + 1 < len(argv):
+            values[_VALUE_FLAGS[argv[i]]] = argv[i + 1]
+            i += 2
+            continue
+        out.launch.append(argv[i])
+        i += 1
+    out.model, out.conversation = values.get("model"), values.get("conversation")
+    out.prompt = values.get("prompt", "")
+    return out
+
+
+class _Session:
+    """One worker conversation: a reader thread feeds a queue, the supervisor's thread answers and writes the hub."""
+
+    def __init__(self, h: Hub, run: dict, proc: subprocess.Popen, log: IO[str], poll: float):
+        self.h, self.run, self.proc, self.log, self.poll = h, run, proc, log, poll
+        self.inbox: queue.Queue = queue.Queue()
+        self.lock = threading.Lock()
+        self.next_id = 0
+        self.status_at: datetime | None = None
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _write_log(self, line: str) -> None:
+        with self.lock:
+            self.log.write(line if line.endswith("\n") else line + "\n")
+            self.log.flush()
+
+    def _read(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            self._write_log(line)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                self.inbox.put(msg)
+        self.inbox.put(None)
+
+    def send(self, msg: dict) -> None:
+        line = json.dumps(msg, ensure_ascii=False)
+        self._write_log(line)
+        assert self.proc.stdin is not None
+        try:
+            self.proc.stdin.write(line + "\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise AcpError(f"the agent closed its input: {exc}") from exc
+
+    def call(self, method: str, params: dict, timeout: float | None = SETUP_TIMEOUT) -> dict:
+        """Sends a request and handles everything else until its answer; an error answer raises AcpError."""
+        self.next_id += 1
+        my_id = self.next_id
+        self.send({"jsonrpc": "2.0", "id": my_id, "method": method, "params": params})
+        while True:
+            try:
+                msg = self.inbox.get(timeout=timeout)
+            except queue.Empty:
+                raise AcpError(f"no answer to {method} in {int(timeout or 0)} s") from None
+            if msg is None:
+                raise AcpError(f"the agent exited before answering {method}")
+            if msg.get("id") == my_id and "method" not in msg:
+                if "error" in msg:
+                    raise AcpError(f"{method}: {(msg['error'] or {}).get('message') or msg['error']}")
+                return msg.get("result") or {}
+            self.handle(msg)
+
+    def handle(self, msg: dict) -> None:
+        method = msg.get("method")
+        if method == "session/update":
+            self._update((msg.get("params") or {}).get("update") or {})
+        elif method == "session/request_permission" and "id" in msg:
+            self._permission(msg)
+        elif method and "id" in msg:
+            self.send({"jsonrpc": "2.0", "id": msg["id"],
+                       "error": {"code": NOT_SUPPORTED, "message": f"{method} is not supported by this client"}})
+
+    def _update(self, update: dict) -> None:
+        kind = update.get("sessionUpdate")
+        if kind == "tool_call":
+            now = self.h.clock()
+            if self.status_at and now - self.status_at < STATUS_EVERY:
+                return
+            if ((self.h.session(self.run["name"]) or {}).get("state") or "idle") not in ("idle", "working"):
+                return
+            self.status_at = now
+            what = f"{update.get('kind') or 'tool'}: {update.get('title') or update.get('name') or '?'}"
+            self.h.set_status(self.run["name"], "working", mask(what, MAX_STATUS))
+        elif kind == "usage_update":
+            turn = ((update.get("_meta") or {}).get("antigravity") or {}).get("turnUsage")
+            if isinstance(turn, dict):
+                self.store_usage(turn)
+
+    def store_usage(self, usage: dict) -> None:
+        self.h.db.execute("UPDATE runs SET usage = ? WHERE id = ?", (json.dumps(usage), self.run["id"]))
+
+    def _permission(self, msg: dict) -> None:
+        params = msg.get("params") or {}
+        call = params.get("toolCall") or {}
+        trigger = (((params.get("_meta") or {}).get("antigravity") or {}).get("autoReview") or {}).get("trigger") or {}
+        perm = permits.ask(self.h, self.run, str(call.get("title") or call.get("name") or ""),
+                           reason=str(trigger.get("detail") or ""),
+                           detail=json.dumps(call.get("rawInput") or {}, ensure_ascii=False))
+        while True:
+            state = permits.get(self.h, perm["id"])["state"]
+            if state in ("allowed", "denied"):
+                break
+            try:
+                waiting = self.inbox.get(timeout=self.poll)
+            except queue.Empty:
+                continue
+            if waiting is None:
+                permits.close(self.h, perm["id"], "worker exited")
+                self.inbox.put(None)
+                return
+            self.handle(waiting)
+        options = params.get("options") or []
+        prefix = "allow" if state == "allowed" else "reject"
+        pick = next((o for o in options if str(o.get("kind") or "").startswith(prefix)), None)
+        outcome = {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}
+        self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": outcome}})
+
+
+def hub_mcp_server(name: str) -> dict:
+    """The asf-hub MCP server for the worker, in its own session name."""
+    return {"name": "asf-hub", "command": sys.executable, "args": [str(HUB_SCRIPT), "mcp"],
+            "env": [{"name": "ASF_HUB_SESSION", "value": name}, {"name": "ASF_HUB_DIR", "value": str(hub_dir())}]}
+
+
+def drive(h: Hub, run: dict, proc: subprocess.Popen, launch: AcpLaunch, log: IO[str], poll: float = 2.0) -> int:
+    """Runs one prompt turn of a started `agy acp` to its end: 0 on end_turn, 1 on anything else."""
+    s = _Session(h, run, proc, log, poll)
+    code = 1
+    try:
+        s.call("initialize", {"protocolVersion": 1,
+                              "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
+                                                     "terminal": False}})
+        servers = [hub_mcp_server(run["name"])]
+        if launch.conversation:
+            s.call("session/load", {"sessionId": launch.conversation, "cwd": run["cwd"], "mcpServers": servers})
+            sid = launch.conversation
+        else:
+            sid = str(s.call("session/new", {"cwd": run["cwd"], "mcpServers": servers}).get("sessionId") or "")
+            if not sid:
+                raise AcpError("session/new returned no sessionId")
+        h.db.execute("UPDATE runs SET conversation = ? WHERE id = ?", (sid, run["id"]))
+        s.call("session/set_mode", {"sessionId": sid, "modeId": "auto"})
+        if launch.model:
+            s.call("session/set_config_option", {"sessionId": sid, "configId": "model", "value": launch.model})
+        result = s.call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": launch.prompt}]},
+                        timeout=None)
+        if isinstance(result.get("usage"), dict):
+            s.store_usage(result["usage"])
+        stop = result.get("stopReason")
+        code = 0 if stop == "end_turn" else 1
+        if code:
+            s._write_log(f"[acp] turn ended with stopReason {stop}")
+    except AcpError as exc:
+        s._write_log(f"[acp] {exc}")
+    finally:
+        with suppress(OSError):
+            if proc.stdin:
+                proc.stdin.close()
+        try:
+            proc.wait(timeout=EXIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=EXIT_TIMEOUT)
+    return code
