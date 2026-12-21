@@ -59,6 +59,13 @@ class DeliverTest(unittest.TestCase):
         self.assertIn("stop and wait for me", resumed)
         self.assertIsNone(self.out("UserPromptSubmit"))
 
+    def test_an_interrupted_turn_is_not_restarted_by_stop_or_the_wake(self):
+        self.post("stop and wait for me", mode="interrupt", sender="owner")
+        self.out("PostToolUse")
+        self.assertIsNone(self.out("Stop"))
+        from asf_hub import wake
+        self.assertEqual(self.hub.count_personal(W, wake.WAKE_KINDS), 0)
+
     def test_user_prompt_submit_delivers_every_mode(self):
         self.post("queued")
         self.post("steered", mode="steer")

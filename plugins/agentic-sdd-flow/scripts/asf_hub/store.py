@@ -17,6 +17,7 @@ TOOLS = ("claude", "antigravity", "codex", "human", "other")
 KINDS = ("update", "question", "request", "done", "alert", "event")
 STATES = ("working", "blocked", "waiting", "idle", "done")
 MODES = ("queue", "steer", "interrupt")
+RESUME = "resume"
 ALL, OWNER = "all", "owner"
 ONLINE, LOST = timedelta(minutes=15), timedelta(hours=2)
 DEFAULT_TTL, MAX_TTL = timedelta(hours=2), timedelta(days=7)
@@ -507,11 +508,12 @@ class Hub:
         return [dict(r) for r in rows]
 
     def requeue(self, name: str, msg_id: int) -> None:
-        """The message to this session waits again for its next turn: its mode becomes queue and it is unread."""
+        """The message waits, unread, for this session's next prompt: mode `resume`, which neither Stop nor the wake
+        takes, so the turn it ended is not restarted."""
         name = check_name(name)
         with self._tx() as db:
-            if db.execute("UPDATE messages SET mode = 'queue' WHERE id = ? AND recipient = ?",
-                          (int(msg_id), name)).rowcount:
+            if db.execute("UPDATE messages SET mode = ? WHERE id = ? AND recipient = ?",
+                          (RESUME, int(msg_id), name)).rowcount:
                 db.execute("DELETE FROM reads WHERE session = ? AND message_id = ?", (name, int(msg_id)))
 
     def receipt(self, msg_id: int) -> list[dict]:
