@@ -123,6 +123,13 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-21) — core 0.10.0
+
+- One memory for every agent (part 1 of the 1.0 memory): `memory.db` in `~/.agentic-sdd-flow/memory/` (SQLite, word and word-part search, so Russian forms match), scoped to a repository by its `origin` name and root commit or to the user. A Claude Code session starts with up to 8 facts of its repository; `memory_recall`, `memory_propose`, `memory_forget` in the `asf-hub` MCP server reach Antigravity workers too; `asf-hub memory recall|add|list|show|forget|consolidate|ops|undo|context`.
+- Agents only propose; a consolidator runs after a Claude session and after every worker run, one Haiku call per 20 candidates, and the code enforces the rules: targets only among the records shown and still active, each record changed once per pass, the owner's records untouched, at most a quarter of an area archived per pass, no re-add within 14 days, a candidate undecided 5 times dropped. Every operation is journalled; `undo` refuses when a later operation changed the records unless `--force`.
+- A fact with a token, a key, a JWT, credentials in a URL or a `*_TOKEN=`/`*PASSWORD=` assignment is refused and stored nowhere. The `orchestrate` skill fills a brief's `Memory` from recall and proposes what workers report to remember.
+- Hub schema stays 4; the memory has its own schema 1.
+
 ## Done (2026-12-21) — core 0.9.0
 
 - The orchestrator opens with a `status` turn, so the hub can wake it before the owner writes; it answers a session's question about the hub's state in one line and relays any other question to the owner word for word.
