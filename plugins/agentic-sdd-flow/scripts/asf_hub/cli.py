@@ -289,7 +289,11 @@ def _bot(args: argparse.Namespace) -> int:
         path.write_text(bot.launch_agent_plist(CORE_ROOT, args.name), encoding="utf-8")
         print(f"wrote {path}\nstart it: launchctl bootstrap gui/$(id -u) {path}")
         return 0
-    settings = bot.load_settings(name=args.name)
+    try:
+        settings = bot.load_settings(name=args.name, require_chat=args.action != "chats")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
     if args.action == "chats":
         for update in bot.TelegramApi(settings.token)("getUpdates", {"timeout": 0}) or []:
             chat = (update.get("message") or {}).get("chat") or {}

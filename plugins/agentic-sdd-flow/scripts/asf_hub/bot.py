@@ -69,7 +69,7 @@ def _read_env(path: Path) -> dict[str, str]:
     return values
 
 
-def load_settings(path: Path | None = None, name: str | None = None) -> Settings:
+def load_settings(path: Path | None = None, name: str | None = None, require_chat: bool = True) -> Settings:
     """A bot's settings: ASF_BOT_TOKEN, ASF_BOT_OWNER_CHAT, ASF_BOT_PASSWORD, ASF_BOT_PROJECTS, ASF_BOT_ROOT.
 
     The default bot also reads them from the environment; a named bot only from its own file."""
@@ -85,6 +85,8 @@ def load_settings(path: Path | None = None, name: str | None = None) -> Settings
     if not token:
         raise ValueError(f"ASF_BOT_TOKEN is not set: put the BotFather token in {path}")
     chat = value("ASF_BOT_OWNER_CHAT")
+    if not require_chat and not chat:
+        chat = "0"
     if not chat.lstrip("-").isdigit():
         raise ValueError(f"ASF_BOT_OWNER_CHAT is not set in {path}: write to the bot, run `asf-hub bot chats`")
     projects = [p.strip() for p in value("ASF_BOT_PROJECTS").split(",") if p.strip()]
@@ -283,9 +285,11 @@ def launch_agent_label(name: str = "default") -> str:
 
 
 def launch_agent_plist(core_root: Path, name: str = "default") -> str:
-    """A launchd agent that keeps `asf-hub bot run --name <name>` alive and logs beside the hub."""
+    """A launchd agent that keeps `asf-hub bot run --name <name>` alive, from the marketplace checkout when there is one."""
     log = hub_dir() / f"bot-{name}.log"
-    args = ["/usr/bin/env", "python3", str(Path(core_root) / "scripts" / "asf-hub.py"), "bot", "run", "--name", name]
+    market = Path.home() / ".claude" / "plugins" / "marketplaces" / "agentic-sdd-flow" / "plugins" / "agentic-sdd-flow"
+    root = market if market.is_dir() else Path(core_root)
+    args = ["/usr/bin/env", "python3", str(root / "scripts" / "asf-hub.py"), "bot", "run", "--name", name]
     items = "".join(f"\n    <string>{a}</string>" for a in args)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

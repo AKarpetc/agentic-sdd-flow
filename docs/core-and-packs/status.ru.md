@@ -123,6 +123,10 @@ T1 все три раза ушла в `mix`. Гейт стоимости «`stan
 
 - Хаб сессий и оркестратор: `bin/asf-hub` (CLI), MCP-сервер `asf-hub` и локальная страница на 127.0.0.1 работают с одной базой SQLite — сессии, сообщения, замки и запуски воркеров в `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` запускает воркеров Claude Code (`claude -p --permission-mode auto`) и Antigravity (`agy --mode auto -p`) в git worktree под отвязанным супервизором; `wait`, `team`, `tell` и `stop` ими управляют; `import` переносит другую базу хаба. Скил `orchestrate` ведёт несколько тикетов такими воркерами из одной сессии; блок `orchestration` конфига проекта задаёт инструменты, модели, корень worktree, шаблон ветки и папку брифов и отчётов.
 
+## Сделано (2026-12-21) — ядро 0.8.1
+
+- `asf-hub bot chats` находит chat id, когда задан только токен; неверная настройка бота — одна строка ошибки. Агент launchd из `asf-hub bot install` запускает копию маркетплейса, чей путь переживает обновления плагина.
+
 ## Сделано (2026-12-21) — ядро 0.8.0, asf-dotnet 0.5.1, asf-typescript/asf-swift/asf-python 0.2.1
 
 - Состояние сессий: хук ядра `session-state.py` пишет состояние каждой сессии в хаб (`working`, `blocked`, `waiting`, `idle`, `done`) по восьми событиям Claude Code; `orchestration.trackSessions` записывает сессии вне `dispatch`.

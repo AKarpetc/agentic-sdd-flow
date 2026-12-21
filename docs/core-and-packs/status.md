@@ -123,6 +123,10 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy --mode auto -p`) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-21) — core 0.8.1
+
+- `asf-hub bot chats` finds the chat id with only the token set; a bad bot setting prints one error line. The launchd agent from `asf-hub bot install` runs the marketplace checkout, whose path survives plugin updates.
+
 ## Done (2026-12-21) — core 0.8.0, asf-dotnet 0.5.1, asf-typescript/asf-swift/asf-python 0.2.1
 
 - Session state: the core's `session-state.py` hook records each session's state in the hub (`working`, `blocked`, `waiting`, `idle`, `done`) from eight Claude Code events; `orchestration.trackSessions` records sessions outside `dispatch`.

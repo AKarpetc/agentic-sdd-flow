@@ -205,6 +205,25 @@ class ProjectBotsTest(BotCase):
         self.assertEqual(len(self.tg.sent()), before + 1)
 
 
+class SetupTest(unittest.TestCase):
+    def test_finding_the_chat_id_needs_only_the_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("ASF_BOT_TOKEN=t\n", encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=True):
+                s = bot.load_settings(env_file, require_chat=False)
+        self.assertEqual((s.token, s.owner_chat), ("t", 0))
+
+    def test_the_launch_agent_runs_the_marketplace_checkout_that_survives_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            market = Path(tmp) / ".claude/plugins/marketplaces/agentic-sdd-flow/plugins/agentic-sdd-flow"
+            market.mkdir(parents=True)
+            with patch.dict(os.environ, {"HOME": tmp, "ASF_HUB_DIR": str(Path(tmp) / "hub")}):
+                plist = bot.launch_agent_plist(Path(tmp) / "cache/agentic-sdd-flow/0.8.0", "acme")
+        self.assertIn(str(market / "scripts" / "asf-hub.py"), plist)
+        self.assertNotIn("0.8.0", plist)
+
+
 class OrchestratorProfileTest(unittest.TestCase):
     def test_the_profile_holds_only_the_hub_and_a_haiku_model(self):
         with tempfile.TemporaryDirectory() as tmp:
