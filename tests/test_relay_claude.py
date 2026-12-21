@@ -29,7 +29,7 @@ def worker_script(used: int, seconds: float = 1.0, done: bool = False) -> str:
             + f"time.sleep({seconds})")
 
 
-class ClaudeRelayTest(RelayCase):
+class ClaudeRelayCase(RelayCase):
     def orch_with(self, **relay) -> dict:
         return asf_config.orchestration_config({"orchestration": {"relay": {"window": {"default": 1000}, **relay}}})
 
@@ -55,6 +55,8 @@ class ClaudeRelayTest(RelayCase):
         return [dict(r) for r in self.hub.db.execute("SELECT * FROM messages WHERE sender = ? AND mode = 'interrupt'",
                                                      (store.SYSTEM,))]
 
+
+class ClaudeRelayTest(ClaudeRelayCase):
     def test_a_worker_that_finishes_below_the_threshold_ends_as_today(self):
         code = self.supervise(worker_script(100, 0.3, done=True), self.orch_with(at=0.7))
         self.assertEqual(code, 0)

@@ -66,8 +66,9 @@ class RelayCase(unittest.TestCase):
 
 
 class StepsTest(RelayCase):
-    def test_link_number_counts_earlier_runs_of_the_name_and_key(self):
+    def test_link_number_follows_the_newest_handoff_of_the_ticket(self):
         self.assertEqual(relay.begin(self.hub, self.wrun).n, 1)
+        (self.brief.parent / "handoff-1.md").write_text("## Done\n", encoding="utf-8")
         second = self.launch()
         link = relay.begin(self.hub, second)
         self.assertEqual(link.n, 2)

@@ -411,7 +411,7 @@ def _check_relay(relay):
     most = relay.get("max", 5)
     if isinstance(most, bool) or not isinstance(most, int) or not 1 <= most <= 20:
         errors.append("orchestration.relay.max must be a whole number from 1 to 20")
-    if not re.fullmatch(r"\d+\s*[smh]", str(relay.get("handoffTimeout", "10m")).strip().lower()):
+    if not re.fullmatch(r"[1-9]\d*\s*[smh]", str(relay.get("handoffTimeout", "10m")).strip().lower()):
         errors.append("orchestration.relay.handoffTimeout must look like 10m")
     window = relay.get("window", {})
     if not isinstance(window, dict) or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from typing import IO
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -397,7 +398,17 @@ def claude_handoff_argv(run: dict, conversation: str, prompt: str) -> list[str]:
             "--permission-mode", "auto"] + (["--model", *model] if model else [])
 
 
-def _watch_claude(h: Hub, run: dict, proc: subprocess.Popen, log: Path, out, settings: dict | None,
+KILL_GRACE = 10.0
+
+
+def _handoff_seconds(settings: dict) -> float:
+    try:
+        return max(parse_ttl(str(settings.get("handoffTimeout") or "10m")).total_seconds(), 1.0)
+    except HubError:
+        return 600.0
+
+
+def _watch_claude(h: Hub, run: dict, proc: subprocess.Popen, log: Path, out: IO[str], settings: dict | None,
                   poll: float) -> tuple[int, float | None]:
     """Waits for the worker; at the relay threshold asks the hub to end its turn once. Returns the exit code and
     the context share that started the relay, None when it did not."""
@@ -418,7 +429,7 @@ def _watch_claude(h: Hub, run: dict, proc: subprocess.Popen, log: Path, out, set
     return int(proc.returncode or 0), share
 
 
-def _handoff_turn(h: Hub, run: dict, link: relay.Link, log: Path, out, settings: dict,
+def _handoff_turn(h: Hub, run: dict, link: relay.Link, log: Path, out: IO[str], settings: dict,
                   relay_argv: Callable[[dict, str, str], list[str]],
                   popen: Callable[..., subprocess.Popen]) -> None:
     """Runs the handoff turn in the same conversation; writes the fallback handoff when it brings none."""
@@ -430,17 +441,27 @@ def _handoff_turn(h: Hub, run: dict, link: relay.Link, log: Path, out, settings:
             proc = popen(relay_argv(run, conversation, relay.HANDOFF_PROMPT.format(path=link.handoff)),
                          cwd=run["cwd"], env=worker_env(run["name"]), stdin=subprocess.DEVNULL, stdout=out,
                          stderr=subprocess.STDOUT, start_new_session=True)
+            h.db.execute("UPDATE runs SET pid = ? WHERE id = ?", (proc.pid, run["id"]))
             try:
-                proc.wait(timeout=parse_ttl(str(settings.get("handoffTimeout") or "10m")).total_seconds())
+                proc.wait(timeout=_handoff_seconds(settings))
             except subprocess.TimeoutExpired:
-                with suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGTERM)
-                with suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=10)
+                _end_group(proc)
         except OSError as exc:
             out.write(f"\n[supervise] handoff turn could not start: {exc}\n")
-    if not relay.handoff_done(h, link):
+    if run_row(h, run["id"])["state"] != "stopped" and not relay.handoff_done(h, link):
         relay.fallback_handoff(h, link, log)
+
+
+def _end_group(proc: subprocess.Popen) -> None:
+    """SIGTERM to the process group, SIGKILL after KILL_GRACE seconds, so nothing outlives the handoff turn."""
+    for sig, wait in ((signal.SIGTERM, KILL_GRACE), (signal.SIGKILL, KILL_GRACE)):
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, sig)
+        try:
+            proc.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def supervise(h: Hub, run_id: int, argv: list | None = None,
@@ -490,16 +511,18 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
         try:
             if launch:
                 plan_relay = {"at": settings["at"], "prompt": relay.HANDOFF_PROMPT.format(path=link.handoff),
-                              "timeout": parse_ttl(str(settings.get("handoffTimeout") or "10m")).total_seconds()} \
-                    if settings and link else None
+                              "timeout": _handoff_seconds(settings)} if settings and link else None
                 code = acp.drive(h, run_row(h, run_id), proc, launch, out,
                                  **({"relay": plan_relay} if plan_relay else {}))
                 if code == acp.RELAYED and settings and link:
                     share = relay.fill(events.context(log), settings["window"]) or float(settings["at"])
-                    if not relay.handoff_done(h, link):
+                    if not relay.worker_finished(h, link) and not relay.handoff_done(h, link):
                         relay.fallback_handoff(h, link, log)
             else:
                 code, share = _watch_claude(h, run, proc, log, out, settings, poll)
+            if share is not None and link and relay.worker_finished(h, link):
+                out.write("\n[supervise] the worker finished its task: no handoff\n")
+                share = None
             if not launch and share is not None and link and settings and run_row(h, run_id)["state"] != "stopped":
                 _handoff_turn(h, run_row(h, run_id), link, log, out, settings, relay_argv or claude_handoff_argv,
                               popen)
@@ -510,9 +533,13 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
     record_usage(h, run_id)
     outcome = relay.finish(h, link, orch or {}, spawner or detached_spawner, share) \
         if share is not None and link else None
+    if link:
+        relay.clear_interrupts(h, link)
     stopped = run_row(h, run_id)["state"] == "stopped"
     h.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = COALESCE(?, conversation) "
                  "WHERE id = ?", ("stopped" if stopped else "exited", code, _now(h), conversation_id(log), run_id))
+    if code == acp.RELAYED:
+        code = 0
     if outcome and outcome["state"] in ("relayed", "blocked"):
         code = 0
     else:

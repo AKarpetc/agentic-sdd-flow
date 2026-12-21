@@ -6,11 +6,13 @@ import json
 import os
 import re
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import memory
-from .store import SYSTEM, Hub
+from .store import SYSTEM, Hub, HubError
 
 BIG_WINDOW = 1_000_000
 GIT_TIMEOUT = 30
@@ -54,6 +56,7 @@ class Link:
     report_mtime: float | None
     handoff: Path
     since: int
+    started: float
 
 
 def _git(cwd: str, *argv: str) -> str:
@@ -77,14 +80,31 @@ def _mtime(path: Path) -> float | None:
 
 
 def begin(h: Hub, run: dict) -> Link:
-    """The link this run is: earlier runs of the same worker and key plus one."""
-    earlier = h.db.execute("SELECT COUNT(*) FROM runs WHERE name = ? AND key = ? AND id < ?",
-                           (run["name"], run["key"], run["id"])).fetchone()[0]
-    n = int(earlier) + 1
+    """The link this run is: one after the newest handoff of the ticket, so resumed or re-dispatched runs that
+    handed nothing over do not count."""
+    numbers = [int(m.group(1)) for f in ticket_dir(run).glob("handoff-*.md")
+               for m in [re.fullmatch(r"handoff-(\d+)\.md", f.name)] if m]
+    n = max(numbers, default=0) + 1
     since = h.db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
     return Link(run=run, n=n, start_head=_git(run["cwd"], "rev-parse", "HEAD"),
                 report_mtime=_mtime(Path(run["report"])), handoff=ticket_dir(run) / f"handoff-{n}.md",
-                since=int(since))
+                since=int(since), started=time.time())
+
+
+def worker_finished(h: Hub, link: Link) -> bool:
+    """True when the worker finished its ticket in this link: state done, or a done that is not the handoff."""
+    if (h.session(link.run["name"]) or {}).get("state") == "done":
+        return True
+    return h.db.execute("SELECT 1 FROM messages WHERE id > ? AND sender = ? AND kind = 'done' AND ref != ? LIMIT 1",
+                        (link.since, link.run["name"], str(link.handoff))).fetchone() is not None
+
+
+def clear_interrupts(h: Hub, link: Link) -> None:
+    """Marks the relay's own interrupts read, so the successor under the same name never ends its turn on them."""
+    with h._tx() as db:
+        db.execute("INSERT OR IGNORE INTO reads (session, message_id, at) SELECT recipient, id, ? FROM messages "
+                   "WHERE sender = ? AND recipient = ? AND id > ?",
+                   (h._now(), SYSTEM, link.run["name"], link.since))
 
 
 def handoff_done(h: Hub, link: Link) -> bool:
@@ -140,14 +160,21 @@ def fallback_handoff(h: Hub, link: Link, log: Path) -> None:
     commits = _git(cwd, "log", "--oneline", f"{link.start_head}..HEAD") if link.start_head else ""
     posts = [f"- {r['kind']}: {r['text']}" for r in h.db.execute(
         "SELECT kind, text FROM messages WHERE sender = ? ORDER BY id DESC LIMIT ?", (name, RECENT_POSTS))]
+    notes = ["## Last posts of the worker", "\n".join(reversed(posts)) or "none", "",
+             "## Log tail", "```", _tail(log, LOG_TAIL_LINES), "```", ""]
     link.handoff.parent.mkdir(parents=True, exist_ok=True)
+    mtime = _mtime(link.handoff)
+    if mtime is not None and mtime >= link.started and link.handoff.stat().st_size > 0:
+        with open(link.handoff, "a", encoding="utf-8") as out:
+            out.write("\n\n## Supervisor notes\n\nThe worker did not confirm this handoff in the hub.\n\n"
+                      + "\n".join(notes))
+        return
     link.handoff.write_text("\n".join([
         f"# Handoff {link.n} — {link.run['card']} (written by the supervisor: the worker wrote none)", "",
         "## Done", commits or "nothing committed in this link", "",
         "## In progress", _git(cwd, "status", "--short") or "no open changes", "",
         "## Next", "Read the brief and the log tail below, check the state of the code, then go on with the task.", "",
-        "## Last posts of the worker", "\n".join(reversed(posts)) or "none", "",
-        "## Log tail", "```", _tail(log, LOG_TAIL_LINES), "```", ""]), encoding="utf-8")
+        *notes]), encoding="utf-8")
 
 
 def _done(path: Path | None) -> str | None:
@@ -230,7 +257,7 @@ def _block(h: Hub, run: dict, reason: str) -> dict:
     return {"state": "blocked", "reason": reason}
 
 
-def finish(h: Hub, link: Link, orch: dict, spawner, fill_share: float) -> dict:
+def finish(h: Hub, link: Link, orch: dict, spawner: Callable[..., int], fill_share: float) -> dict:
     """After the handoff turn: commit what is left, stop the chain when it loops or is long, else start the
     successor in the same folder and tell the orchestrator."""
     from . import dispatch  # imported here: dispatch imports this module
@@ -244,15 +271,16 @@ def finish(h: Hub, link: Link, orch: dict, spawner, fill_share: float) -> dict:
         return _block(h, run, f"link limit {most} reached")
     if link.n > 1 and not progressed(link, ticket_dir(run) / f"handoff-{link.n - 1}.md"):
         return _block(h, run, f"no progress since handoff {link.n - 1}")
-    base = original_brief(run)
-    brief = successor_brief(link, base, _recall(run, base))
-    report = Path(run["report"])
-    root = report.parents[len(Path(str(orch.get("dir") or "temp/plans/orchestrate")).parts) + 1]
-    p = dispatch.plan(orchestrator=run["orchestrator"], tool=run["tool"], repo=Path(run["cwd"]), key=run["card"],
-                      brief=brief, orch=orch, project_root=root, name=run["name"], no_worktree=True,
-                      model=_argv_value(run, "--model"))
-    p = dataclasses.replace(p, project=run["project"])
-    new = dispatch.dispatch(h, p, spawner=spawner)
+    try:
+        base = original_brief(run)
+        brief = successor_brief(link, base, _recall(run, base))
+        p = dispatch.plan(orchestrator=run["orchestrator"], tool=run["tool"], repo=Path(run["cwd"]), key=run["card"],
+                          brief=brief, orch=orch, project_root=ticket_dir(run), name=run["name"], no_worktree=True,
+                          model=_argv_value(run, "--model"))
+        p = dataclasses.replace(p, project=run["project"], report=Path(run["report"]))
+        new = dispatch.dispatch(h, p, spawner=spawner)
+    except (HubError, OSError) as exc:
+        return _block(h, run, f"successor did not start: {exc}")
     h.post(SYSTEM, f"relay {link.n} → {link.n + 1}: context {round(fill_share * 100)}%; {run['name']} continues "
            f"from {link.handoff}", to=run["orchestrator"], project=run["project"], kind="event", ref=run["card"])
     return {"state": "relayed", "run": new}
