@@ -12,6 +12,23 @@ Spec-driven agentic development flow as a Claude Code marketplace of five plugin
 
 Each pack depends on the core: installing a pack installs both. The TypeScript, Swift and Python packs' write gates are advisory: they report a violation and do not reject the write.
 
+## Architecture
+
+Several agent sessions work in parallel and one hub holds what they share; the owner steers them from Telegram or the
+Claude app. Each part runs without a model unless a model is the point.
+
+| Part | What it is | Where |
+|---|---|---|
+| Hub | SQLite store of sessions and their states, messages with read receipts, locks, worker runs, permission requests and side-effect receipts; one CLI and MCP server, `asf-hub` | `~/.agentic-sdd-flow/hub/hub.db` |
+| Session hooks | record each Claude Code session's state in the hub, deliver its messages (`queue`, `steer`, `interrupt`), refuse a repeated MR or comment, put `agy` on `PATH` | the core's `hooks/hooks.json` |
+| Telegram bot | `/status`, `/tell`, `/now`, `/stop`, `/orch`; Allow and Deny buttons on permission requests; one bot per project, kept alive by launchd | `asf-hub bot` |
+| Orchestrator | one cheap long-lived Haiku session with only the hub: answers "status", hands out instructions, relays workers' questions; the hub wakes it, it never polls | `~/.agentic-sdd-flow/orchestrator-<name>/`, Remote Control |
+| `orchestrate` skill | briefs tickets, launches workers in their own worktrees, reviews each branch with the pack's reviewer, reports | a Claude Code session in the project |
+| Workers | Claude Code (`claude -p`, auto mode) and Antigravity (`agy acp` behind a gate that asks the owner before a push, an MR or a deploy); logs read into one event model | one git worktree per ticket |
+
+Nothing is pushed, merged or published without the owner's yes to that action. Details:
+[docs/orchestrate.md](docs/orchestrate.md) ([Russian](docs/orchestrate.ru.md)).
+
 ## Install and connect
 
 ### 1. Prerequisites (once per machine)
