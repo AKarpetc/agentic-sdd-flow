@@ -41,9 +41,17 @@ class ToolPathHookTest(unittest.TestCase):
         out = self.run_hook()
         self.assertEqual(out.returncode, 0)
         self.assertEqual(out.stdout, "")
-        line = f'export PATH="$PATH:{self.agy_dir}"\n'
-        self.assertEqual(self.env_file.read_text(encoding="utf-8"), line)
+        self.assertEqual(self.env_file.read_text(encoding="utf-8").count("export PATH="), 1)
         found = subprocess.run(["/bin/sh", "-c", f". {self.env_file}; command -v agy"], capture_output=True,
+                               text=True, env={"PATH": "/usr/bin:/bin"}, timeout=10)
+        self.assertEqual(found.stdout.strip(), str(self.agy_dir / "agy"))
+
+    def test_a_home_path_with_shell_characters_stays_one_literal_folder(self):
+        self.home = self.home / 'it\'s "$HOME" `x`'
+        self.agy_dir = self.home / ".gemini" / "bin"
+        self.install_agy(self.agy_dir)
+        self.run_hook()
+        found = subprocess.run(["/bin/sh", "-c", f". '{self.env_file}'; command -v agy"], capture_output=True,
                                text=True, env={"PATH": "/usr/bin:/bin"}, timeout=10)
         self.assertEqual(found.stdout.strip(), str(self.agy_dir / "agy"))
 

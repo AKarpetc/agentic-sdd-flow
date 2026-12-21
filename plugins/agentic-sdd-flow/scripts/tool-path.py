@@ -5,6 +5,7 @@ Writes to CLAUDE_ENV_FILE once per folder; exit 0 and no output on every path.""
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -21,7 +22,8 @@ def main() -> int:
     try:
         target = Path(env_file)
         known = target.read_text(encoding="utf-8") if target.exists() else ""
-        lines = [f'export PATH="$PATH:{d}"\n' for d in tools.missing_path_dirs(os.environ.get("PATH", ""))]
+        lines = [f'export PATH="$PATH":{shlex.quote(str(d))}\n'
+                 for d in tools.missing_path_dirs(os.environ.get("PATH", ""))]
         new = [line for line in lines if line not in known]
         if new:
             with target.open("a", encoding="utf-8") as out:
