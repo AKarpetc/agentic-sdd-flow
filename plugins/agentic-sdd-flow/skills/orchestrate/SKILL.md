@@ -89,7 +89,9 @@ than the current HEAD). Exit 3 means another session took the lock: report it an
 
 ## 6. Wait and act
 
-Run the wait with the Bash tool and `run_in_background: true`:
+In a session started with `ASF_HUB_WAKE=1` (the bot's orchestrator) skip the wait: the hub wakes you, and while
+you work messages arrive at your next tool call. Otherwise run the wait with the Bash tool and
+`run_in_background: true`:
 
 ```
 asf-hub wait --as <orch> --timeout 30m
