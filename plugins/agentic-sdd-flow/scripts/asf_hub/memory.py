@@ -3,6 +3,7 @@
 Agents only propose; the owner adds records directly; every change is an operation in the journal."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -108,8 +109,27 @@ CREATE TRIGGER IF NOT EXISTS records_tri_au AFTER UPDATE OF text ON records BEGI
 END;
 """
 
+DROP_TRIGRAM_TRIGGERS = """
+DROP TRIGGER IF EXISTS records_tri_ai;
+DROP TRIGGER IF EXISTS records_tri_ad;
+DROP TRIGGER IF EXISTS records_tri_au;
+"""
 
-class MemoryError(ValueError):
+
+@functools.lru_cache(maxsize=1)
+def trigram_supported() -> bool:
+    """True when this SQLite has the FTS5 trigram tokenizer."""
+    probe = sqlite3.connect(":memory:")
+    try:
+        probe.execute("CREATE VIRTUAL TABLE t USING fts5(x, tokenize='trigram')")
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        probe.close()
+    return True
+
+
+class MemoryStoreError(ValueError):
     """An error for a person or an agent: the CLI prints it, MCP returns it as isError."""
 
 
@@ -213,20 +233,26 @@ class Memory:
         self.db.close()
 
     def _migrate(self) -> None:
+        """Creates or upgrades the schema; the trigram index follows what this SQLite supports."""
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         version = int(row[0]) if row else 0
         if version > SCHEMA_VERSION:
-            raise MemoryError(f"memory database schema {version} is newer than this plugin ({SCHEMA_VERSION}); "
+            raise MemoryStoreError(f"memory database schema {version} is newer than this plugin ({SCHEMA_VERSION}); "
                               "update the plugin")
         if version < SCHEMA_VERSION:
             self.db.executescript("BEGIN;" + SCHEMA + "INSERT OR REPLACE INTO meta VALUES ('schema_version', "
                                   f"'{SCHEMA_VERSION}'); COMMIT;")
-        try:
-            self.db.executescript(TRIGRAM)
-            self.has_trigram = True
-        except sqlite3.OperationalError:
+        indexed = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'records_tri_ai'"
+                                  ).fetchone() is not None
+        if not trigram_supported():
+            self.db.executescript(DROP_TRIGRAM_TRIGGERS)
             self.has_trigram = False
+            return
+        self.db.executescript(TRIGRAM)
+        if not indexed:
+            self.db.execute("INSERT INTO records_tri(records_tri) VALUES ('rebuild')")
+        self.has_trigram = True
 
     def _now(self) -> str:
         return self.clock().isoformat()
@@ -256,10 +282,10 @@ class Memory:
     @staticmethod
     def _check(text: str, kind: str) -> str:
         if kind not in KINDS:
-            raise MemoryError(f'kind "{kind}": one of {", ".join(KINDS)}')
+            raise MemoryStoreError(f'kind "{kind}": one of {", ".join(KINDS)}')
         text = " ".join(str(text or "").split())
         if not text:
-            raise MemoryError("the fact is empty")
+            raise MemoryStoreError("the fact is empty")
         return text
 
     def propose(self, text: str, kind: str, reason: str, scope: Scope, session: str = "", tool: str = "",
@@ -297,9 +323,9 @@ class Memory:
         """The owner's record, active at once and out of the consolidator's reach."""
         text = self._check(text, kind)
         if redact.contains_secret(text):
-            raise MemoryError(SECRET)
+            raise MemoryStoreError(SECRET)
         if len(text) > MAX_TEXT:
-            raise MemoryError(TOO_LONG)
+            raise MemoryStoreError(TOO_LONG)
         with self.tx():
             rid = self.insert_record(text, kind, scope, "owner", 1.0)
             self.journal("ADD", "owner", "added by the owner", record_id=rid, before={str(rid): None},
@@ -426,19 +452,19 @@ class Memory:
 
     def _guard_owner(self, record: dict | None, owner: bool) -> None:
         if record and record["source"] == "owner" and not owner:
-            raise MemoryError("owner records are changed only with --as owner")
+            raise MemoryStoreError("owner records are changed only with --as owner")
 
     def forget(self, record_id: int, reason: str, by: str, owner: bool = False, scope: Scope | None = None) -> dict:
         """Archives an active record; the owner's only with owner=True; with a scope, only a record of it or of
         the user."""
         record = self.get(record_id)
         if not record:
-            raise MemoryError(f"no memory record #{record_id}")
+            raise MemoryStoreError(f"no memory record #{record_id}")
         self._guard_owner(record, owner)
         if scope is not None and not in_scope(record, scope):
-            raise MemoryError(f"record #{record_id} belongs to another repository")
+            raise MemoryStoreError(f"record #{record_id} belongs to another repository")
         if record["status"] != "active":
-            raise MemoryError(f"#{record_id} is already {record['status']}")
+            raise MemoryStoreError(f"#{record_id} is already {record['status']}")
         with self.tx() as db:
             db.execute("UPDATE records SET status = 'archived' WHERE id = ?", (int(record_id),))
             self.journal("FORGET", by, str(reason or ""), record_id=int(record_id), before={str(record_id): record},
@@ -451,19 +477,19 @@ class Memory:
         with self.tx() as db:
             row = db.execute("SELECT * FROM ops WHERE id = ?", (int(op_id),)).fetchone()
             if not row:
-                raise MemoryError(f"no memory operation #{op_id}")
+                raise MemoryStoreError(f"no memory operation #{op_id}")
             if row["undone_at"]:
-                raise MemoryError(f"operation #{op_id} is already undone")
+                raise MemoryStoreError(f"operation #{op_id} is already undone")
             before = json.loads(row["before"] or "{}")
             if not before:
-                raise MemoryError(f"operation #{op_id} ({row['op']}) changed no record")
+                raise MemoryStoreError(f"operation #{op_id} ({row['op']}) changed no record")
             for rid, prev in before.items():
                 self._guard_owner(prev, owner)
                 self._guard_owner(self.get(int(rid)), owner)
             if not force:
                 later = self._later_changes(int(op_id), {int(r) for r in before})
                 if later:
-                    raise MemoryError(f"operation #{later} changed the same records later; undo it first or pass "
+                    raise MemoryStoreError(f"operation #{later} changed the same records later; undo it first or pass "
                                       "--force")
             current = {rid: self.get(int(rid)) for rid in before}
             for rid, prev in before.items():

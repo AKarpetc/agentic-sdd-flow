@@ -489,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     except HubBusy as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_BUSY
-    except (HubError, memory.MemoryError) as exc:
+    except (HubError, memory.MemoryStoreError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except sqlite3.Error as exc:

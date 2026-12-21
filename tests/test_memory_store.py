@@ -78,7 +78,7 @@ class CandidateTest(StoreCase):
         self.assertEqual(self.mem.pending(), [])
 
     def test_unknown_kind_is_an_error(self):
-        with self.assertRaises(memory.MemoryError):
+        with self.assertRaises(memory.MemoryStoreError):
             self.mem.propose("fact", "rumour", "x", self.scope)
 
 

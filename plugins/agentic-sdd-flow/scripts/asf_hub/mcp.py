@@ -272,7 +272,7 @@ class Server:
             if not isinstance(args, dict):
                 raise ToolError("arguments must be an object")
             text, is_error = self.call_tool(params["name"], args), False
-        except (ToolError, HubError, memory.MemoryError) as exc:
+        except (ToolError, HubError, memory.MemoryStoreError) as exc:
             text, is_error = str(exc), True
         except Exception as exc:  # process boundary: the agent gets the error and the server keeps serving
             print(f"hub mcp: {params['name']}: {type(exc).__name__}: {exc}", file=self.log, flush=True)

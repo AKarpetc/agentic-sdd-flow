@@ -11,12 +11,14 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import redact
 from .memory import MAX_TEXT, Memory, Scope, _scope_sql, memory_dir, normalize
 
+LOG_LIMIT = 1_000_000
 OPS_SCHEMA: dict = {
     "type": "object", "required": ["ops"],
     "properties": {"ops": {"type": "array", "items": {
@@ -167,10 +169,16 @@ def _finish(mem: Memory, c: dict, op_id: int, state: str = "done") -> None:
     mem.db.execute("UPDATE candidates SET state = ?, op_id = ? WHERE id = ?", (state, op_id, c["id"]))
 
 
+def _clean_reason(value: object) -> str:
+    """The model's reason as the journal keeps it: one line, no credentials, at most 300 characters."""
+    text = " ".join(str(value or "").split())
+    return "reason withheld: it looked like a secret" if redact.contains_secret(text) else redact.mask(text, 300)
+
+
 def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], caps: dict[str, int],
                invalidated: dict[str, int], used: set[int]) -> str:
     """'applied', 'rejected' (candidate closed), or 'pending' (left for the next pass)."""
-    kind, reason = op.get("op"), str(op.get("reason") or "")[:300]
+    kind, reason = op.get("op"), _clean_reason(op.get("reason"))
     scope = Scope(c["repo"], c["repo_id"])
     target = op.get("target")
     shown_ids = {r["id"] for r in shown}
@@ -237,7 +245,11 @@ def spawn_background(env: dict | None = None) -> None:
     folder = memory_dir()
     folder.mkdir(parents=True, exist_ok=True)
     script = Path(__file__).resolve().parents[1] / "asf-hub.py"
-    with open(folder / "consolidate.log", "a", encoding="utf-8") as log:
+    path = folder / "consolidate.log"
+    with suppress(OSError):
+        if path.stat().st_size > LOG_LIMIT:
+            path.replace(folder / "consolidate.log.1")
+    with open(path, "a", encoding="utf-8") as log:
         log.write(f"--- {datetime.now().astimezone().isoformat(timespec='seconds')}\n")
         log.flush()
         subprocess.Popen([sys.executable, str(script), "memory", "consolidate"], stdin=subprocess.DEVNULL,

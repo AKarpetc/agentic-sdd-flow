@@ -119,16 +119,16 @@ class ContextTest(RecallCase):
 class ForgetUndoTest(RecallCase):
     def test_forget_and_undo_keep_owner_records_for_the_owner(self):
         rid = self.mem.add_owner("owner fact", SHOP)["id"]
-        with self.assertRaises(memory.MemoryError):
+        with self.assertRaises(memory.MemoryStoreError):
             self.mem.forget(rid, "wrong", "w1")
         self.mem.forget(rid, "wrong", "owner", owner=True)
         self.assertEqual(self.mem.get(rid)["status"], "archived")
         forget_op = self.mem.ops()[0]
-        with self.assertRaises(memory.MemoryError):
+        with self.assertRaises(memory.MemoryStoreError):
             self.mem.undo(forget_op["id"], "w1")
         self.mem.undo(forget_op["id"], "owner", owner=True)
         self.assertEqual(self.mem.get(rid)["status"], "active")
-        with self.assertRaises(memory.MemoryError):
+        with self.assertRaises(memory.MemoryStoreError):
             self.mem.undo(forget_op["id"], "owner", owner=True)
 
     def test_undo_of_an_update_restores_both_records(self):
@@ -148,7 +148,7 @@ class ForgetUndoTest(RecallCase):
 
     def test_undo_of_an_owner_add_needs_the_owner(self):
         self.mem.add_owner("owner fact", SHOP)
-        with self.assertRaises(memory.MemoryError):
+        with self.assertRaises(memory.MemoryStoreError):
             self.mem.undo(self.mem.ops()[0]["id"], "w1")
 
 

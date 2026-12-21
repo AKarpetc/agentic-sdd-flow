@@ -1,16 +1,20 @@
 """Memory review findings: secret shapes, name-only scopes, a busy database, bad model output, stale targets,
-stuck candidates, scoped forget, stale undo, injected block markers."""
+stuck candidates, scoped forget, stale undo, injected block markers, a trigram change, the builtin name, the
+consolidation log, consolidate without memory, secrets in the model's reason."""
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
 from asf_hub import consolidate, memory, redact
+from test_memory_surface import SurfaceCase
 
 T0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
 SHOP = memory.Scope("acme-api", "root-shop")
@@ -135,7 +139,7 @@ class ScopedForgetTest(Case):
     def test_an_agent_forgets_only_records_of_its_repository_and_the_user(self):
         other = self.record("banners fact", memory.Scope("banners", "root-banners"))
         own = self.record("shop fact")
-        with self.assertRaises(memory.MemoryError):
+        with self.assertRaises(memory.MemoryStoreError):
             self.mem.forget(other, "x", "w1", scope=SHOP)
         self.mem.forget(own, "x", "w1", scope=SHOP)
         self.assertEqual(self.mem.get(other)["status"], "active")
@@ -149,7 +153,7 @@ class StaleUndoTest(Case):
         consolidate.run(self.mem, runner=runner_for([{"candidate": cid, "op": "NOOP", "target": rid, "reason": "k"}]))
         noop = next(o for o in self.mem.ops() if o["op"] == "NOOP")
         self.mem.forget(rid, "obsolete", "owner")
-        with self.assertRaises(memory.MemoryError):
+        with self.assertRaises(memory.MemoryStoreError):
             self.mem.undo(noop["id"], "owner", owner=True)
         self.assertEqual(self.mem.get(rid)["status"], "archived")
         self.mem.undo(noop["id"], "owner", owner=True, force=True)
@@ -167,3 +171,73 @@ class BlockMarkersTest(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrigramChangeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "memory.db"
+
+    def open(self, trigram: bool) -> memory.Memory:
+        with patch.object(memory, "trigram_supported", lambda: trigram):
+            mem = memory.Memory(self.path, clock=lambda: T0)
+        self.addCleanup(mem.close)
+        return mem
+
+    def tri_triggers(self, mem: memory.Memory) -> list[str]:
+        return [r[0] for r in mem.db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' "
+                                             "AND name LIKE 'records_tri_%'")]
+
+    def test_records_written_without_trigram_are_indexed_once_trigram_arrives(self):
+        old = self.open(trigram=False)
+        with old.tx():
+            old.insert_record("Stands are raised through deploy-review-stand", "semantic", SHOP, "agent:w0", 0.7)
+        old.close()
+        new = self.open(trigram=True)
+        found = new.db.execute("SELECT rowid FROM records_tri WHERE records_tri MATCH 'eview'").fetchall()
+        self.assertEqual(len(found), 1)
+
+    def test_a_sqlite_without_trigram_drops_the_trigram_triggers_so_writes_keep_working(self):
+        self.open(trigram=True).close()
+        mem = self.open(trigram=False)
+        self.assertEqual(self.tri_triggers(mem), [])
+        self.assertFalse(mem.has_trigram)
+
+
+class BuiltinNameTest(unittest.TestCase):
+    def test_the_memory_error_does_not_shadow_the_builtin(self):
+        self.assertNotIn("MemoryError", vars(memory))
+        self.assertTrue(issubclass(memory.MemoryStoreError, ValueError))
+
+
+class ConsolidateLogTest(unittest.TestCase):
+    def test_a_large_log_is_rotated_before_the_next_pass_appends(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        log = folder / "consolidate.log"
+        log.write_text("x" * (consolidate.LOG_LIMIT + 10), encoding="utf-8")
+        with patch.dict(os.environ, {"ASF_MEMORY_DIR": str(folder)}), \
+                patch.object(consolidate.subprocess, "Popen") as popen:
+            consolidate.spawn_background()
+        popen.assert_called_once()
+        self.assertLess(log.stat().st_size, 200)
+        self.assertEqual((folder / "consolidate.log.1").stat().st_size, consolidate.LOG_LIMIT + 10)
+
+
+class ConsolidateWithoutMemoryTest(SurfaceCase):
+    def test_consolidate_creates_no_database_when_there_is_no_memory(self):
+        code, out, _ = self.run_cli("memory", "consolidate")
+        self.assertEqual(code, 0)
+        self.assertIn("no memory", out)
+        self.assertFalse((self.dir / "mem" / "memory.db").exists())
+
+
+class ModelReasonTest(Case):
+    def test_a_secret_in_the_model_reason_never_reaches_the_journal(self):
+        cid = self.propose("Tests need Docker")
+        ops = [{"candidate": cid, "op": "ADD", "reason": "seen with GITLAB_TOKEN=glpat-abcdefghijklmnop1234"}]
+        consolidate.run(self.mem, runner=runner_for(ops))
+        reasons = " ".join(o["reason"] for o in self.mem.ops())
+        self.assertNotIn("glpat-abcdefghijklmnop1234", reasons)

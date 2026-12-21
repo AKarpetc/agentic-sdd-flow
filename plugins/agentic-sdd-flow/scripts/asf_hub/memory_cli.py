@@ -62,7 +62,7 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
         if mem:
             mem.close()
         if not rec:
-            raise memory.MemoryError(f"no memory record #{args.id}")
+            raise memory.MemoryStoreError(f"no memory record #{args.id}")
         emit(args, rec, [f"{k}: {v}" for k, v in rec.items()], "")
         return 0
 
@@ -80,7 +80,10 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
             consolidate.spawn_background()
             emit(args, {"started": True}, ["consolidation started in the background"], "")
             return 0
-        mem = memory.Memory()
+        mem = memory.Memory.open_existing()
+        if mem is None:
+            emit(args, {"skipped": "no memory"}, ["no memory yet: nothing to consolidate"], "")
+            return 0
         try:
             out = consolidate.run(mem)
         finally:
