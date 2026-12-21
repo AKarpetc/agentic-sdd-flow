@@ -41,9 +41,8 @@ def hook_output(event: str, payload: dict, h: Hub, name: str) -> dict | None:
     interrupt = None
     if event == "PostToolUse":
         interrupt = next(iter(h.take_personal(name, DELIVER_KINDS, ("interrupt",), limit=1)), None)
-    text = take(h, name, DELIVER_KINDS, modes)
-    if interrupt:
-        text = (render([interrupt]) + ("\n" + text.split("\n", 1)[1] if text else ""))[:MAX_CHARS]
+    # An ended turn may drop additionalContext, so with an interrupt everything else stays unread for the next prompt.
+    text = render([interrupt])[:MAX_CHARS] if interrupt else take(h, name, DELIVER_KINDS, modes)
     if not text:
         return None
     if event == "Stop":

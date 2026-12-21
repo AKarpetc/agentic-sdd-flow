@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import brief, dispatch, permits
+from .redact import scrub
 from .store import OWNER, Hub, HubError, hub_dir, local_time
 
 API = "https://api.telegram.org"
@@ -157,6 +158,8 @@ class Bot:
     # ---------- Telegram ----------
 
     def send(self, text: str) -> None:
+        """Sends the text in chunks with credentials masked: it leaves the machine."""
+        text = scrub(text)
         for start in range(0, len(text), CHUNK):
             self.api("sendMessage", {"chat_id": self.settings.owner_chat, "text": text[start:start + CHUNK]})
 
@@ -224,7 +227,8 @@ class Bot:
 
     def button(self, query: dict) -> None:
         """A press on a permission request's button: Deny at once, Allow inside the password window."""
-        if (query.get("from") or {}).get("id") != self.settings.owner_chat:
+        chat = ((query.get("message") or {}).get("chat") or {}).get("id")
+        if (chat if chat is not None else (query.get("from") or {}).get("id")) != self.settings.owner_chat:
             self.api("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": ""})
             return
         found = BUTTON_RE.match(str(query.get("data") or ""))

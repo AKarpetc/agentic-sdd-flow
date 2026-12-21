@@ -4,7 +4,7 @@ A request waits as long as it takes; only the worker's end makes it `gone`."""
 from __future__ import annotations
 
 from .redact import mask
-from .store import Hub, HubError, local_time
+from .store import OWNER, Hub, HubError, check_name, local_time
 
 MAX_TITLE = 200
 
@@ -51,8 +51,12 @@ def ask(h: Hub, run: dict, title: str, reason: str = "", detail: str = "") -> di
 
 
 def decide(h: Hub, perm_id: int, allow: bool, by: str) -> dict:
-    """Allows or denies an open request; a request already decided or gone is refused with who and when."""
+    """Allows or denies an open request, for the owner, a human session or the run's orchestrator only; a request
+    already decided or gone is refused with who and when."""
     current = get(h, perm_id)
+    by = check_name(by)
+    if not (by == OWNER or by == current["orchestrator"] or (h.session(by) or {}).get("tool") == "human"):
+        raise HubError(f"#{perm_id} is answered by the owner or the orchestrator {current['orchestrator']}, not {by}")
     state = "allowed" if allow else "denied"
     changed = h.db.execute("UPDATE permissions SET state = ?, decided_by = ?, decided_at = ? "
                            "WHERE id = ? AND state = 'pending'", (state, by, h._now(), current["id"])).rowcount

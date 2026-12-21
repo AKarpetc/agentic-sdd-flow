@@ -34,20 +34,23 @@ def _news(h: Hub, name: str) -> bool:
 
 
 def watch(h: Hub, name: str, deadline: datetime, sleep: Callable[[float], None],
-          clock: Callable[[], datetime], before_take: Callable[[], None] | None = None) -> str:
+          clock: Callable[[], datetime], before_take: Callable[[], Callable[[], object] | None] | None = None) -> str:
     """The text to wake the session with, or NO_NEWS at the deadline.
 
-    Messages stay unread until the moment of waking: joined over COALESCE, then taken and returned at once. A busy or
+    Messages stay unread until the moment of waking: joined over COALESCE, then taken and returned at once;
+    `before_take` may return a callable that undoes it when the session took them first. A busy or
     failing hub is retried until the deadline: a watcher that dies is never started again."""
     while True:
         with suppress(HubError, sqlite3.Error):
             if _news(h, name):
                 sleep(COALESCE)
-                if before_take:
-                    before_take()
-                text = deliver.take(h, name, WAKE_KINDS)
-                if text:
-                    return text
+                if _news(h, name):
+                    restore = before_take() if before_take else None
+                    text = deliver.take(h, name, WAKE_KINDS)
+                    if text:
+                        return text
+                    if callable(restore):
+                        restore()
         if clock() >= deadline:
             return NO_NEWS
         sleep(INTERVAL)

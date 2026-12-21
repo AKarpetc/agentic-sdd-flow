@@ -217,7 +217,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     import asf_config
 
     orchestrator = need_name(args, "dispatch")
-    root = Path(asf_config.find_project_root())
+    root = Path(args.project_dir).expanduser().resolve() if args.project_dir else Path(asf_config.find_project_root())
     orch = asf_config.orchestration_config(asf_config.load_config(str(root)))
     p = dispatch.plan(orchestrator, args.tool, args.repo or dispatch.git_top_level(), args.key, args.brief, orch,
                       root, name=args.name, branch=args.branch, base=args.base, worktree_dir=args.worktree,
@@ -301,10 +301,12 @@ def _stop(hub: Hub, args: argparse.Namespace) -> int:
 def register_dispatch(sub: argparse._SubParsersAction) -> None:
     """The orchestrator's commands: launch, supervise, wait for, list, steer and stop workers."""
     c = command(sub, "dispatch", "launch a worker: dispatch --as ORCH --tool claude|antigravity --key KEY --brief FILE "
-                "[--repo DIR] [--name N] [--branch B] [--base REF] [--worktree DIR | --no-worktree] [--model M] "
+                "[--repo DIR] [--project-dir DIR] [--name N] [--branch B] [--base REF] [--worktree DIR | --no-worktree] [--model M] "
                 "[--dry-run]", _dispatch)
     c.add_argument("--tool", required=True, choices=dispatch.TOOLS)
     c.add_argument("--repo", help="the repository to work in (default: the current git top-level)")
+    c.add_argument("--project-dir",
+                   help="the project whose config and plans folder to use (default: found from here)")
     c.add_argument("--key", required=True, help="task key, e.g. ABC-123")
     c.add_argument("--brief", required=True, help="the task brief the worker reads first")
     c.add_argument("--name", help="worker session name (default: <project>-<key>-<tool>)")

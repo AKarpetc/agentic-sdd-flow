@@ -13,7 +13,7 @@ def mask(text: str, limit: int = 200) -> str:
     """The text with credentials replaced by ***, cut to `limit` characters."""
     masked = SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}***" if m.group(1) else "***",
                            URL_CREDENTIALS_RE.sub("***", text))
-    return masked[:limit]
+    return TOKEN_RE.sub("***", masked)[:limit]
 
 
 KEY_WORDS = r"(?:password|passwd|pwd|token|secret|api[_-]?key|private[_-]?key|access[_-]?key)"
@@ -25,6 +25,11 @@ TOKEN_RE = re.compile(
     r"|\b(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]{12,}"
     rf"|(?i:[A-Za-z0-9_]*{KEY_WORDS}[A-Za-z0-9_]*\s*=\s*[\"']?[^\s\"']{{3,}})"
     rf"|(?i:[A-Za-z0-9_]*{KEY_WORDS}[A-Za-z0-9_]*\s*:\s*[\"']?(?=[^\s\"']*[0-9!@#$%^&*+/=])[^\s\"']{{6,}})")
+
+
+def scrub(text: str) -> str:
+    """The whole text with known token shapes, credential assignments and passwords in URLs replaced by ***."""
+    return TOKEN_RE.sub("***", URL_CREDENTIALS_RE.sub("***", text))
 
 
 def contains_secret(text: str) -> bool:

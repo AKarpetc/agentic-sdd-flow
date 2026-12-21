@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
 import asf_config
-from asf_hub import cli, dispatch
+from asf_hub import acp, cli, dispatch
 from asf_hub.store import Hub, HubError
 
 T0 = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
@@ -354,7 +354,7 @@ class DispatchTest(Base):
             "ask": {"commands": [r"\\bmake\\s+release\\b"]}}}}})
         dispatch.dispatch(self.hub, self.plan(tool="antigravity", no_worktree=True), runner=FakeRunner(),
                           spawner=FakeSpawner())
-        ask = json.loads((self.tmp / "agy-gate" / "acme" / "ask.json").read_text(encoding="utf-8"))
+        ask = json.loads(acp.ask_path(self.tmp / "agy-gate" / "acme").read_text(encoding="utf-8"))
         self.assertEqual(ask["commands"], [r"\\bmake\\s+release\\b"])
 
     def test_dry_run_starts_nothing(self):

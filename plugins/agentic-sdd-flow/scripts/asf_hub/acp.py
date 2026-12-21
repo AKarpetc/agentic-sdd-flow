@@ -6,9 +6,12 @@ import os
 import queue
 import tempfile
 import shlex
+import signal
+import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -18,7 +21,7 @@ from typing import IO
 from . import gate, permits
 from .memory import memory_dir
 from .redact import mask
-from .store import MAX_STATUS, Hub, HubBusy, hub_dir
+from .store import MAX_STATUS, Hub, HubBusy, HubError, hub_dir
 
 GATE_SCRIPT = Path(__file__).resolve().parents[1] / "agy-gate.py"
 GATE_HOOK = "asf-worker-gate"
@@ -30,19 +33,23 @@ def gate_dir(project: str = "") -> Path:
     return root / project if project else root
 
 
+def ask_path(root: Path) -> Path:
+    """The gate's patterns, beside the folder agy may write to, never inside it."""
+    return root.parent / f"{root.name}.ask.json"
+
+
+def protected_paths() -> list[Path]:
+    """The folders a worker's tool call may not touch without the owner: hub, memory, gates, bot settings."""
+    return [hub_dir(), memory_dir(), gate_dir(), hub_dir().parent / "bots"]
+
+
 def ensure_gate(launch: list[str]) -> None:
-    """Rewrites the gate after --add-dir unless its hook runs this plugin's gate script: agy never runs ungated."""
+    """Writes the gate after --add-dir again before every launch, so an edit inside that folder never lasts."""
     if "--add-dir" not in launch or launch.index("--add-dir") + 1 >= len(launch):
         return
     root = Path(launch[launch.index("--add-dir") + 1])
     try:
-        hooks = (root / ".agents" / "hooks.json").read_text(encoding="utf-8")
-    except OSError:
-        hooks = ""
-    if str(GATE_SCRIPT) in hooks:
-        return
-    try:
-        ask = json.loads((root / "ask.json").read_text(encoding="utf-8"))
+        ask = json.loads(ask_path(root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         ask = None
     write_gate(ask, root)
@@ -61,12 +68,15 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def write_gate(ask: dict | None = None, root: Path | None = None) -> Path:
-    """Writes the folder given to `agy acp --add-dir`: .agents/hooks.json running the gate, and ask.json."""
+    """Writes the folder given to `agy acp --add-dir`: .agents/hooks.json running the gate; the patterns go beside
+    it."""
     root = root or gate_dir()
     (root / ".agents").mkdir(parents=True, exist_ok=True)
-    config = root / "ask.json"
+    (root / "ask.json").unlink(missing_ok=True)
+    config = ask_path(root)
     _write_atomic(config, json.dumps(gate.merge_ask(ask), indent=2) + "\n")
-    command = f"python3 -I {shlex.quote(str(GATE_SCRIPT))} --config {shlex.quote(str(config))}"
+    protect = "".join(f" --protect {shlex.quote(str(p))}" for p in protected_paths())
+    command = f"python3 -I {shlex.quote(str(GATE_SCRIPT))} --config {shlex.quote(str(config))}{protect}"
     hooks = {GATE_HOOK: {"PreToolUse": [{"matcher": "*", "hooks": [{"command": command, "timeout": 5}]}],
                          "PostToolUse": [{"matcher": "*", "hooks": [{"command": command + " --post", "timeout": 5}]}]}}
     _write_atomic(root / ".agents" / "hooks.json", json.dumps(hooks, indent=2) + "\n")
@@ -167,9 +177,11 @@ class _Session:
         self.next_id += 1
         my_id = self.next_id
         self.send({"jsonrpc": "2.0", "id": my_id, "method": method, "params": params})
+        deadline = time.monotonic() + timeout if timeout is not None else None
         while True:
             try:
-                msg = self.replies.pop(0) if self.replies else self.inbox.get(timeout=timeout)
+                left = None if deadline is None else max(deadline - time.monotonic(), 0.0)
+                msg = self.replies.pop(0) if self.replies else self.inbox.get(timeout=left)
             except queue.Empty:
                 raise AcpError(f"no answer to {method} in {int(timeout or 0)} s") from None
             if msg is None:
@@ -230,7 +242,7 @@ class _Session:
         while True:
             try:
                 state = permits.get(self.h, perm["id"])["state"]
-            except HubBusy:
+            except (HubBusy, HubError, sqlite3.OperationalError):
                 state = "pending"
             if state != "pending":
                 break
@@ -323,10 +335,22 @@ def drive(h: Hub, run: dict, proc: subprocess.Popen, launch: AcpLaunch, log: IO[
         with suppress(OSError):
             if proc.stdin:
                 proc.stdin.close()
+        stop_agent(proc)
+    return code
+
+
+def stop_agent(proc: subprocess.Popen) -> None:
+    """Waits for the agent to leave; then SIGTERM and SIGKILL to its process group, so nothing it started outlives it
+    in the worktree a successor takes over."""
+    for sig in (None, signal.SIGTERM, signal.SIGKILL):
+        if sig is not None:
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                with suppress(ProcessLookupError):
+                    proc.send_signal(sig)
         try:
             proc.wait(timeout=EXIT_TIMEOUT)
+            return
         except subprocess.TimeoutExpired:
-            proc.terminate()
-            with suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=EXIT_TIMEOUT)
-    return code
+            continue

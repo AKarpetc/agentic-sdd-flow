@@ -521,6 +521,8 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
                         relay.fallback_handoff(h, link, log)
             else:
                 code, share = _watch_claude(h, run, proc, log, out, settings, poll)
+            if link:
+                relay.clear_interrupts(h, link)
             if share is not None and link and relay.worker_finished(h, link):
                 out.write("\n[supervise] the worker finished its task: no handoff\n")
                 share = None
@@ -692,6 +694,8 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
         raise HubError("the instruction is empty")
     orchestrator = check_name(orchestrator)
     run = last_run(h, name)
+    if orchestrator != run["orchestrator"] and (h.session(orchestrator) or {}).get("tool") != "human":
+        raise HubError(f"{run['name']} was launched by {run['orchestrator']}; only it or the owner instructs it")
     if _alive(run):
         m = h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"],
                    mode="interrupt" if now else "steer")

@@ -119,17 +119,18 @@ def _wip_message(link: Link) -> str:
 
 
 def wip_commit(link: Link) -> str | None:
-    """Commits whatever the worker left uncommitted; None when the tree is clean or the commit fails."""
+    """Commits whatever the worker left uncommitted, never .env files or the ticket folder even when the worker
+    staged them; None when the tree is clean or the commit fails."""
     cwd = link.run["cwd"]
     spec = ["--", "."] + list(SECRET_FILES) + _outside_ticket(link.run)
     if not _git(cwd, "status", "--porcelain", *spec):
         return None
     ident = [] if _git(cwd, "config", "user.email") else ["-c", "user.name=asf-hub", "-c", "user.email=asf-hub@localhost"]
     _git(cwd, "add", "-A", *spec)
-    if not _git(cwd, "diff", "--cached", "--name-only"):
+    if not _git(cwd, "diff", "--cached", "--name-only", *spec):
         return None
     try:
-        out = subprocess.run(["git", "-C", cwd, *ident, "commit", "-q", "-m", _wip_message(link)],
+        out = subprocess.run(["git", "-C", cwd, *ident, "commit", "-q", "-m", _wip_message(link), *spec],
                              capture_output=True, text=True, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -286,7 +287,7 @@ def finish(h: Hub, link: Link, orch: dict, spawner: Callable[..., int], fill_sha
         p = dispatch.plan(orchestrator=run["orchestrator"], tool=run["tool"], repo=Path(run["cwd"]), key=run["card"],
                           brief=brief, orch=orch, project_root=ticket_dir(run), name=run["name"], no_worktree=True,
                           model=_argv_value(run, "--model"))
-        p = dataclasses.replace(p, project=run["project"], report=Path(run["report"]))
+        p = dataclasses.replace(p, project=run["project"], report=Path(run["report"]), branch=run.get("branch") or "")
         new = dispatch.dispatch(h, p, spawner=spawner)
     except (HubError, OSError) as exc:
         return _block(h, run, f"successor did not start: {exc}")

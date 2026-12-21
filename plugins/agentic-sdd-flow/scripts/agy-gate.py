@@ -52,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", help="ask.json written by the supervisor")
     parser.add_argument("--post", action="store_true", help="PostToolUse: record how a write ended")
+    parser.add_argument("--protect", action="append", default=[], help="a folder the worker may not touch unasked")
     args = parser.parse_args(argv)
     session = os.environ.get("ASF_HUB_SESSION")
     if not session:
@@ -65,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     refusal = receipt(payload, session, args.post)
     if args.post:
         return 0
-    out = refusal or gate.decision(payload, load_ask(args.config))
+    out = refusal or gate.decision(payload, load_ask(args.config), protected=args.protect, home=str(Path.home()))
     if out:
         print(json.dumps(out))
     return 0

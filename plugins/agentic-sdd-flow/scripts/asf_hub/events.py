@@ -212,12 +212,26 @@ def last_action(events: list[dict]) -> dict | None:
     return next((e for e in reversed(events) if e["kind"] in ACTIONS), None)
 
 
+CONTEXT_TAIL_MAX = 32_000_000
 CONTEXT_TAIL = 262144
 
 
 def context(path: Path | str, tail_bytes: int = CONTEXT_TAIL) -> dict:
-    """How full the worker's window is: `used` tokens, the window `size` when the log states it, the `model`."""
-    out = {"used": 0, "size": None, "model": ""}
+    """How full the worker's window is: `used` tokens, the window `size` when the log states it, the `model`; a tail
+    with no answer of the worker itself (subagent lines, a long tool output) is read again, longer."""
+    try:
+        size = Path(path).stat().st_size
+    except OSError:
+        size = 0
+    while True:
+        out = _context(path, tail_bytes)
+        if out["used"] or tail_bytes >= min(size, CONTEXT_TAIL_MAX):
+            return out
+        tail_bytes *= 8
+
+
+def _context(path: Path | str, tail_bytes: int) -> dict:
+    out: dict = {"used": 0, "size": None, "model": ""}
     entries = _lines(Path(path), tail_bytes)
     if not entries:
         return out

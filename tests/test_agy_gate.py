@@ -131,12 +131,12 @@ class WriteGateTest(unittest.TestCase):
             [group] = hooks["asf-worker-gate"]["PreToolUse"]
             self.assertEqual(group["matcher"], "*")
             self.assertIn(str(SCRIPT), group["hooks"][0]["command"])
-            self.assertIn(str(root / "ask.json"), group["hooks"][0]["command"])
-            ask = json.loads((root / "ask.json").read_text(encoding="utf-8"))
+            self.assertIn(str(acp.ask_path(root)), group["hooks"][0]["command"])
+            ask = json.loads(acp.ask_path(root).read_text(encoding="utf-8"))
             self.assertEqual(ask["commands"], [r"\bmake\s+release\b"])
             self.assertEqual(ask["tools"], gate.DEFAULT_ASK["tools"])
             self.assertEqual(acp.write_gate({"commands": [r"\bmake\s+release\b"]}), root)
-            self.assertEqual(sorted(p.name for p in root.iterdir()), [".agents", "ask.json"])
+            self.assertEqual(sorted(p.name for p in root.iterdir()), [".agents"])
 
     def test_ensure_gate_rewrites_a_hook_pointing_at_a_missing_script_and_keeps_ask(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -146,7 +146,7 @@ class WriteGateTest(unittest.TestCase):
                              encoding="utf-8")
             acp.ensure_gate(["agy", "acp", "--add-dir", str(root)])
             self.assertIn(str(SCRIPT), hooks.read_text(encoding="utf-8"))
-            ask = json.loads((root / "ask.json").read_text(encoding="utf-8"))
+            ask = json.loads(acp.ask_path(root).read_text(encoding="utf-8"))
             self.assertEqual(ask["commands"], [r"\bmake\s+release\b"])
 
 

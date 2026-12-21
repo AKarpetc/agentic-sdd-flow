@@ -17,6 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 BUSY_TIMEOUT = 2.0
 
 
+def ignore_sigterm():
+    """Ignores SIGTERM while messages are taken; the returned callable restores the previous handler."""
+    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    return lambda: signal.signal(signal.SIGTERM, previous)
+
+
 def main() -> int:
     name = os.environ.get("ASF_HUB_SESSION")
     if not name or os.environ.get("ASF_HUB_WAKE") != "1":
@@ -37,7 +43,7 @@ def main() -> int:
         wake.claim_watcher(state, name, os.getpid())
         deadline = hub.clock() + timedelta(seconds=wake.TIMEOUT_SECONDS - wake.MARGIN_SECONDS)
         text = wake.watch(hub, name, deadline, sleep=time.sleep, clock=hub.clock,
-                          before_take=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
+                          before_take=ignore_sigterm)
     except Exception as exc:  # noqa: BLE001 — the hook must never break the session
         print(f"hub-wake: {exc}", file=sys.stderr)
         return 0
