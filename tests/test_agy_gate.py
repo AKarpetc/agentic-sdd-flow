@@ -56,6 +56,11 @@ class DecisionTest(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assertIsNone(gate.decision(mcp("gl", tool), gate.DEFAULT_ASK))
 
+    def test_a_read_verb_first_does_not_hide_a_write_joined_after_it(self):
+        for tool in ("get_and_delete_branch", "query_then_post", "listOrCreateIssue", "fetch-and-merge"):
+            with self.subTest(tool=tool):
+                self.assertEqual(gate.decision(mcp("x", tool), gate.DEFAULT_ASK)["decision"], "force_ask")
+
     def test_mcp_names_match_whole_words_only(self):
         for tool in ("postgres_query", "get_comments", "display", "credit_check", "list_deployments"):
             with self.subTest(tool=tool):

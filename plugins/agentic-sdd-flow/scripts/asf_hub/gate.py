@@ -32,10 +32,18 @@ DEFAULT_ASK = {
 READ_VERBS = ("get", "list", "search", "read", "fetch", "find", "show", "describe", "query", "view", "count")
 
 
+JOINERS_RE = re.compile(r"\b(?:and|then|or)\b")
+
+
 def is_write_tool(words: str, patterns: list[str]) -> bool:
-    """A tool whose name matches a write pattern and does not start with a read verb (get_merge_request reads)."""
-    first = words.split()[0] if words.split() else ""
-    return first not in READ_VERBS and _search(patterns, words) is not None
+    """A tool with a part, split at and/then/or, that matches a write pattern and does not start with a read verb.
+
+    get_merge_request reads; get_and_delete_branch writes."""
+    for part in JOINERS_RE.split(words):
+        first = part.split()[0] if part.split() else ""
+        if first not in READ_VERBS and _search(patterns, part) is not None:
+            return True
+    return False
 
 
 def tool_words(name: str) -> str:
