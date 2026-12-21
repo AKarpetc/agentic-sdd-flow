@@ -394,6 +394,29 @@ def check_orchestration(raw):
             errors.append(f"orchestration.dir '{directory}' must be relative to the project root.")
     if "trackSessions" in raw and not isinstance(raw["trackSessions"], bool):
         errors.append("orchestration.trackSessions must be true or false.")
+    if "relay" in raw:
+        errors.extend(_check_relay(raw["relay"]))
+    return errors
+
+
+def _check_relay(relay):
+    """Validate `orchestration.relay`: threshold, link limit, handoff timeout, windows by model."""
+    if not isinstance(relay, dict):
+        return ["orchestration.relay must be a JSON object."]
+    errors = [_unknown_key_error("orchestration.relay", k, asf_config.RELAY_KEYS)
+              for k in relay if k not in asf_config.RELAY_KEYS]
+    at = relay.get("at", 0.7)
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 <= at <= 0.95:
+        errors.append("orchestration.relay.at must be a number from 0 to 0.95")
+    most = relay.get("max", 5)
+    if isinstance(most, bool) or not isinstance(most, int) or not 1 <= most <= 20:
+        errors.append("orchestration.relay.max must be a whole number from 1 to 20")
+    if not re.fullmatch(r"\d+\s*[smh]", str(relay.get("handoffTimeout", "10m")).strip().lower()):
+        errors.append("orchestration.relay.handoffTimeout must look like 10m")
+    window = relay.get("window", {})
+    if not isinstance(window, dict) or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+                                           for v in window.values()):
+        errors.append("orchestration.relay.window values must be whole numbers")
     return errors
 
 

@@ -217,7 +217,9 @@ ORCHESTRATION_DEFAULTS = {
     "lockKind": "ticket",
     "dir": "temp/plans/orchestrate",
     "trackSessions": False,
+    "relay": {"at": 0.7, "max": 5, "handoffTimeout": "10m", "window": {"default": 200000, "[1m]": 1000000}},
 }
+RELAY_KEYS = ("at", "max", "handoffTimeout", "window")
 
 
 def orchestration_config(cfg: dict) -> dict | None:
@@ -231,6 +233,12 @@ def orchestration_config(cfg: dict) -> dict | None:
     for key in ("worktreeRoot", "branchPattern", "lockKind", "dir", "trackSessions"):
         if key in raw:
             merged[key] = raw[key]
+    relay = raw.get("relay") if isinstance(raw.get("relay"), dict) else {}
+    for key in ("at", "max", "handoffTimeout"):
+        if key in relay:
+            merged["relay"][key] = relay[key]
+    if isinstance(relay.get("window"), dict):
+        merged["relay"]["window"].update(relay["window"])
     tools = raw.get("tools") if isinstance(raw.get("tools"), dict) else {}
     for tool in ORCHESTRATION_TOOLS:
         if isinstance(tools.get(tool), dict):
