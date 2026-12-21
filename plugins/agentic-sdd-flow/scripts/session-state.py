@@ -92,7 +92,7 @@ def record(payload: dict) -> None:
         return
     state, status = change
     marker = marker_path(str(payload.get("session_id") or ""))
-    if recently_marked(marker, state, status):
+    if str(payload.get("hook_event_name")) not in LEAVE_DONE and recently_marked(marker, state, status):
         return
     target = session_name(payload)
     if target is not None:

@@ -185,7 +185,8 @@ class Server:
             confidence = args.get("confidence")
             out = mem.propose(_str(args, "text", True) or "", _str(args, "kind", True) or "",
                               _str(args, "reason") or "", scope,
-                              session=_str(args, "name") or self.default_name or os.environ.get("ASF_HUB_SESSION", ""),
+                              session=self._name(args) if self.default_name or _str(args, "name")
+                              else os.environ.get("ASF_HUB_SESSION", ""),
                               tool=os.environ.get("ASF_HUB_TOOL", ""),
                               confidence=confidence if isinstance(confidence, (int, float)) else 0.7)
             if out["state"] == "rejected":

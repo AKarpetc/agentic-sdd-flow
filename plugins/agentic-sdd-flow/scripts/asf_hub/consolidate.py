@@ -199,7 +199,7 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
     if kind in ("ADD", "UPDATE"):
         if redact.contains_secret(text) or len(text) > MAX_TEXT:
             return refuse("the model's text is secret-like or too long", True)
-        if _recently_archived(mem, scope, normalize(text)):
+        if _recently_archived(mem, Scope(old["repo"], old["repo_id"]) if old else scope, normalize(text)):
             oid = mem.journal("NOOP", "consolidator", "archived within 14 days: " + reason, batch=batch,
                               candidate_id=c["id"])
             _finish(mem, c, oid)

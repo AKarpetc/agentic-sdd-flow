@@ -20,6 +20,7 @@ LOG_TAIL_LINES = 40
 RECENT_POSTS = 5
 BRIEF_RE = re.compile(r"Read the brief (\S+) first")
 RELAY_MARK = "\n\n## Relay\n"
+SUPERVISOR_MARK = "written by the supervisor"
 SECRET_FILES = (":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*")
 HANDOFF_PROMPT = """Your context window is nearly full: your work passes to a fresh session now. Do not go on with the task.
 Write the handoff to {path} with these sections: ## Done (with commit hashes), ## In progress (what is started, which
@@ -127,10 +128,13 @@ def wip_commit(link: Link) -> str | None:
         return None
     ident = [] if _git(cwd, "config", "user.email") else ["-c", "user.name=asf-hub", "-c", "user.email=asf-hub@localhost"]
     _git(cwd, "add", "-A", *spec)
-    if not _git(cwd, "diff", "--cached", "--name-only", *spec):
+    kept_out = [s.replace(":(exclude,glob)", ":(glob)").replace(":(exclude)", ":(literal)") for s in spec[2:]]
+    if kept_out:
+        _git(cwd, "reset", "-q", "HEAD", "--", *kept_out)
+    if not _git(cwd, "diff", "--cached", "--name-only"):
         return None
     try:
-        out = subprocess.run(["git", "-C", cwd, *ident, "commit", "-q", "-m", _wip_message(link), *spec],
+        out = subprocess.run(["git", "-C", cwd, *ident, "commit", "-q", "-m", _wip_message(link)],
                              capture_output=True, text=True, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -172,7 +176,7 @@ def fallback_handoff(h: Hub, link: Link, log: Path) -> None:
                       + "\n".join(notes))
         return
     link.handoff.write_text("\n".join([
-        f"# Handoff {link.n} — {link.run['card']} (written by the supervisor: the worker wrote none)", "",
+        f"# Handoff {link.n} — {link.run['card']} ({SUPERVISOR_MARK}: the worker wrote none)", "",
         "## Done", commits or "nothing committed in this link", "",
         "## In progress", _git(cwd, "status", "--short") or "no open changes", "",
         "## Next", "Read the brief and the log tail below, check the state of the code, then go on with the task.", "",
@@ -200,10 +204,18 @@ def progressed(link: Link, previous: Path | None) -> bool:
     if _mtime(Path(link.run["report"])) != link.report_mtime:
         return True
     before, now = _done(previous), _done(link.handoff)
-    if previous is None or now is None or before is None:
+    if previous is None or now is None or before is None or _by_supervisor(link.handoff):
         return False
     old, new = _done_lines(before), _done_lines(now)
     return bool(new - old)
+
+
+def _by_supervisor(path: Path) -> bool:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return SUPERVISOR_MARK in f.readline()
+    except OSError:
+        return False
 
 
 def _done_lines(section: str) -> set[str]:

@@ -145,6 +145,13 @@ class HookRunTest(unittest.TestCase):
         self.run_hook(event("SessionStart", cwd=str(self.project)), env={"ASF_HUB_SESSION": "w1"})
         self.assertEqual(self.sessions()["w1"]["state"], "idle")
 
+    def test_a_new_prompt_soon_after_done_leaves_done(self):
+        env = {"ASF_HUB_SESSION": "w1"}
+        self.run_hook(event("UserPromptSubmit", cwd=str(self.project)), env=env)
+        self.set_state("w1", "done")
+        self.run_hook(event("UserPromptSubmit", cwd=str(self.project)), env=env)
+        self.assertEqual(self.sessions()["w1"]["state"], "working")
+
     def test_a_tracked_session_that_ends_is_done(self):
         self.track_sessions()
         self.run_hook(event("SessionEnd", cwd=str(self.project), reason="other"))

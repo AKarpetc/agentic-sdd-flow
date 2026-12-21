@@ -39,8 +39,17 @@ def ask_path(root: Path) -> Path:
 
 
 def protected_paths() -> list[Path]:
-    """The folders a worker's tool call may not touch without the owner: hub, memory, gates, bot settings."""
-    return [hub_dir(), memory_dir(), gate_dir(), hub_dir().parent / "bots"]
+    """What a worker's tool call may not touch without the owner: hub, memory, gates and the bots' settings, the
+    whole ~/.agentic-sdd-flow when the hub lives there, and the files the bots' settings link to."""
+    home = hub_dir().parent
+    paths = [hub_dir(), memory_dir(), gate_dir(), home / "bots", home / ".env"]
+    if home.name == ".agentic-sdd-flow":
+        paths.append(home)
+    for env in [home / ".env", *sorted((home / "bots").glob("*.env"))]:
+        with suppress(OSError):
+            if env.is_symlink():
+                paths.append(env.resolve())
+    return paths
 
 
 def ensure_gate(launch: list[str]) -> None:
@@ -144,6 +153,7 @@ class _Session:
         self.relay: dict | None = None
         self.cancelled = False
         self.sid = ""
+        self.deadline: float | None = None
         threading.Thread(target=self._read, daemon=True).start()
 
     def _write_log(self, line: str) -> None:
@@ -179,6 +189,15 @@ class _Session:
         my_id = self.next_id
         self.send({"jsonrpc": "2.0", "id": my_id, "method": method, "params": params})
         deadline = time.monotonic() + timeout if timeout is not None else None
+        outer = self.deadline
+        if deadline is not None:
+            self.deadline = deadline if outer is None else min(outer, deadline)
+        try:
+            return self._wait_answer(method, my_id, deadline, timeout)
+        finally:
+            self.deadline = outer
+
+    def _wait_answer(self, method: str, my_id: int, deadline: float | None, timeout: float | None) -> dict:
         while True:
             try:
                 left = None if deadline is None else max(deadline - time.monotonic(), 0.0)
@@ -191,6 +210,8 @@ class _Session:
                 if "error" in msg:
                     raise AcpError(f"{method}: {(msg['error'] or {}).get('message') or msg['error']}")
                 return msg.get("result") or {}
+            if deadline is not None and time.monotonic() >= deadline:
+                raise AcpError(f"no answer to {method} in {int(timeout or 0)} s")
             self.handle(msg)
 
     def handle(self, msg: dict) -> None:
@@ -246,6 +267,10 @@ class _Session:
             except (HubBusy, HubError, sqlite3.OperationalError):
                 state = "pending"
             if state != "pending":
+                break
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                permits.close(self.h, perm["id"], "turn timed out")
+                state = "gone"
                 break
             try:
                 waiting = self.inbox.get(timeout=self.poll)

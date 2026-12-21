@@ -76,6 +76,8 @@ def _flag(tokens: list[str], names: tuple[str, ...]) -> str:
         for name in names:
             if name.startswith("--") and token.startswith(name + "="):
                 return token.split("=", 1)[1]
+            if len(name) == 2 and token.startswith(name) and len(token) > 2:
+                return token[2:]
     return ""
 
 
@@ -83,7 +85,7 @@ def _head(tokens: list[str]) -> tuple[str, ...]:
     """The command and its subcommand, past a repo option that gh and glab take before the subcommand."""
     rest = tokens[1:]
     if tokens[0] in ("gh", "glab"):
-        while rest and (rest[0] in REPO_FLAGS or rest[0].startswith("--repo=")):
+        while rest and (rest[0] in REPO_FLAGS or rest[0].startswith(("--repo=", "-R"))):
             rest = rest[2:] if rest[0] in REPO_FLAGS else rest[1:]
     return (tokens[0], *rest[:2])
 

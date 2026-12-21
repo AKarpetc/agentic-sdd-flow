@@ -225,9 +225,9 @@ def context(path: Path | str, tail_bytes: int = CONTEXT_TAIL) -> dict:
         size = 0
     while True:
         out = _context(path, tail_bytes)
-        if out["used"] or tail_bytes >= min(size, CONTEXT_TAIL_MAX):
+        if out["used"] or tail_bytes <= 0 or tail_bytes >= min(size, CONTEXT_TAIL_MAX):
             return out
-        tail_bytes *= 8
+        tail_bytes = min(tail_bytes * 8, CONTEXT_TAIL_MAX)
 
 
 def _context(path: Path | str, tail_bytes: int) -> dict:

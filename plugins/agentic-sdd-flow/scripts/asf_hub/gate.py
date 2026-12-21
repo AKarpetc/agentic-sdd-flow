@@ -11,7 +11,7 @@ VALUE = r"""(?:"[^"]*"|'[^']*'|\S+)"""
 
 def _command(tool: str, value_options: str, verbs: str) -> str:
     """`tool`, any options before the subcommand (those in `value_options` take a value), then `verbs`."""
-    options = rf"(?:{value_options})(?:\s+{VALUE}|(?<=\w)[^\s\w-]\S*)|" if value_options else ""
+    options = rf"(?:{value_options})(?:\s+{VALUE}|\S+)|" if value_options else ""
     return rf"\b{tool}\b(?:\s+(?:{options}--?[\w-]+(?:=\S+)?))*\s+{verbs}"
 
 
@@ -27,8 +27,8 @@ DEFAULT_ASK = {
         _command(r"(?:helm|werf)", KUBE_OPTIONS, r"(?:upgrade|install|converge|deploy)\b"),
         _command("kubectl", KUBE_OPTIONS, r"(?:apply|delete|rollout|scale|patch)\b"),
         _command(r"(?:gh|glab)", r"-R|--repo", r"release\s+(?:create|upload|edit|delete)\b"),
-        r"\b(?:gh|glab)\s+api\b(?=.*\s(?:(?:-X|--method)[\s=]*(?:POST|PUT|PATCH|DELETE)\b"
-        r"|(?:-f|-F|--field|--raw-field|--input)\s))",
+        _command(r"(?:gh|glab)", r"-R|--repo", r"api\b(?=[^|;&\n]*\s(?:(?:-X|--method)[\s=]*(?:POST|PUT|PATCH|DELETE)\b"
+                 r"|(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|(?<=-[fF])\S)))"),
         _command(r"(?:npm|pnpm|yarn|cargo|twine|poetry|gem|uv)", PACKAGE_OPTIONS, r"publish\b"),
         r"\btwine\s+upload\b",
         r"\b(?:docker|podman|buildah)\s+(?:image\s+)?push\b",
@@ -108,9 +108,12 @@ def _path_like(call: dict, args: dict) -> list[str]:
     return [s for s in _strings(args) if "\n" not in s and len(s) < 1024]
 
 
+VARIABLES = ("ASF_HUB_DIR", "ASF_MEMORY_DIR")
+
+
 def _spellings(paths: list[str], home: str) -> list[str]:
-    """Each path as written absolute and, under the home folder, as ~/… and $HOME/…."""
-    out = []
+    """Each path as written absolute and, under the home folder, as ~/… and $HOME/…; the hub's own variables too."""
+    out = [f"{sign}{name}{end}" for name in VARIABLES for sign, end in (("$", ""), ("${", "}"))]
     for path in paths:
         path = path.rstrip("/")
         out.append(path)
