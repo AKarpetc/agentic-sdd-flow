@@ -210,3 +210,31 @@ def usage_total(events: list[dict]) -> dict:
 def last_action(events: list[dict]) -> dict | None:
     """The latest command, edit, tool call, subagent or permission request."""
     return next((e for e in reversed(events) if e["kind"] in ACTIONS), None)
+
+
+CONTEXT_TAIL = 262144
+
+
+def context(path: Path | str, tail_bytes: int = CONTEXT_TAIL) -> dict:
+    """How full the worker's window is: `used` tokens, the window `size` when the log states it, the `model`."""
+    out = {"used": 0, "size": None, "model": ""}
+    entries = _lines(Path(path), tail_bytes)
+    if not entries:
+        return out
+    if "jsonrpc" in entries[0] or any("jsonrpc" in e for e in entries[:3]):
+        for e in entries:
+            update = _dict(_dict(e.get("params")).get("update"))
+            if update.get("sessionUpdate") == "usage_update":
+                out["used"], out["size"] = _int(update.get("used")), _int(update.get("size")) or None
+        return out
+    for e in entries:
+        if e.get("type") == "system" and e.get("subtype") == "init" and e.get("model"):
+            out["model"] = str(e["model"])
+        message = _dict(e.get("message"))
+        usage = _dict(message.get("usage"))
+        if e.get("type") == "assistant" and usage:
+            out["used"] = sum(_int(usage.get(k)) for k in ("input_tokens", "cache_read_input_tokens",
+                                                           "cache_creation_input_tokens"))
+            if not out["model"] and message.get("model"):
+                out["model"] = str(message["model"])
+    return out
