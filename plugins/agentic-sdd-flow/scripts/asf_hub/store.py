@@ -19,6 +19,7 @@ STATES = ("working", "blocked", "waiting", "idle", "done")
 MODES = ("queue", "steer", "interrupt")
 RESUME = "resume"
 ALL, OWNER = "all", "owner"
+SYSTEM = "asf-hub"
 ONLINE, LOST = timedelta(minutes=15), timedelta(hours=2)
 DEFAULT_TTL, MAX_TTL = timedelta(hours=2), timedelta(days=7)
 CLAIM_TTL = "8h"
@@ -332,6 +333,8 @@ class Hub:
     def join(self, name: str, tool: str, project: str | None = None, task: str | None = None) -> dict:
         """Registers or updates a session; project and task change only when given."""
         name = check_name(name)
+        if name == SYSTEM:
+            raise HubError(f'"{SYSTEM}" is reserved for the hub itself: choose another session name')
         if tool not in TOOLS:
             raise HubError(f'tool "{tool}": one of {", ".join(TOOLS)}')
         with self._tx() as db:
@@ -399,8 +402,8 @@ class Hub:
             raise HubError("the message text is empty")
         with self._tx() as db:
             self._ensure(db, name)
-            if mode == "interrupt" and db.execute("SELECT tool FROM sessions WHERE name = ?",
-                                                  (name,)).fetchone()[0] != "human":
+            if mode == "interrupt" and name != SYSTEM and db.execute("SELECT tool FROM sessions WHERE name = ?",
+                                                                     (name,)).fetchone()[0] != "human":
                 raise HubError("only a human session may interrupt another session's turn; use mode steer")
             cur = db.execute("INSERT INTO messages (at, sender, recipient, project, kind, text, ref, mode) "
                              "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
