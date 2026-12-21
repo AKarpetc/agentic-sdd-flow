@@ -59,10 +59,11 @@ Code по-прежнему грузит его на старте.
 
 ## Скилы, которые работают в обоих
 
-Antigravity пропускает скил, у которого в `SKILL.md` нет YAML frontmatter, `name` не совпадает с именем папки или
-`description` пустой; `sync` такой скил исключает и называет. Скил, который вызывает инструмент `Workflow`,
-инструмент `mcp__` или `${CLAUDE_PLUGIN_ROOT}`, получает предупреждение, если в тексте не сказано, что делать в
-Antigravity — например, раздел `## Antigravity`: `call_mcp_tool` с `ServerName` и `ToolName`, пути от папки скила.
+Antigravity пропускает скил, у которого в `SKILL.md` нет YAML frontmatter или `description` пустой; `sync` такой
+скил исключает и называет. `name`, не совпадающий с именем папки, нарушает спецификацию Agent Skills и даёт
+предупреждение; agy 1.6.1 такой скил всё равно грузит. Скил, который вызывает инструмент `Workflow`, инструмент
+`mcp__` или `${CLAUDE_PLUGIN_ROOT}`, получает предупреждение, если в тексте не сказано, что делать в Antigravity —
+например, раздел `## Antigravity`: `call_mcp_tool` с `ServerName` и `ToolName`, пути от папки скила.
 
 ## Свои скилы и субагенты плагина
 
@@ -70,8 +71,13 @@ Antigravity — например, раздел `## Antigravity`: `call_mcp_tool`
 `~/.agentic-sdd-flow/antigravity.json` — для всех рабочих папок:
 
 ```json
-{ "skills": ["postgres-best-practices", "docker"], "agents": ["docs-sync", "findings-verifier"] }
+{ "skills": ["postgres-best-practices", "docker"], "agents": ["docs-sync", "findings-verifier"],
+  "userSkills": ["qr-code"] }
 ```
+
+`userSkills` — скилы из `~/.claude/skills`. Каждое `~/.claude/rules/*.md` — личные правила, которые Claude Code
+грузит во всех проектах, — симлинком попадает в `rules/` сгенерированного плагина, поэтому общее для обоих правило
+живёт там одним файлом с `trigger` во frontmatter.
 
 Скилы попадают в `~/.gemini/config/skills.json` с `include_only` и указывают на копию маркетплейса
 (`~/.claude/plugins/marketplaces/agentic-sdd-flow/plugins/<plugin>/skills`): этот путь переживает обновления.

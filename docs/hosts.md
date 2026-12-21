@@ -58,10 +58,11 @@ with a `description` — Antigravity then loads it when the work needs it, while
 
 ## Skills that work in both
 
-Antigravity skips a skill whose `SKILL.md` has no YAML frontmatter, whose `name` differs from its folder name, or
-whose `description` is empty; `sync` leaves such a skill out and reports it. A skill that calls the `Workflow` tool,
-an `mcp__` tool or `${CLAUDE_PLUGIN_ROOT}` gets a warning unless its text says what to do in Antigravity, for example
-a `## Antigravity` section: `call_mcp_tool` with `ServerName` and `ToolName`, paths relative to the skill folder.
+Antigravity skips a skill whose `SKILL.md` has no YAML frontmatter or whose `description` is empty; `sync`
+leaves such a skill out and reports it. A `name` that differs from the folder name breaks the Agent Skills spec and
+gets a warning; agy 1.6.1 still loads it. A skill that calls the `Workflow` tool, an `mcp__` tool or
+`${CLAUDE_PLUGIN_ROOT}` gets a warning unless its text says what to do in Antigravity, for example a
+`## Antigravity` section: `call_mcp_tool` with `ServerName` and `ToolName`, paths relative to the skill folder.
 
 ## The plugin's own skills and subagents
 
@@ -69,8 +70,13 @@ a `## Antigravity` section: `call_mcp_tool` with `ServerName` and `ToolName`, pa
 `~/.agentic-sdd-flow/antigravity.json`, for every workspace:
 
 ```json
-{ "skills": ["postgres-best-practices", "docker"], "agents": ["docs-sync", "findings-verifier"] }
+{ "skills": ["postgres-best-practices", "docker"], "agents": ["docs-sync", "findings-verifier"],
+  "userSkills": ["qr-code"] }
 ```
+
+`userSkills` are skills from `~/.claude/skills`. Every `~/.claude/rules/*.md` — the personal rules Claude Code loads
+in every project — is linked into the generated plugin's `rules/`, so a rule both hosts share lives in one file
+there, with `trigger` in its frontmatter.
 
 Skills are listed in `~/.gemini/config/skills.json` with `include_only`, pointing at the marketplace checkout of
 the plugin (`~/.claude/plugins/marketplaces/agentic-sdd-flow/plugins/<plugin>/skills`), whose path survives

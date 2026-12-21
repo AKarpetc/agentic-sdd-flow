@@ -67,7 +67,7 @@ class SkillCheckTest(HostCase):
         problems = {p.name: p for p in agy.check_skills(self.root / ".claude" / "skills")}
         self.assertEqual(sorted(problems), ["bare", "empty", "renamed"])
         self.assertIn("frontmatter", problems["bare"].errors[0])
-        self.assertIn("name", problems["renamed"].errors[0])
+        self.assertIn("name", problems["renamed"].warnings[0])
         self.assertIn("description", problems["empty"].errors[0])
 
     def test_claude_only_tools_without_a_fallback_are_a_warning(self):
@@ -234,6 +234,32 @@ class GlobalTest(HostCase):
         self.assertIn("subagent: true", agent.content)
         self.assertNotIn("debugger", " ".join(o.shown for o in plan.outputs))
         self.assertIn("'gone'", " ".join(plan.warnings))
+
+    def test_personal_skills_and_rules_are_shown_without_copies(self):
+        self.plugin("agentic-sdd-flow")
+        personal = self.home / ".claude" / "skills" / "qr-code"
+        personal.mkdir(parents=True)
+        (personal / "SKILL.md").write_text(SKILL.format(name="qr-code", desc="d"), encoding="utf-8")
+        rules = self.home / ".claude" / "rules"
+        rules.mkdir()
+        (rules / "common.md").write_text("---\ntrigger: always_on\n---\n\n# Common\n", encoding="utf-8")
+        path = self.home / ".agentic-sdd-flow" / "antigravity.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"skills": [], "agents": [], "userSkills": ["qr-code"]}), encoding="utf-8")
+        plan = agy.plan_global(self.core)
+        skills = json.loads(plan.file("~/.gemini/config/skills.json").content)
+        self.assertIn({"path": "~/.claude/skills", "include_only": ["qr-code"]}, skills["entries"])
+        rule = plan.file("~/.gemini/config/plugins/agentic-sdd-flow/rules/common.md")
+        self.assertEqual((rule.kind, rule.target), ("symlink", "../../../../../.claude/rules/common.md"))
+        plan.file("~/.gemini/config/plugins/agentic-sdd-flow/plugin.json")
+
+    def test_a_name_that_differs_from_the_folder_warns_but_keeps_the_skill(self):
+        core = self.plugin("agentic-sdd-flow")
+        (core / "skills" / "folder").mkdir()
+        (core / "skills" / "folder" / "SKILL.md").write_text(SKILL.format(name="other", desc="d"), encoding="utf-8")
+        [problem] = agy.check_skills(core / "skills")
+        self.assertEqual(problem.errors, [])
+        self.assertIn("folder name", problem.warnings[0])
 
     def test_a_skill_heading_named_workflow_is_not_claude_only(self):
         core = self.plugin("agentic-sdd-flow")
