@@ -493,6 +493,10 @@ class OrchestratorProfileTest(unittest.TestCase):
         self.assertIn("A question from a session about the hub's state", orchestrator.ROLE)
         self.assertIn("answer the session only with the owner's words", orchestrator.ROLE)
 
+    def test_role_proposes_what_workers_learned(self):
+        self.assertIn('"What to remember"', orchestrator.ROLE)
+        self.assertIn("memory_propose", orchestrator.ROLE)
+
     def test_role_says_messages_arrive_on_their_own(self):
         self.assertIn("arrive on their own", orchestrator.ROLE)
         self.assertIn("asf-hub wait", orchestrator.ROLE)

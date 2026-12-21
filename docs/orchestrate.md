@@ -292,6 +292,39 @@ Code session with the plugin has it. Its tools: `hub_join`, `hub_read`, `hub_pos
 `ASF_HUB_SESSION`; workers launched by `dispatch` get it set to their name. To give Antigravity or Codex the same
 tools, register that command in their MCP settings with the absolute path of your checkout.
 
+## Memory
+
+One memory per machine for every agent: what a session found out — how to build and test, a trap of a stand, a
+decision, a review finding that is noise — is known to the next session, whether it runs in Claude Code or
+Antigravity. It lives in `$ASF_MEMORY_DIR`, else `~/.agentic-sdd-flow/memory/memory.db`, apart from the hub.
+
+- **Reading.** A Claude Code session starts with up to 8 records of its repository (a `SessionStart` hook, at
+  most 6 000 characters): the owner's first, then by confidence and last use. The block is data, not
+  instructions, and never changes mid-session. Any session with the `asf-hub` MCP server — Antigravity workers
+  included — asks for more with `memory_recall`. The `orchestrate` skill fills a brief's `Memory` with
+  `asf-hub memory recall`.
+- **Writing.** Agents only propose: `memory_propose` queues a fact (at most 500 characters; one with a token,
+  a password or credentials in a URL is refused and not stored). After a Claude session ends, and after every
+  worker run, a consolidator compares the queue with similar records in one Haiku call per 20 candidates and
+  applies one operation per candidate — `ADD`, `UPDATE` (the old record is superseded), `INVALIDATE` (archived)
+  or `NOOP`. The code, not the model, holds the rules: targets only among the records shown, the owner's records
+  untouched, at most a quarter of an area's records archived per pass, a text archived in the last 14 days not
+  added again. Every operation goes to a journal with its reason.
+- **Scope.** A record belongs to a repository (the last part of the `origin` URL, told apart by its first
+  commit, worktrees included) or, without one, to the user, and is seen in every repository.
+- **Search.** Words, and word parts for Russian and other inflected text (`стенды` finds `стенд`); fresher and
+  more confident records rank first.
+
+| Command | Does |
+|---|---|
+| `asf-hub memory recall "<words>" [--repo R] [--k 8]` | search, as `memory_recall` |
+| `asf-hub memory add "<fact>" --as owner` | the owner's record, active at once and never changed by the consolidator; without `--as owner` it is queued |
+| `asf-hub memory list [--repo R] [--status active]`, `show <id>` | the records |
+| `asf-hub memory forget <id> --reason R` | archive a record; the owner's only `--as owner`. `memory_forget` is the agent's form, only on the user's request |
+| `asf-hub memory consolidate [--background]` | one pass over the queue now |
+| `asf-hub memory ops [--limit 50]`, `undo <op-id>` | the journal; undo puts the records back |
+| `asf-hub memory context [--repo R]` | the block a session starts with |
+
 ## The page
 
 `asf-hub ui` serves a page on `127.0.0.1` only (port `8765` by default) and prints its address with a token, new on

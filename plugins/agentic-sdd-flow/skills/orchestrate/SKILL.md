@@ -71,7 +71,7 @@ For each key:
 3. Settle what the ticket leaves open with the user now, not with the worker later.
 4. Write `<project root>/<orchestration.dir>/<KEY>/brief.md` (default `temp/plans/orchestrate/<KEY>/brief.md`)
    from [brief-template.md](brief-template.md). Every section is filled; `Memory` carries what you know that
-   the code does not show. Under `Rules`, a Claude worker needs only the repository's own rule files, since
+   the code does not show, starting with `asf-hub memory recall --repo <repo> "<ticket title and gist>" --k 8`. Under `Rules`, a Claude worker needs only the repository's own rule files, since
    the plugin injects the contracts; for an Antigravity worker paste in full the core contract
    (`${CLAUDE_PLUGIN_ROOT}/rules/CORE-CONTRACT.md`), the pack's rules contract (`<packRoot>/rules/RULES-CONTRACT.md`)
    and the project overlay (`overlayContract`, default `.claude/rules/OVERLAY-CONTRACT.md`).
@@ -113,8 +113,8 @@ mention anything stuck, re-arm.
   `asf-typescript:ts-reviewer`, `asf-swift:swift-reviewer` as an agent, or the `/asf-dotnet:dotnet-code-review`
   skill for .NET. Findings to fix go back with `asf-hub tell <worker> --as <orch> "<findings>"`, which resumes
   the finished worker; at most two fix rounds, then list what is left. Report the key to the user (branch,
-  commits, checks, verdict) and save the report's "What to remember" to your memory — only facts that hold
-  beyond this task.
+  commits, checks, verdict) and pass each point of the report's "What to remember" to `memory_propose` with
+  `repo` — only facts that hold beyond this task.
 - `event` without a `done` (the process exited, the worker is `blocked`) → `asf-hub team --as <orch>`, show
   the user the tail of the run log it names, and offer `asf-hub tell` to resume it or a new
   `asf-hub dispatch`.

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import IO
 
 from . import gate, permits
+from .memory import memory_dir
 from .redact import mask
 from .store import MAX_STATUS, Hub, HubBusy, hub_dir
 
@@ -243,7 +244,8 @@ class _Session:
 def hub_mcp_server(name: str) -> dict:
     """The asf-hub MCP server for the worker, in its own session name."""
     return {"name": "asf-hub", "command": sys.executable, "args": [str(HUB_SCRIPT), "mcp"],
-            "env": [{"name": "ASF_HUB_SESSION", "value": name}, {"name": "ASF_HUB_DIR", "value": str(hub_dir())}]}
+            "env": [{"name": "ASF_HUB_SESSION", "value": name}, {"name": "ASF_HUB_DIR", "value": str(hub_dir())},
+                    {"name": "ASF_MEMORY_DIR", "value": str(memory_dir())}, {"name": "ASF_HUB_TOOL", "value": "antigravity"}]}
 
 
 def drive(h: Hub, run: dict, proc: subprocess.Popen, launch: AcpLaunch, log: IO[str], poll: float = 2.0) -> int:

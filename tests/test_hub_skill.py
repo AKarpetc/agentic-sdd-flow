@@ -62,6 +62,11 @@ class OrchestrateSkill(unittest.TestCase):
         for phrase in ("Antigravity", "CORE-CONTRACT.md", "rules contract", "overlay", "Claude"):
             self.assertIn(phrase, rules)
 
+    def test_skill_fills_the_brief_memory_from_recall(self):
+        text = read(SKILL)
+        self.assertIn("asf-hub memory recall --repo", text)
+        self.assertIn("memory_propose", text)
+
     def test_skill_says_agy_off_path_is_still_found(self):
         self.assertIn("~/.gemini/bin/agy", read(SKILL))
 

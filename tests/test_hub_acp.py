@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -111,6 +112,14 @@ class DriveTest(unittest.TestCase):
         [server] = new["mcpServers"]
         self.assertEqual(server["name"], "asf-hub")
         self.assertIn({"name": "ASF_HUB_SESSION", "value": WORKER}, server["env"])
+
+    def test_the_hub_mcp_server_reads_the_same_memory_as_the_supervisor(self):
+        with patch.dict(os.environ, {"ASF_MEMORY_DIR": str(self.tmp / "mem")}):
+            self.drive({})
+        new = next(m["params"] for m in self.received() if m.get("method") == "session/new")
+        [server] = new["mcpServers"]
+        self.assertIn({"name": "ASF_MEMORY_DIR", "value": str(self.tmp / "mem")}, server["env"])
+        self.assertIn({"name": "ASF_HUB_TOOL", "value": "antigravity"}, server["env"])
 
     def test_no_model_skips_the_config_option(self):
         self.drive({})
