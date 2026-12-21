@@ -139,7 +139,16 @@
               "description": "Antigravity worker.",
               "properties": {
                 "command": { "type": "string", "description": "Executable to run (default agy)." },
-                "model": { "type": ["string", "null"], "description": "Model passed to the worker; null keeps the tool's default." }
+                "model": { "type": ["string", "null"], "description": "Model passed to the worker; null keeps the tool's default." },
+                "ask": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "What the worker asks the owner about before running; a key left out keeps the defaults.",
+                  "properties": {
+                    "commands": { "type": "array", "items": { "type": "string" }, "description": "Regular expressions over shell command lines (default: git push and merge, MR/PR create and merge, helm/werf/kubectl deploys, package publishing)." },
+                    "tools": { "type": "array", "items": { "type": "string" }, "description": "Regular expressions over MCP tool names of servers other than asf-hub (default: create, merge, update, delete, comment, post, send, publish, deploy and similar)." }
+                  }
+                }
               }
             }
           }

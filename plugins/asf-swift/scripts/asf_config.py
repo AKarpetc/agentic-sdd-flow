@@ -234,7 +234,7 @@ def orchestration_config(cfg: dict) -> dict | None:
     tools = raw.get("tools") if isinstance(raw.get("tools"), dict) else {}
     for tool in ORCHESTRATION_TOOLS:
         if isinstance(tools.get(tool), dict):
-            for field in ("command", "model"):
+            for field in ("command", "model", "ask"):
                 if field in tools[tool]:
                     merged["tools"][tool][field] = tools[tool][field]
     return merged

@@ -267,6 +267,17 @@ class OrchestrationConfig(TempRoot):
         orch = asf_config.orchestration_config(asf_config.load_config(self.root))
         self.assertIs(orch["trackSessions"], True)
 
+    def test_orchestration_antigravity_ask_is_taken_from_the_config(self):
+        ask = {"commands": [r"\\bmake\\s+release\\b"]}
+        self.write(asf_config.CONFIG_REL, json.dumps({"orchestration": {"tools": {"antigravity": {"ask": ask}}}}))
+        orch = asf_config.orchestration_config(asf_config.load_config(self.root))
+        self.assertEqual(orch["tools"]["antigravity"], {"command": "agy", "model": None, "ask": ask})
+        schema_path = os.path.join(_paths.CORE_ROOT, "schemas", "agentic-sdd-flow.schema.json")
+        with open(schema_path, encoding="utf-8") as handle:
+            schema = json.load(handle)
+        tools = schema["properties"]["orchestration"]["properties"]["tools"]["properties"]
+        self.assertIn("ask", tools["antigravity"]["properties"])
+
     def test_schema_lists_orchestration(self):
         schema_path = os.path.join(_paths.CORE_ROOT, "schemas", "agentic-sdd-flow.schema.json")
         with open(schema_path, encoding="utf-8") as handle:
