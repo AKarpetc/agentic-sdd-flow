@@ -120,15 +120,60 @@ class TelegramMaskTest(BotCase):
 
 
 class GroupChatButtonTest(BotCase):
-    def test_a_button_pressed_in_the_owner_group_is_answered(self):
-        with patch.object(self.bot.settings, "owner_chat", -100):
-            run = add_run(self.hub)
-            p = permits.ask(self.hub, run, "git push")
-            self.tg.queue.append({"update_id": 50, "callback_query": {
-                "id": "cb50", "from": {"id": OWNER_CHAT}, "data": f"perm:{p['id']}:deny",
-                "message": {"message_id": 9, "chat": {"id": -100}}}})
-            self.bot.poll_once(timeout=0)
-        self.assertEqual(permits.get(self.hub, p["id"])["state"], "denied")
+    def test_a_button_pressed_by_someone_else_in_a_group_is_ignored(self):
+        run = add_run(self.hub)
+        p = permits.ask(self.hub, run, "git push")
+        self.tg.queue.append({"update_id": 50, "callback_query": {
+            "id": "cb50", "from": {"id": 999}, "data": f"perm:{p['id']}:deny",
+            "message": {"message_id": 9, "chat": {"id": OWNER_CHAT}}}})
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(permits.get(self.hub, p["id"])["state"], "pending")
+
+
+class TellOwnerTest(HubCase):
+    def test_the_owner_instructs_a_worker_without_joining_as_human(self):
+        self.assertEqual(dispatch.tell(self.hub, WORKER, "owner", "add a test")["how"], "message")
+
+
+class GateBoundaryTest(unittest.TestCase):
+    PROTECTED = ["/home/dev/.agentic-sdd-flow/hub"]
+
+    def decide(self, call: dict) -> dict | None:
+        return gate.decision({"toolCall": call}, gate.merge_ask(None), protected=self.PROTECTED, home="/home/dev")
+
+    def test_file_contents_and_a_longer_folder_name_do_not_ask(self):
+        doc = {"name": "write_to_file", "args": {"TargetFile": "/work/acme/docs/hub.md",
+                                                  "CodeContent": "The hub lives in ~/.agentic-sdd-flow/hub/hub.db.\n"}}
+        self.assertIsNone(self.decide(doc))
+        other = {"name": "run_command", "args": {"CommandLine": "ls /home/dev/.agentic-sdd-flow/hub-final"}}
+        self.assertIsNone(self.decide(other))
+
+    def test_the_folder_itself_asks(self):
+        for line in ("ls ~/.agentic-sdd-flow/hub", "sqlite3 /home/dev/.agentic-sdd-flow/hub/hub.db 'x'",
+                     'cat "$HOME/.agentic-sdd-flow/hub/hub.db"'):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.decide({"name": "run_command", "args": {"CommandLine": line}}))
+
+    def test_hub_subcommands_ask_only_in_the_subcommand_position(self):
+        def asks(line: str) -> bool:
+            return gate.decision({"toolCall": {"name": "run_command", "args": {"CommandLine": line}}},
+                                 gate.merge_ask(None)) is not None
+        self.assertTrue(asks("asf-hub --json stop acme-abc-2-claude --as w1"))
+        for line in ('asf-hub post --as w1 "need to stop and tell the owner"', "grep stop scripts/asf-hub.py"):
+            with self.subTest(line=line):
+                self.assertFalse(asks(line))
+
+
+class LegacyAskTest(unittest.TestCase):
+    def test_patterns_from_the_old_place_are_kept_on_the_first_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "gate"
+            (root / ".agents").mkdir(parents=True)
+            (root / "ask.json").write_text(json.dumps({"commands": [r"\bmake\s+release\b"]}), encoding="utf-8")
+            acp.ensure_gate(["agy", "acp", "--add-dir", str(root)])
+            self.assertFalse((root / "ask.json").exists())
+            ask = json.loads(acp.ask_path(root).read_text(encoding="utf-8"))
+            self.assertEqual(ask["commands"], [r"\bmake\s+release\b"])
 
 
 if __name__ == "__main__":

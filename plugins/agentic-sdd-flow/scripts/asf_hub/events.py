@@ -212,7 +212,7 @@ def last_action(events: list[dict]) -> dict | None:
     return next((e for e in reversed(events) if e["kind"] in ACTIONS), None)
 
 
-CONTEXT_TAIL_MAX = 32_000_000
+CONTEXT_TAIL_MAX = 4_000_000
 CONTEXT_TAIL = 262144
 
 

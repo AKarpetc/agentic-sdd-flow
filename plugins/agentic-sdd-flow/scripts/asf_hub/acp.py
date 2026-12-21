@@ -48,8 +48,9 @@ def ensure_gate(launch: list[str]) -> None:
     if "--add-dir" not in launch or launch.index("--add-dir") + 1 >= len(launch):
         return
     root = Path(launch[launch.index("--add-dir") + 1])
+    source = ask_path(root) if ask_path(root).exists() else root / "ask.json"
     try:
-        ask = json.loads(ask_path(root).read_text(encoding="utf-8"))
+        ask = json.loads(source.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         ask = None
     write_gate(ask, root)
@@ -340,8 +341,21 @@ def drive(h: Hub, run: dict, proc: subprocess.Popen, launch: AcpLaunch, log: IO[
 
 
 def stop_agent(proc: subprocess.Popen) -> None:
-    """Waits for the agent to leave; then SIGTERM and SIGKILL to its process group, so nothing it started outlives it
-    in the worktree a successor takes over."""
+    """Waits for the agent to leave, SIGTERM and SIGKILL to it when it does not, then ends what is left of its process
+    group, so nothing it started outlives it in the worktree a successor takes over."""
+    try:
+        _end_agent(proc)
+    finally:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, sig)
+                time.sleep(GROUP_GRACE)
+
+
+GROUP_GRACE = 0.5
+
+
+def _end_agent(proc: subprocess.Popen) -> None:
     for sig in (None, signal.SIGTERM, signal.SIGKILL):
         if sig is not None:
             try:

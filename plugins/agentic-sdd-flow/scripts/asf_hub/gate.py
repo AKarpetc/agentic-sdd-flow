@@ -33,7 +33,7 @@ DEFAULT_ASK = {
         r"\btwine\s+upload\b",
         r"\b(?:docker|podman|buildah)\s+(?:image\s+)?push\b",
         _command("dotnet", r"-v|--verbosity", r"nuget\s+push\b"),
-        r"\basf-hub(?:\.py)?\b(?:\s+\S+)*?\s+(?:permit|stop|tell)\b",
+        r"\basf-hub(?:\.py)?[ \t]+(?:--?[\w-]+(?:=\S+)?[ \t]+)*(?:permit|stop|tell)\b",
     ],
     "tools": [
         r"\b(create|merge|update|edit|delete|remove|comment|post|send|reply|publish|deploy|approve|transition"
@@ -101,6 +101,13 @@ def _strings(value: object) -> list[str]:
     return []
 
 
+def _path_like(call: dict, args: dict) -> list[str]:
+    """The command line, and every single-line argument of other tools: paths, not the text a file is given."""
+    if call.get("name") == "run_command":
+        return [str(args.get("CommandLine") or "")]
+    return [s for s in _strings(args) if "\n" not in s and len(s) < 1024]
+
+
 def _spellings(paths: list[str], home: str) -> list[str]:
     """Each path as written absolute and, under the home folder, as ~/… and $HOME/…."""
     out = []
@@ -123,8 +130,9 @@ def decision(payload: dict, ask: dict, protected: list[str] | None = None, home:
     if not isinstance(args, dict):
         args = {}
     if protected and not (call.get("name") == "call_mcp_tool" and args.get("ServerName") == OWN_SERVER):
-        text = "\n".join(_strings(args))
-        hit = next((p for p in _spellings(protected, home) if p and p in text), None)
+        text = "\n".join(_path_like(call, args))
+        hit = next((p for p in _spellings(protected, home)
+                    if p and re.search(re.escape(p) + r"(?=$|[/\s'\"`;)|&>])", text, re.M)), None)
         if hit:
             return {"decision": "force_ask", "reason": f"{call.get('name')} touches {hit}: needs the owner's yes"}
     if call.get("name") == "run_command":

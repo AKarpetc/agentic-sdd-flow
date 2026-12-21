@@ -46,11 +46,14 @@ def watch(h: Hub, name: str, deadline: datetime, sleep: Callable[[float], None],
                 sleep(COALESCE)
                 if _news(h, name):
                     restore = before_take() if before_take else None
-                    text = deliver.take(h, name, WAKE_KINDS)
+                    text = None
+                    try:
+                        text = deliver.take(h, name, WAKE_KINDS)
+                    finally:
+                        if not text and callable(restore):
+                            restore()
                     if text:
                         return text
-                    if callable(restore):
-                        restore()
         if clock() >= deadline:
             return NO_NEWS
         sleep(INTERVAL)

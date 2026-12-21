@@ -124,8 +124,15 @@ class HookRunTest(unittest.TestCase):
 
     def test_a_named_worker_that_exits_is_not_marked_done_by_the_hook(self):
         self.set_state("w1", "working")
-        self.run_hook(event("SessionEnd", cwd=str(self.project), reason="other"), env={"ASF_HUB_SESSION": "w1"})
+        self.run_hook(event("SessionEnd", cwd=str(self.project), reason="other"),
+                      env={"ASF_HUB_SESSION": "w1", "ASF_HUB_WORKER": "1"})
         self.assertEqual(self.sessions()["w1"]["state"], "working")
+
+    def test_a_named_session_that_is_no_worker_is_done_when_it_ends(self):
+        self.set_state("orchestrator-acme", "idle")
+        self.run_hook(event("SessionEnd", cwd=str(self.project), reason="other"),
+                      env={"ASF_HUB_SESSION": "orchestrator-acme"})
+        self.assertEqual(self.sessions()["orchestrator-acme"]["state"], "done")
 
     def test_the_end_of_a_turn_keeps_the_done_a_worker_set(self):
         self.set_state("w1", "done")

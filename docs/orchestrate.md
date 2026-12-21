@@ -208,6 +208,9 @@ ASF_BOT_OWNER_CHAT=<your chat id: write to the bot, then asf-hub bot chats>
 ASF_BOT_PASSWORD=<password for acting commands; leave the line out to need none>
 ```
 
+The owner chat is your private chat with the bot: in a group the bot cannot tell your button presses from another
+member's, so it answers buttons only from the owner chat id itself.
+
 `asf-hub bot install` writes a launchd agent that keeps `asf-hub bot run` alive; `asf-hub bot once` handles one
 round. Other chats get "closed", at most once an hour.
 

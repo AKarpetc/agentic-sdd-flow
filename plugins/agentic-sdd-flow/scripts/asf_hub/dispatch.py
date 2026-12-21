@@ -266,9 +266,10 @@ def logs_dir() -> Path:
 
 
 def worker_env(name: str) -> dict:
-    """The parent environment without the bot's settings, plus the worker's hub session and data directory."""
+    """The parent environment without the bot's settings, plus the worker's hub session, data directory and the mark
+    that a supervisor watches it."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASF_BOT_")}
-    return dict(env, ASF_HUB_SESSION=name, ASF_HUB_DIR=str(hub_dir()))
+    return dict(env, ASF_HUB_SESSION=name, ASF_HUB_DIR=str(hub_dir()), ASF_HUB_WORKER="1")
 
 
 def supervisor_argv(run_id: int) -> list[str]:
@@ -694,7 +695,7 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
         raise HubError("the instruction is empty")
     orchestrator = check_name(orchestrator)
     run = last_run(h, name)
-    if orchestrator != run["orchestrator"] and (h.session(orchestrator) or {}).get("tool") != "human":
+    if orchestrator not in (run["orchestrator"], OWNER) and (h.session(orchestrator) or {}).get("tool") != "human":
         raise HubError(f"{run['name']} was launched by {run['orchestrator']}; only it or the owner instructs it")
     if _alive(run):
         m = h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"],

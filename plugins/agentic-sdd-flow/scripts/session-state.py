@@ -100,8 +100,8 @@ def record(payload: dict) -> None:
 
         name, project = target
         event = str(payload.get("hook_event_name"))
-        if event == "SessionEnd" and project is None:
-            return  # a named worker reports done itself; its supervisor handles an exit without it
+        if event == "SessionEnd" and os.environ.get("ASF_HUB_WORKER") == "1":
+            return  # a dispatched worker reports done itself; its supervisor handles an exit without it
         hub = Hub(busy_timeout=BUSY_TIMEOUT)
         try:
             current = (hub.session(name) or {}).get("state")

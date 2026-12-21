@@ -227,8 +227,7 @@ class Bot:
 
     def button(self, query: dict) -> None:
         """A press on a permission request's button: Deny at once, Allow inside the password window."""
-        chat = ((query.get("message") or {}).get("chat") or {}).get("id")
-        if (chat if chat is not None else (query.get("from") or {}).get("id")) != self.settings.owner_chat:
+        if (query.get("from") or {}).get("id") != self.settings.owner_chat:
             self.api("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": ""})
             return
         found = BUTTON_RE.match(str(query.get("data") or ""))

@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
-from asf_hub import acp, cli, deliver, events, relay, wake
+from asf_hub import acp, cli, deliver, events, relay, store, wake
 from asf_hub.store import Hub
 from test_hub_permits import add_run
 from test_relay_claude import ClaudeRelayCase, worker_script
@@ -142,6 +142,19 @@ class StubbornAgentTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
 
 
+class LeftoverProcessTest(unittest.TestCase):
+    def test_what_the_agent_started_does_not_outlive_it(self):
+        code = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+                "print('started', flush=True)")
+        proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE)
+        proc.stdout.readline()
+        group = proc.pid
+        acp.stop_agent(proc)
+        time.sleep(0.5)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(group, 0)
+
+
 class InterruptKeepsSteerTest(unittest.TestCase):
     def test_steer_messages_waiting_with_an_interrupt_reach_the_next_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,6 +197,21 @@ class WatcherSignalTest(unittest.TestCase):
                           before_take=self.before_take)
         self.assertEqual(text, wake.NO_NEWS)
         self.assertEqual(self.calls, [])
+
+    def test_a_failing_take_restores_the_signal(self):
+        self.hub.post("w1", "done", to="orch", kind="done")
+        real, fail = wake.deliver.take, [True]
+
+        def take(h, name, kinds):
+            if fail and fail.pop():
+                raise store.HubBusy("busy")
+            return real(h, name, kinds)
+
+        with patch.object(wake.deliver, "take", side_effect=take):
+            text = wake.watch(self.hub, "orch", T0 + timedelta(minutes=5), sleep=lambda s: None,
+                              clock=lambda: self.at, before_take=self.before_take)
+        self.assertIn("done", text)
+        self.assertEqual(self.calls, ["ignore", "restore", "ignore"])
 
     def test_an_empty_take_restores_the_signal(self):
         self.hub.post("w1", "done", to="orch", kind="done")
