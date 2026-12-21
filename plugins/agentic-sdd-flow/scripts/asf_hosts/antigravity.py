@@ -26,6 +26,7 @@ TOOL_MAP = {
     "WebSearch": ["search_web"], "WebFetch": ["search_web"],
 }
 DEFAULT_TOOLS = ["read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web"]
+DESCRIPTION_LIMIT = 400
 MCP_TOOL_RE = re.compile(r"^mcp__([A-Za-z0-9_-]+?)__(.+)$")
 
 
@@ -294,6 +295,17 @@ def _agent_note(mcp: dict[str, list[str]], writes: bool) -> str:
     return f"> **Antigravity environment note:** {' '.join(parts)}\n\n"
 
 
+def short_description(text: str, limit: int = DESCRIPTION_LIMIT) -> str:
+    """The leading whole sentences of `text` within `limit` characters; Antigravity drops the longest first."""
+    kept = ""
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        candidate = f"{kept} {sentence}".strip()
+        if len(candidate) > limit:
+            break
+        kept = candidate
+    return kept or text[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
 def convert_agent(text: str) -> tuple[str, str]:
     """(name, Antigravity subagent text) for a Claude subagent; ValueError when it cannot be converted."""
     block, body = frontmatter(text)
@@ -304,7 +316,10 @@ def convert_agent(text: str) -> tuple[str, str]:
     if not name or not desc or not field_value(block, "description"):
         raise ValueError("needs `name` and `description` in its frontmatter")
     native, mcp = map_tools(field_value(block, "tools"))
-    head = (f"---\nname: {name}\n{desc.group(0).rstrip()}\nsubagent: true\nmainAgent: false\n"
+    full = field_value(block, "description") or ""
+    description = desc.group(0).rstrip() if len(full) <= DESCRIPTION_LIMIT else \
+        "description: " + json.dumps(short_description(full), ensure_ascii=False)
+    head = (f"---\nname: {name}\n{description}\nsubagent: true\nmainAgent: false\n"
             f"tools: [{', '.join(native)}]\n---\n\n")
     return name, head + _agent_note(mcp, "write_file" in native) + body.lstrip("\n")
 

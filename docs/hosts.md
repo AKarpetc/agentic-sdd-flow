@@ -9,7 +9,7 @@ or of `.claude/agentic-sdd-flow.json`.
 | `.claude/skills/<name>/SKILL.md` | `.agents/skills.json` | a pointer to `.claude/skills` with `exclude`; no copies |
 | `.claude/rules/*.md`, `overlayContract`, `extensions.contracts` | `.agents/rules/<name>.md` | relative symlinks |
 | the core contract and the rules of the packs in `packRules` | `.agents/rules/asf-*.md` | generated copies: each rules contract always on, the full texts `model_decision` |
-| `.claude/agents/*.md` | `~/.gemini/config/plugins/<plugin>/agents/` | converted: Antigravity tool names, `subagent: true`, `mainAgent: false`, no `model` |
+| `.claude/agents/*.md` | `~/.gemini/config/plugins/<plugin>/agents/` | converted: Antigravity tool names, `subagent: true`, `mainAgent: false`, no `model`, a description over 400 characters cut to its leading sentences — Antigravity drops the longest descriptions first when its budget runs out |
 
 ## Setup
 

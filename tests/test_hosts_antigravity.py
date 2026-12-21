@@ -155,6 +155,18 @@ class AgentsTest(HostCase):
         self.assertEqual(manifest["name"], "acme-skills")
 
 
+class DescriptionTest(unittest.TestCase):
+    def test_a_long_subagent_description_is_cut_at_a_sentence_for_antigravitys_budget(self):
+        long = "First sentence says what it does. " + "Second sentence adds detail. " * 30
+        text = "---\nname: a\ndescription: " + long + "\ntools: Read\n---\n\nBody.\n"
+        _, converted = agy.convert_agent(text)
+        head = converted.split("\n---\n", 1)[0]
+        desc = json.loads(head.split("description: ", 1)[1].split("\nsubagent:", 1)[0])
+        self.assertLessEqual(len(desc), agy.DESCRIPTION_LIMIT)
+        self.assertTrue(desc.startswith("First sentence says what it does."))
+        self.assertTrue(desc.endswith("."))
+
+
 class ApplyTest(HostCase):
     def run_cli(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()

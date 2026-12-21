@@ -9,7 +9,7 @@
 | `.claude/skills/<имя>/SKILL.md` | `.agents/skills.json` | указатель на `.claude/skills` с `exclude`, без копий |
 | `.claude/rules/*.md`, `overlayContract`, `extensions.contracts` | `.agents/rules/<имя>.md` | относительные симлинки |
 | контракт ядра и правила пакетов из `packRules` | `.agents/rules/asf-*.md` | сгенерированные копии: контракт пакета всегда включён, полные тексты — `model_decision` |
-| `.claude/agents/*.md` | `~/.gemini/config/plugins/<plugin>/agents/` | конвертация: инструменты Antigravity, `subagent: true`, `mainAgent: false`, без `model` |
+| `.claude/agents/*.md` | `~/.gemini/config/plugins/<plugin>/agents/` | конвертация: инструменты Antigravity, `subagent: true`, `mainAgent: false`, без `model`, описание длиннее 400 символов обрезается до первых предложений — при нехватке бюджета Antigravity первыми выкидывает самые длинные |
 
 ## Настройка
 
