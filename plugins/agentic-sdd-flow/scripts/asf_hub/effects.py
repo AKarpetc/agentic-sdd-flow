@@ -216,7 +216,8 @@ def _row(h: Hub, key: str | None, call_id: str | None) -> dict | None:
 def finish(h: Hub, key: str | None, ok: bool, output: str, call_id: str | None = None) -> None:
     """A started call ends `done` with the first link of its output, or `failed`; found by its call id first.
 
-    A command that exits 0 without a link stays started, so its repeat asks for a check of the target."""
+    A command that exits 0 without a link stays started: its repeat asks for a check of the target for STARTED_WINDOW,
+    then may run again."""
     if ok and not URL_RE.search(output or ""):
         row = _row(h, key, call_id)
         if row and row["tool"] == "cli":

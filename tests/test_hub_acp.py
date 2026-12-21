@@ -138,6 +138,26 @@ class DriveTest(unittest.TestCase):
         session.handle({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission", "params": "x"})
         self.assertEqual(permits.pending(self.hub), [])
 
+    def test_a_worker_that_exits_while_the_hub_is_busy_closes_its_request(self):
+        from unittest.mock import patch
+        from asf_hub.store import HubBusy
+        session = acp._Session(self.hub, self.wrun, None, open(os.devnull, "w", encoding="utf-8"), poll=0.01)
+        self.addCleanup(session.log.close)
+        session.send = lambda msg: None
+        session.inbox.put(None)
+        real_get, calls = acp.permits.get, []
+
+        def busy_after_ask(h, perm_id):
+            calls.append(perm_id)
+            if len(calls) > 1:
+                raise HubBusy("busy")
+            return real_get(h, perm_id)
+
+        with patch.object(acp.permits, "get", side_effect=busy_after_ask):
+            session.handle({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+                            "params": {"toolCall": {"title": "git push"}}})
+        self.assertEqual([p["state"] for p in acp.permits.decided(self.hub)], ["gone"])
+
     def test_tool_call_updates_status_at_most_once_a_minute(self):
         self.drive({"updates": [{"sessionUpdate": "tool_call", "kind": "edit", "title": "File a.py"},
                                 {"sessionUpdate": "tool_call", "kind": "execute", "title": "pytest"}]})

@@ -38,7 +38,7 @@ JOINERS_RE = re.compile(r"\b(?:and|then|or)\b")
 def is_write_tool(words: str, patterns: list[str]) -> bool:
     """A tool with a part, split at and/then/or, that matches a write pattern and does not start with a read verb.
 
-    get_merge_request reads; get_and_delete_branch writes."""
+    get_merge_request reads; get_and_delete_branch writes, and so does list_x_and_post_y: a doubt asks the owner."""
     for part in JOINERS_RE.split(words):
         first = part.split()[0] if part.split() else ""
         if first not in READ_VERBS and _search(patterns, part) is not None:

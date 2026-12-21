@@ -9,7 +9,6 @@ import shlex
 import subprocess
 import sys
 import threading
-import time
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -214,8 +213,7 @@ class _Session:
             try:
                 state = permits.get(self.h, perm["id"])["state"]
             except HubBusy:
-                time.sleep(self.poll)
-                continue
+                state = "pending"
             if state != "pending":
                 break
             try:
