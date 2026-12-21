@@ -31,6 +31,7 @@ def add_run(h: Hub, name: str = WORKER, project: str = "acme") -> dict:
     cur = h.db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, argv, started_at) "
                        "VALUES (?, 'antigravity', ?, ?, 'ABC-1', 'ticket:ABC-1', '/w', '[]', ?)",
                        (name, ORCH, project, T0.isoformat()))
+    h.db.execute("UPDATE runs SET state = 'running', pid = ? WHERE id = ?", (os.getpid(), cur.lastrowid))
     h.join(name, "antigravity", project=project)
     h.set_status(name, "working", "editing")
     return dict(h.db.execute("SELECT * FROM runs WHERE id = ?", (cur.lastrowid,)).fetchone())
@@ -100,6 +101,11 @@ class PermitsTest(unittest.TestCase):
     def test_unknown_id_names_it(self):
         with self.assertRaisesRegex(HubError, "no permission request #42"):
             permits.decide(self.hub, 42, True, "owner")
+
+    def test_credentials_in_a_url_are_masked(self):
+        p = permits.ask(self.hub, self.wrun, "git push https://deploy:s3cr3t@git.example.com/acme/api.git")
+        self.assertNotIn("s3cr3t", p["title"])
+        self.assertIn("https://***@git.example.com", p["title"])
 
     def test_title_is_cut_to_200_and_masks_secrets(self):
         p = permits.ask(self.hub, self.wrun, "curl -H 'Authorization: Bearer abc' " + "x" * 300)

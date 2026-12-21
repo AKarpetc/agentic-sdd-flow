@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
+import tempfile
 import shlex
 import subprocess
 import sys
@@ -28,11 +30,33 @@ def gate_dir(project: str = "") -> Path:
 
 
 def ensure_gate(launch: list[str]) -> None:
-    """Rewrites the default gate when the folder after --add-dir has lost its hooks: agy must never run ungated."""
-    if "--add-dir" in launch:
-        i = launch.index("--add-dir")
-        if i + 1 < len(launch) and not (Path(launch[i + 1]) / ".agents" / "hooks.json").is_file():
-            write_gate(None, Path(launch[i + 1]))
+    """Rewrites the gate after --add-dir unless its hook runs this plugin's gate script: agy never runs ungated."""
+    if "--add-dir" not in launch or launch.index("--add-dir") + 1 >= len(launch):
+        return
+    root = Path(launch[launch.index("--add-dir") + 1])
+    try:
+        hooks = (root / ".agents" / "hooks.json").read_text(encoding="utf-8")
+    except OSError:
+        hooks = ""
+    if str(GATE_SCRIPT) in hooks:
+        return
+    try:
+        ask = json.loads((root / "ask.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        ask = None
+    write_gate(ask, root)
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Another agy starting from the same gate never reads a half-written file."""
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def write_gate(ask: dict | None = None, root: Path | None = None) -> Path:
@@ -40,10 +64,10 @@ def write_gate(ask: dict | None = None, root: Path | None = None) -> Path:
     root = root or gate_dir()
     (root / ".agents").mkdir(parents=True, exist_ok=True)
     config = root / "ask.json"
-    config.write_text(json.dumps(gate.merge_ask(ask), indent=2) + "\n", encoding="utf-8")
+    _write_atomic(config, json.dumps(gate.merge_ask(ask), indent=2) + "\n")
     command = f"python3 -I {shlex.quote(str(GATE_SCRIPT))} --config {shlex.quote(str(config))}"
     hooks = {GATE_HOOK: {"PreToolUse": [{"matcher": "*", "hooks": [{"command": command, "timeout": 5}]}]}}
-    (root / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
+    _write_atomic(root / ".agents" / "hooks.json", json.dumps(hooks, indent=2) + "\n")
     return root
 
 
@@ -94,6 +118,7 @@ class _Session:
         self.inbox: queue.Queue = queue.Queue()
         self.lock = threading.Lock()
         self.next_id = 0
+        self.replies: list[dict] = []
         self.status_at: datetime | None = None
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -131,7 +156,7 @@ class _Session:
         self.send({"jsonrpc": "2.0", "id": my_id, "method": method, "params": params})
         while True:
             try:
-                msg = self.inbox.get(timeout=timeout)
+                msg = self.replies.pop(0) if self.replies else self.inbox.get(timeout=timeout)
             except queue.Empty:
                 raise AcpError(f"no answer to {method} in {int(timeout or 0)} s") from None
             if msg is None:
@@ -180,7 +205,7 @@ class _Session:
                            detail=json.dumps(call.get("rawInput") or {}, ensure_ascii=False))
         while True:
             state = permits.get(self.h, perm["id"])["state"]
-            if state in ("allowed", "denied"):
+            if state != "pending":
                 break
             try:
                 waiting = self.inbox.get(timeout=self.poll)
@@ -190,10 +215,18 @@ class _Session:
                 permits.close(self.h, perm["id"], "worker exited")
                 self.inbox.put(None)
                 return
+            if "method" not in waiting:
+                # The agent answered our call (the turn ended) while asking: the question no longer stands.
+                self.replies.append(waiting)
+                permits.close(self.h, perm["id"], "turn ended")
+                state = "gone"
+                break
             self.handle(waiting)
         options = params.get("options") or []
-        prefix = "allow" if state == "allowed" else "reject"
-        pick = next((o for o in options if str(o.get("kind") or "").startswith(prefix)), None)
+        prefix = {"allowed": "allow", "denied": "reject"}.get(state)
+        pick = next((o for o in options if prefix and str(o.get("kind") or "").startswith(prefix)), None)
+        if prefix and not pick:
+            self._write_log(f"[acp] no {prefix} option offered for #{perm['id']}: answering cancelled")
         outcome = {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}
         self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": outcome}})
 

@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import acp
+from . import acp, permits
 from .store import CLAIM_TTL, OWNER, Hub, HubError, age_text, check_name, hub_dir, local_time
 
 TOOLS = ("claude", "antigravity")
@@ -416,7 +416,12 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
                 os.killpg(proc.pid, signal.SIGTERM)
         elif (h.session(run["name"]) or {}).get("state") == "idle":
             h.set_status(run["name"], "working", f"process started, log {log}")
-        code = acp.drive(h, run_row(h, run_id), proc, launch, out) if launch else proc.wait()
+        try:
+            code = acp.drive(h, run_row(h, run_id), proc, launch, out) if launch else proc.wait()
+        finally:
+            for p in permits.pending(h):
+                if p["run_id"] == run_id:
+                    permits.close(h, p["id"], "worker exited")
     stopped = run_row(h, run_id)["state"] == "stopped"
     h.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = COALESCE(?, conversation) "
                  "WHERE id = ?", ("stopped" if stopped else "exited", code, _now(h), conversation_id(log), run_id))
@@ -459,6 +464,18 @@ def runs(h: Hub, orchestrator: str | None = None, limit: int = 50) -> list[dict]
             d["state"] = "lost"
         out.append(d)
     return out
+
+
+def close_orphan_permits(h: Hub) -> int:
+    """Open permission requests whose worker is gone (supervisor killed, machine restarted) become `gone`."""
+    closed = 0
+    for p in permits.pending(h):
+        row = h.db.execute("SELECT * FROM runs WHERE id = ?", (p["run_id"],)).fetchone()
+        run = dict(row) if row else None
+        if run is None or run["state"] not in ALIVE_STATES or (not _alive(run) and _lost(h, run)):
+            permits.close(h, p["id"], "worker exited")
+            closed += 1
+    return closed
 
 
 def _lost(h: Hub, run: dict) -> bool:

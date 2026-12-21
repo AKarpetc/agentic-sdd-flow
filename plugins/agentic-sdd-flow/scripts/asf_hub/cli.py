@@ -236,6 +236,7 @@ def _tell(hub: Hub, args: argparse.Namespace) -> int:
 
 @uses_hub
 def _permits(hub: Hub, args: argparse.Namespace) -> int:
+    dispatch.close_orphan_permits(hub)
     rows = permits.pending(hub, [args.project] if args.project else None)
     emit(args, rows, [f"{permits.line(p)} — since {local_time(p['asked_at'], '%H:%M')}" for p in rows],
          "no open permission requests")

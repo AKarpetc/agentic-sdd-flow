@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import re
+import sys
 import time
 import urllib.request
 from collections.abc import Callable
@@ -124,8 +125,9 @@ def _midnight(now: datetime) -> datetime:
 
 class Bot:
     def __init__(self, hub: Hub, settings: Settings, api: Callable[[str, dict], Any] | None = None,
-                 launcher: Callable[[], str] | None = None):
+                 launcher: Callable[[], str] | None = None, log: Callable[[str], None] | None = None):
         self.hub, self.settings = hub, settings
+        self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.api = api or TelegramApi(settings.token)
         self.launcher = launcher or (lambda: "no orchestrator launcher configured")
         self.hub.join(OWNER, "human")
@@ -162,6 +164,7 @@ class Bot:
         updates = self.api("getUpdates", {"offset": offset + 1, "timeout": timeout,
                                           "allowed_updates": self.allowed_updates()}) or []
         for update in updates:
+            self._set("offset", str(update["update_id"]))
             try:
                 if "callback_query" in update:
                     self.button(update["callback_query"])
@@ -169,7 +172,8 @@ class Bot:
                     self.handle(update.get("message") or {})
             except HubError as exc:
                 self.send(str(exc))
-            self._set("offset", str(update["update_id"]))
+            except Exception as exc:  # noqa: BLE001 — one bad update must not stop the next or the notifications
+                self.log(f"update {update.get('update_id')} failed: {exc}")
         self.notify()
         return len(updates)
 
@@ -232,7 +236,10 @@ class Bot:
         return f"#{p['id']} {p['state']}: {p['worker']} {p['title']}"
 
     def _delete(self, msg: dict) -> None:
-        self.api("deleteMessage", {"chat_id": self.settings.owner_chat, "message_id": msg.get("message_id")})
+        try:
+            self.api("deleteMessage", {"chat_id": self.settings.owner_chat, "message_id": msg.get("message_id")})
+        except RuntimeError as exc:
+            self.log(f"could not delete message {msg.get('message_id')}: {exc}")
 
     def _plain(self, msg: dict, text: str) -> None:
         """Plain text is the password while locked; sent again while open it is only deleted."""
@@ -349,6 +356,7 @@ class Bot:
 
     def _notify_permissions(self, projects: list[str] | None) -> None:
         """Each new request once with Allow/Deny buttons; once decided anywhere, its message shows the outcome."""
+        dispatch.close_orphan_permits(self.hub)
         for p in permits.pending(self.hub, projects):
             if self._get(f"perm:{p['id']}") is not None:
                 continue

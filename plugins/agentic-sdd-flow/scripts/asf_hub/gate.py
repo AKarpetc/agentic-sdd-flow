@@ -4,21 +4,35 @@ from __future__ import annotations
 import re
 
 OWN_SERVER = "asf-hub"
+
+
+def _command(tool: str, value_options: str, verbs: str) -> str:
+    """`tool`, any options before the subcommand (those in `value_options` take a value), then `verbs`."""
+    return rf"\b{tool}\b(?:\s+(?:(?:{value_options})\s+\S+|--?[\w-]+(?:=\S+)?))*\s+{verbs}"
+
+
+KUBE_OPTIONS = r"-n|--namespace|--context|--kube-context|--kubeconfig"
 DEFAULT_ASK = {
     "commands": [
-        r"\bgit\s+push\b",
-        r"\bgit\s+merge\b",
-        r"\b(gh|glab)\s+(pr|mr)\s+(create|merge)\b",
-        r"\b(helm|werf)\s+(upgrade|install|converge|deploy)\b",
-        r"\bkubectl\s+(apply|delete|rollout|scale|patch)\b",
+        _command("git", r"-C|-c", r"push\b"),
+        _command("git", r"-C|-c", r"merge(?![-\w])"),
+        _command(r"(?:gh|glab)", r"-R|--repo", r"(?:pr|mr)\s+(?:create|merge)\b"),
+        _command(r"(?:helm|werf)", KUBE_OPTIONS, r"(?:upgrade|install|converge|deploy)\b"),
+        _command("kubectl", KUBE_OPTIONS, r"(?:apply|delete|rollout|scale|patch)\b"),
         r"\b(npm|pnpm|yarn|cargo|twine|poetry|gem)\s+publish\b",
         r"\bdotnet\s+nuget\s+push\b",
     ],
     "tools": [
-        r"(create|merge|update|edit|delete|remove|comment|post|send|reply|publish|deploy|approve|transition"
-        r"|assign|upload|trigger|play|retry|cancel)",
+        r"\b(create|merge|update|edit|delete|remove|comment|post|send|reply|publish|deploy|approve|transition"
+        r"|assign|upload|trigger|play|retry|cancel)\b",
     ],
 }
+
+
+def tool_words(name: str) -> str:
+    """An MCP tool name as lower-case words: postMessage, post_message and post-message are all "post message"."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    return " ".join(re.split(r"[^A-Za-z0-9]+", spaced)).lower().strip()
 
 
 def merge_ask(ask: dict | None) -> dict:
@@ -49,7 +63,7 @@ def decision(payload: dict, ask: dict) -> dict | None:
         what = found.group(0) if found else ""
     elif call.get("name") == "call_mcp_tool" and args.get("ServerName") != OWN_SERVER:
         target = f"{args.get('ServerName') or '?'} {args.get('ToolName') or '?'}"
-        found = _search(ask["tools"], str(args.get("ToolName") or ""))
+        found = _search(ask["tools"], tool_words(str(args.get("ToolName") or "")))
         what = target
     else:
         return None

@@ -27,6 +27,7 @@ def collect(hub: Hub, projects: list[str] | None = None) -> dict:
 
     With `projects`, only sessions and runs of those projects count."""
     keep = set(projects or [])
+    dispatch.close_orphan_permits(hub)
     sessions = [s for s in hub.sessions() if not keep or s["project"] in keep]
     live = [s for s in sessions if s["state"] != "done" and s["presence"] != "lost"]
     counts = {state: n for state in STATES if (n := sum(1 for s in live if s["state"] == state))}

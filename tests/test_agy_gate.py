@@ -39,6 +39,26 @@ class DecisionTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(gate.decision(command(line), gate.DEFAULT_ASK)["decision"], "force_ask")
 
+    def test_git_options_before_push_are_still_asked(self):
+        for line in ("git -C /w/repo push origin x", "git -c core.x=y push", "git --no-pager push",
+                     "kubectl -n prod apply -f x.yaml", "helm --namespace api upgrade api ./chart",
+                     "glab -R acme/api mr create"):
+            with self.subTest(line=line):
+                self.assertEqual(gate.decision(command(line), gate.DEFAULT_ASK)["decision"], "force_ask")
+
+    def test_merge_base_and_merge_tree_are_not_asked(self):
+        for line in ("git merge-base HEAD main", "git merge-tree a b", "git -C /w merge-base --is-ancestor a b"):
+            with self.subTest(line=line):
+                self.assertIsNone(gate.decision(command(line), gate.DEFAULT_ASK))
+
+    def test_mcp_names_match_whole_words_only(self):
+        for tool in ("postgres_query", "get_comments", "display", "credit_check", "list_deployments"):
+            with self.subTest(tool=tool):
+                self.assertIsNone(gate.decision(mcp("db", tool), gate.DEFAULT_ASK))
+        for tool in ("create_issue", "postMessage", "sendMessage", "jira-transition-issue", "merge"):
+            with self.subTest(tool=tool):
+                self.assertEqual(gate.decision(mcp("x", tool), gate.DEFAULT_ASK)["decision"], "force_ask")
+
     def test_ordinary_command_gets_no_opinion(self):
         for line in ("git status", "git commit -m 'push the button'", "python3 -m unittest", "echo pushed"):
             with self.subTest(line=line):
@@ -106,6 +126,18 @@ class WriteGateTest(unittest.TestCase):
             self.assertEqual(ask["commands"], [r"\bmake\s+release\b"])
             self.assertEqual(ask["tools"], gate.DEFAULT_ASK["tools"])
             self.assertEqual(acp.write_gate({"commands": [r"\bmake\s+release\b"]}), root)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), [".agents", "ask.json"])
+
+    def test_ensure_gate_rewrites_a_hook_pointing_at_a_missing_script_and_keeps_ask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = acp.write_gate({"commands": [r"\bmake\s+release\b"]}, Path(tmp) / "g")
+            hooks = root / ".agents" / "hooks.json"
+            hooks.write_text(hooks.read_text(encoding="utf-8").replace(str(SCRIPT), "/old/version/agy-gate.py"),
+                             encoding="utf-8")
+            acp.ensure_gate(["agy", "acp", "--add-dir", str(root)])
+            self.assertIn(str(SCRIPT), hooks.read_text(encoding="utf-8"))
+            ask = json.loads((root / "ask.json").read_text(encoding="utf-8"))
+            self.assertEqual(ask["commands"], [r"\bmake\s+release\b"])
 
 
 if __name__ == "__main__":

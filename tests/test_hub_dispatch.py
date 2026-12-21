@@ -428,6 +428,35 @@ class SuperviseTest(Base):
         self.assertIn('"usage"', Path(row["log"]).read_text(encoding="utf-8"))
         self.assertIsNotNone(row["usage"])
 
+    def test_supervise_closes_its_runs_pending_requests_whatever_ends_it(self):
+        from asf_hub import acp, permits
+        run = self.start_acp(["-p", "do it"])
+
+        def broken(h, row, proc, launch, log, poll=2.0):
+            permits.ask(h, row, "git push")
+            proc.kill()
+            raise ValueError("unexpected")
+        with patch.object(acp, "drive", broken), self.assertRaises(ValueError):
+            dispatch.supervise(self.hub, run["id"])
+        self.assertEqual([p["state"] for p in self.hub.db.execute("SELECT state FROM permissions")], ["gone"])
+
+    def test_close_orphan_permits_closes_requests_of_dead_runs_only(self):
+        from asf_hub import permits
+        dead = self.start_acp(["-p", "x"])
+        self.hub.db.execute("UPDATE runs SET state = 'running', pid = 999999, supervisor_pid = 999998 WHERE id = ?",
+                            (dead["id"],))
+        p_dead = permits.ask(self.hub, dispatch.run_row(self.hub, dead["id"]), "git push")
+        self.hub.db.execute("UPDATE runs SET state = 'running', pid = ?, supervisor_pid = NULL WHERE id = ?",
+                            (os.getpid(), dead["id"]))
+        p_live = permits.ask(self.hub, dispatch.run_row(self.hub, dead["id"]), "git merge")
+        self.hub.db.execute("UPDATE runs SET pid = 999999 WHERE id = ?", (dead["id"],))
+        self.assertEqual(dispatch.close_orphan_permits(self.hub), 2)
+        self.hub.db.execute("UPDATE runs SET pid = ? WHERE id = ?", (os.getpid(), dead["id"]))
+        p_new = permits.ask(self.hub, dispatch.run_row(self.hub, dead["id"]), "helm upgrade")
+        self.assertEqual(dispatch.close_orphan_permits(self.hub), 0)
+        states = {p["id"]: p["state"] for p in self.hub.db.execute("SELECT id, state FROM permissions")}
+        self.assertEqual((states[p_dead["id"]], states[p_live["id"]], states[p_new["id"]]), ("gone", "gone", "pending"))
+
     def test_supervise_restores_a_missing_gate_before_launch(self):
         gate = self.tmp / "gone-gate"
         run = self.start_acp(["--add-dir", str(gate), "-p", "do it"])

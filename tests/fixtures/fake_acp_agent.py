@@ -56,6 +56,10 @@ def prompt(msg, sid):
                               {"optionId": "deny", "name": "Deny", "kind": "reject_once"}],
                   "_meta": {"antigravity": {"autoReview": {"trigger": {"type": "force_ask_hook",
                                                                        "detail": "git push: needs the owner's yes"}}}}}
+        if scenario.get("end_turn_while_asking"):
+            send({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": params})
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "cancelled"}})
+            return
         if scenario.get("exit_on_permission"):
             send({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": params})
             sys.exit(3)

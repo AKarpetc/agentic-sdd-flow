@@ -35,6 +35,7 @@ class FakeTelegram:
         self.queue: list[dict] = []
         self.calls: list[tuple[str, dict]] = []
         self.next_id = 1
+        self.failing: set[str] = set()
 
     def message(self, text: str, chat: int = OWNER_CHAT, message_id: int = 7) -> None:
         self.queue.append({"update_id": self.next_id,
@@ -53,6 +54,8 @@ class FakeTelegram:
             self.queue = []
             return out
         self.calls.append((method, params))
+        if method in self.failing:
+            raise RuntimeError(f"{method}: Bad Request: query is too old")
         return {"message_id": 99}
 
     def sent(self) -> list[str]:
@@ -302,6 +305,31 @@ class PermissionTest(BotCase):
         q = self.ask()
         self.say(f"/deny {q['id']}")
         self.assertEqual(permits.get(self.hub, q["id"])["state"], "denied")
+
+    def test_a_failing_telegram_call_on_one_update_does_not_stop_the_next(self):
+        old = self.ask()
+        permits.decide(self.hub, old["id"], False, "orch")
+        self.tg.failing.add("answerCallbackQuery")
+        self.tg.press(f"perm:{old['id']}:deny")
+        self.bot.poll_once(timeout=0)
+        new = self.ask()
+        self.assertTrue(any(p["text"].startswith(f"🔐 #{new['id']}") for p in self.sends()))
+        self.tg.failing.clear()
+        before = len(self.tg.calls)
+        self.bot.poll_once(timeout=0)
+        self.assertFalse([m for m, _ in self.tg.calls[before:] if m == "answerCallbackQuery"])
+
+    def test_a_failed_delete_of_the_password_still_unlocks(self):
+        self.tg.failing.add("deleteMessage")
+        self.say("s3cret")
+        self.assertTrue(self.bot._unlocked())
+
+    def test_request_of_a_dead_worker_is_edited_as_gone(self):
+        p = self.ask()
+        self.hub.db.execute("UPDATE runs SET state = 'running', pid = 999999, supervisor_pid = 999998")
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(permits.get(self.hub, p["id"])["state"], "gone")
+        self.assertIn("worker exited", self.edits()[-1])
 
     def test_the_workers_blocked_line_is_not_sent_twice(self):
         self.ask()

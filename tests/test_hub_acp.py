@@ -159,6 +159,34 @@ class DriveTest(unittest.TestCase):
         reply = next(m for m in self.received() if m.get("id") == "p1")
         self.assertEqual(reply["result"]["outcome"]["optionId"], "deny")
 
+    def test_turn_ended_while_asking_does_not_hang_and_closes_the_request(self):
+        done: list[int] = []
+        t = threading.Thread(target=lambda: done.append(self.drive({"permission": True, "end_turn_while_asking": True}, poll=0.05)),
+                             daemon=True)
+        t.start()
+        t.join(10)
+        self.assertEqual(done, [1])
+        self.assertEqual(self.hub.db.execute("SELECT state FROM permissions").fetchone()[0], "gone")
+
+    def test_request_closed_elsewhere_answers_cancelled(self):
+        def close_when_asked() -> None:
+            h = Hub(self.db, clock=self.clock)
+            try:
+                for _ in range(200):
+                    open_ = permits.pending(h)
+                    if open_:
+                        permits.close(h, open_[0]["id"], "worker exited")
+                        return
+                    time.sleep(0.02)
+            finally:
+                h.close()
+        t = threading.Thread(target=close_when_asked)
+        t.start()
+        self.addCleanup(t.join, 5)
+        self.drive({"permission": True})
+        reply = next(m for m in self.received() if m.get("id") == "p1")
+        self.assertEqual(reply["result"], {"outcome": {"outcome": "cancelled"}})
+
     def test_unknown_agent_request_gets_method_not_found(self):
         self.assertEqual(self.drive({"unknown_request": True}), 0)
         reply = next(m for m in self.received() if m.get("id") == "u1")
