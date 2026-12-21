@@ -21,9 +21,23 @@ GATE_SCRIPT = Path(__file__).resolve().parents[1] / "agy-gate.py"
 GATE_HOOK = "asf-worker-gate"
 
 
+def gate_dir(project: str = "") -> Path:
+    """The gate folder of a project's workers, beside the hub."""
+    root = hub_dir().parent / "agy-gate"
+    return root / project if project else root
+
+
+def ensure_gate(launch: list[str]) -> None:
+    """Rewrites the default gate when the folder after --add-dir has lost its hooks: agy must never run ungated."""
+    if "--add-dir" in launch:
+        i = launch.index("--add-dir")
+        if i + 1 < len(launch) and not (Path(launch[i + 1]) / ".agents" / "hooks.json").is_file():
+            write_gate(None, Path(launch[i + 1]))
+
+
 def write_gate(ask: dict | None = None, root: Path | None = None) -> Path:
     """Writes the folder given to `agy acp --add-dir`: .agents/hooks.json running the gate, and ask.json."""
-    root = root or hub_dir().parent / "agy-gate"
+    root = root or gate_dir()
     (root / ".agents").mkdir(parents=True, exist_ok=True)
     config = root / "ask.json"
     config.write_text(json.dumps(gate.merge_ask(ask), indent=2) + "\n", encoding="utf-8")

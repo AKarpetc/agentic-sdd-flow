@@ -203,13 +203,13 @@ class ArgvTest(Base):
                           "--permission-mode", "auto", "-n", WORKER, "--model", "opus"])
         self.assertEqual(dispatch.worker_argv(self.plan(), "PROMPT")[-2:], ["-n", WORKER])
 
-    def test_antigravity_argv_puts_flags_before_prompt(self):
+    def test_antigravity_argv_is_acp_with_gate_dir(self):
+        gate = str(self.tmp / "agy-gate" / "acme")
         p = self.plan(tool="antigravity", model="gemini-x")
         self.assertEqual(dispatch.worker_argv(p, "PROMPT"),
-                         ["agy", "--mode", "auto", "--model", "gemini-x", "--output-format", "stream-json",
-                          "-p", "PROMPT"])
+                         ["agy", "acp", "--add-dir", gate, "--model", "gemini-x", "-p", "PROMPT"])
         self.assertEqual(dispatch.worker_argv(self.plan(tool="antigravity"), "PROMPT"),
-                         ["agy", "--mode", "auto", "--output-format", "stream-json", "-p", "PROMPT"])
+                         ["agy", "acp", "--add-dir", gate, "-p", "PROMPT"])
 
     def test_resume_appends_claude_session_and_inserts_agy_conversation(self):
         claude = {"name": WORKER, "tool": "claude", "conversation": CONV,
@@ -349,6 +349,14 @@ class DispatchTest(Base):
         self.assertEqual(self.hub.locks(), [])
         self.assertEqual(dispatch.runs(self.hub), [])
 
+    def test_dispatch_writes_the_gate_with_the_configured_ask(self):
+        self.orch = asf_config.orchestration_config({"orchestration": {"tools": {"antigravity": {
+            "ask": {"commands": [r"\\bmake\\s+release\\b"]}}}}})
+        dispatch.dispatch(self.hub, self.plan(tool="antigravity", no_worktree=True), runner=FakeRunner(),
+                          spawner=FakeSpawner())
+        ask = json.loads((self.tmp / "agy-gate" / "acme" / "ask.json").read_text(encoding="utf-8"))
+        self.assertEqual(ask["commands"], [r"\\bmake\\s+release\\b"])
+
     def test_dry_run_starts_nothing(self):
         runner, spawner = FakeRunner(), FakeSpawner()
         out = dispatch.dispatch(self.hub, self.plan(), runner=runner, spawner=spawner, dry_run=True)
@@ -399,6 +407,38 @@ class SuperviseTest(Base):
         log.write_text('{"conversation_id":"a1aed748-25c8-4f54-be25-593332504637"}\n', encoding="utf-8")
         self.assertEqual(dispatch.conversation_id(log), "a1aed748-25c8-4f54-be25-593332504637")
         self.assertIsNone(dispatch.conversation_id(self.tmp / "missing.log"))
+
+    def start_acp(self, argv_tail: list[str]) -> dict:
+        run = dispatch.dispatch(self.hub, self.plan(tool="antigravity", no_worktree=True), runner=FakeRunner(),
+                                spawner=FakeSpawner())
+        argv = [sys.executable, str(Path(__file__).resolve().parent / "fixtures" / "fake_acp_agent.py")] + argv_tail
+        self.hub.db.execute("UPDATE runs SET argv = ? WHERE id = ?", (json.dumps(argv), run["id"]))
+        scenario = self.tmp / "scenario.json"
+        scenario.write_text(json.dumps({"session": CONV, "record": str(self.tmp / "record.jsonl")}), encoding="utf-8")
+        env = patch.dict(os.environ, {"FAKE_ACP_SCENARIO": str(scenario)})
+        env.start()
+        self.addCleanup(env.stop)
+        return run
+
+    def test_supervise_runs_antigravity_through_acp(self):
+        run = self.start_acp(["-p", "do it"])
+        self.assertEqual(dispatch.supervise(self.hub, run["id"]), 0)
+        row = dispatch.run_row(self.hub, run["id"])
+        self.assertEqual((row["state"], row["exit_code"], row["conversation"]), ("exited", 0, CONV))
+        self.assertIn('"usage"', Path(row["log"]).read_text(encoding="utf-8"))
+        self.assertIsNotNone(row["usage"])
+
+    def test_supervise_restores_a_missing_gate_before_launch(self):
+        gate = self.tmp / "gone-gate"
+        run = self.start_acp(["--add-dir", str(gate), "-p", "do it"])
+        dispatch.supervise(self.hub, run["id"])
+        self.assertTrue((gate / ".agents" / "hooks.json").is_file())
+
+    def test_conversation_id_reads_acp_session_id(self):
+        log = self.tmp / "acp.log"
+        log.write_text('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"a1aed748-25c8-4f54-be25-593332504637"}}\n',
+                       encoding="utf-8")
+        self.assertEqual(dispatch.conversation_id(log), "a1aed748-25c8-4f54-be25-593332504637")
 
     def test_missing_binary_is_recorded_as_failure(self):
         run = self.start("")
@@ -679,7 +719,7 @@ class CliTest(unittest.TestCase):
         code, out, err = self.run_cli(*self.dispatch_args())
         self.assertEqual(code, 0, err)
         for part in ("repo-abc-7-antigravity", "feature/ABC-7", "ticket:ABC-7", str(self.tmp / "repo-ABC-7"),
-                     "report.md", "--mode auto"):
+                     "report.md", "acp --add-dir"):
             self.assertIn(part, out)
         self.assertFalse((self.tmp / "hub" / "runs").exists())
         self.assertFalse((self.tmp / "hub" / "hub.db").exists())

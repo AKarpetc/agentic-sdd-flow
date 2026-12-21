@@ -1,6 +1,7 @@
 """Hub dispatch: launch Claude Code and Antigravity workers in the background, supervise them, wait, tell and stop.
 
-A worker is a headless session (`claude -p` / `agy -p`, auto mode) in its own worktree; its supervisor keeps the log."""
+A worker is a headless session in its own worktree — `claude -p` in auto mode, or `agy acp` driven by its supervisor
+behind the gate that makes agy ask the owner; the supervisor keeps the log."""
 from __future__ import annotations
 
 import json
@@ -18,6 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import acp
 from .store import CLAIM_TTL, OWNER, Hub, HubError, age_text, check_name, hub_dir, local_time
 
 TOOLS = ("claude", "antigravity")
@@ -27,7 +29,7 @@ PLUGIN_ROOT = SCRIPTS_DIR.parent
 AGY_FALLBACK = str(Path.home() / ".gemini" / "bin" / "agy")
 NO_CONFIG = "no 'orchestration' block in .claude/agentic-sdd-flow.json — see docs/orchestrate.md"
 KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,40}\Z")
-CONVERSATION_RE = re.compile(r'"(?:session_id|conversation_id)"\s*:\s*"([0-9a-fA-F-]{8,})"')
+CONVERSATION_RE = re.compile(r'"(?:session_id|conversation_id|sessionId)"\s*:\s*"([0-9a-fA-F-]{8,})"')
 GIT_TIMEOUT = 60
 WAIT_INTERVAL = 10
 WAKE_KINDS = ("question", "request", "done", "alert", "event")
@@ -81,6 +83,7 @@ class Plan:
     model: str | None
     command: str
     worktree: bool
+    ask: dict | None = None
 
 
 def _under(value: str | Path, root: Path) -> Path:
@@ -138,7 +141,7 @@ def plan(orchestrator: str, tool: str, repo: Path | str, key: str, brief: Path |
                 project=project, name=name, branch=branch, base=base, cwd=cwd,
                 lock=f"{orch.get('lockKind') or 'ticket'}:{key}", model=model or tool_cfg.get("model") or None,
                 command=tool_command(tool, str(tool_cfg.get("command") or ("claude" if tool == "claude" else "agy"))),
-                worktree=not no_worktree)
+                worktree=not no_worktree, ask=tool_cfg.get("ask"))
 
 
 def hub_command() -> str:
@@ -188,13 +191,13 @@ def _guarded(argv: list) -> list:
 
 
 def worker_argv(p: Plan, prompt: str) -> list[str]:
-    """The headless worker command: Claude takes the prompt after -p, agy takes its flags before -p."""
+    """The worker command: headless Claude; for agy the `agy acp` launch with the client's --model and -p after it."""
     model = ["--model", p.model] if p.model else []
     if p.tool == "claude":
         argv = [p.command, "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "auto",
                 "-n", p.name] + model
     else:
-        argv = [p.command, "--mode", "auto"] + model + ["--output-format", "stream-json", "-p", prompt]
+        argv = [p.command, "acp", "--add-dir", str(acp.gate_dir(p.project))] + model + ["-p", prompt]
     return _guarded(argv)
 
 
@@ -328,6 +331,8 @@ def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawn
         raise
     h.join(p.name, p.tool, p.project, p.key + (f", branch {p.branch}" if p.branch else ""))
     h.set_status(p.name, "idle", f"launched by {p.orchestrator}; brief {p.brief}")
+    if p.tool == "antigravity":
+        acp.write_gate(p.ask, acp.gate_dir(p.project))
     p.report.parent.mkdir(parents=True, exist_ok=True)
     run_id = _new_run(h, {"name": p.name, "tool": p.tool, "orchestrator": p.orchestrator, "project": p.project,
                           "card": p.key, "key": p.lock, "cwd": str(p.cwd), "branch": p.branch,
@@ -364,7 +369,7 @@ def last_run(h: Hub, name: str) -> dict:
 
 
 def conversation_id(log: Path) -> str | None:
-    """The conversation id from a stream-json log: `session_id` for Claude, `conversation_id` for agy."""
+    """The conversation id from a worker log: `session_id` for Claude, `sessionId` for agy over ACP."""
     try:
         with open(log, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -389,9 +394,15 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
             h.db.execute("UPDATE runs SET exit_code = -1, ended_at = ? WHERE id = ?", (_now(h), run_id))
             _finish(h, run, -1, "stopped before its process started")
             return 1
+        launch = acp.split_argv(argv) if run["tool"] == "antigravity" else None
         try:
-            proc = popen(argv, cwd=run["cwd"], env=worker_env(run["name"]), stdin=subprocess.DEVNULL,
-                                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            if launch:
+                acp.ensure_gate(launch.launch)
+                proc = popen(launch.launch, cwd=run["cwd"], env=worker_env(run["name"]), stderr=out,
+                             start_new_session=True, **acp.PIPES)
+            else:
+                proc = popen(argv, cwd=run["cwd"], env=worker_env(run["name"]), stdin=subprocess.DEVNULL,
+                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as exc:
             out.write(f"\n[supervise] could not start: {exc}\n")
             h.db.execute("UPDATE runs SET state = 'failed', exit_code = -1, ended_at = ? WHERE id = ?",
@@ -405,7 +416,7 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
                 os.killpg(proc.pid, signal.SIGTERM)
         elif (h.session(run["name"]) or {}).get("state") == "idle":
             h.set_status(run["name"], "working", f"process started, log {log}")
-        code = proc.wait()
+        code = acp.drive(h, run_row(h, run_id), proc, launch, out) if launch else proc.wait()
     stopped = run_row(h, run_id)["state"] == "stopped"
     h.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = COALESCE(?, conversation) "
                  "WHERE id = ?", ("stopped" if stopped else "exited", code, _now(h), conversation_id(log), run_id))
