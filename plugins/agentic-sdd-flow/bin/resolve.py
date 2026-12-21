@@ -392,6 +392,8 @@ def check_orchestration(raw):
             errors.append("orchestration.dir must be a non-empty string.")
         elif os.path.isabs(directory):
             errors.append(f"orchestration.dir '{directory}' must be relative to the project root.")
+    if "trackSessions" in raw and not isinstance(raw["trackSessions"], bool):
+        errors.append("orchestration.trackSessions must be true or false.")
     return errors
 
 

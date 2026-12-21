@@ -58,7 +58,8 @@ project root. `"orchestration": {}` takes every default.
     "worktreeRoot": null,
     "branchPattern": "feature/{key}",
     "lockKind": "ticket",
-    "dir": "temp/plans/orchestrate"
+    "dir": "temp/plans/orchestrate",
+    "trackSessions": false
   }
 }
 ```
@@ -72,9 +73,26 @@ project root. `"orchestration": {}` takes every default.
 | `branchPattern` | `feature/{key}` | the worker branch; `{key}` is the task key and must appear |
 | `lockKind` | `ticket` | the kind of the lock each worker holds, `<lockKind>:<KEY>` |
 | `dir` | `temp/plans/orchestrate` | where briefs and reports go, `<dir>/<KEY>/brief.md` and `report.md`, relative to the project root |
+| `trackSessions` | `false` | record every Claude Code session of the project in the hub with its state; workers with `ASF_HUB_SESSION` are always recorded |
 
 Check the block with `python3 plugins/agentic-sdd-flow/bin/resolve.py --project-dir <repo> --check`: an unknown key,
 a wrong type or a `branchPattern` without `{key}` exits 2 with the closest valid name.
+
+## Session state
+
+The core's `session-state.py` hook keeps each recorded session's `state` current:
+
+| Event | State |
+|---|---|
+| `UserPromptSubmit`, `PostToolUse` | `working` |
+| `Notification` `permission_prompt`, `StopFailure` | `blocked` (status: the notification text or `error: <type>`) |
+| `Notification` `idle_prompt`, `elicitation_dialog`, `agent_needs_input` | `waiting` (status: the notification text) |
+| `SessionStart`, `Stop`, `Interrupt` | `idle` |
+| `SessionEnd` | `done` |
+
+A session is recorded under `ASF_HUB_SESSION`, or as `<project folder>-<first 6 of session id>-claude` when
+`trackSessions` is on. The same state within 60 s is not written again (mark in `<hub dir>/state/`). Credentials in
+the status are masked, the text is cut to 200 characters. A busy database or bad input never holds the session.
 
 ## The orchestrator
 

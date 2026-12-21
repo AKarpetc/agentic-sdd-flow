@@ -144,6 +144,10 @@
             }
           }
         },
+        "trackSessions": {
+          "type": "boolean",
+          "description": "Record every Claude Code session of this project in the hub with its state (default false); workers with ASF_HUB_SESSION are always recorded."
+        },
         "worktreeRoot": {
           "type": ["string", "null"],
           "description": "Directory for worker worktrees, relative to the task's repository; null puts them in its parent."

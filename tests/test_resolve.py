@@ -345,8 +345,13 @@ class ResolveTests(ResolveCase):
         res = self._check_orchestration("orch-ok", {
             "tools": {"claude": {"command": "claude", "model": "opus"}, "antigravity": {"model": None}},
             "worktreeRoot": None, "branchPattern": "feature/{key}", "lockKind": "ticket",
-            "dir": "temp/plans/orchestrate"})
+            "dir": "temp/plans/orchestrate", "trackSessions": True})
         self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_check_rejects_track_sessions_that_is_not_a_boolean(self):
+        res = self._check_orchestration("orch-track", {"trackSessions": "yes"})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("orchestration.trackSessions", res.stderr)
 
     def test_check_rejects_branch_pattern_without_key(self):
         res = self._check_orchestration("orch-branch", {"branchPattern": "feature/main"})

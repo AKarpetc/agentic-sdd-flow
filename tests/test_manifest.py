@@ -21,7 +21,8 @@ NAVIGATOR_TOOLS = {
     "get_project_graph", "get_public_api", "get_symbol_detail", "get_symbol_source", "get_test_coverage_map",
     "get_type_hierarchy",
 }
-HOOK_EVENTS = {"SessionStart", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PostToolUse", "PreToolUse", "Stop"}
+HOOK_EVENTS = {"SessionStart", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PostToolUse", "PreToolUse", "Stop",
+               "StopFailure", "Notification", "Interrupt", "SessionEnd"}
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 
 
@@ -140,7 +141,8 @@ class Manifests(unittest.TestCase):
 
     def test_hooks_reference_existing_scripts(self):
         expected = {
-            CORE: {"SessionStart", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PreToolUse"},
+            CORE: {"SessionStart", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PreToolUse", "PostToolUse",
+                   "Notification", "Stop", "StopFailure", "Interrupt", "SessionEnd"},
             DOTNET: {"SessionStart", "SubagentStart", "UserPromptSubmit", "PostToolUse", "PreToolUse"},
         }
         for plugin, events in expected.items():

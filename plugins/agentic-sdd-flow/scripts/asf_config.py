@@ -216,6 +216,7 @@ ORCHESTRATION_DEFAULTS = {
     "branchPattern": "feature/{key}",
     "lockKind": "ticket",
     "dir": "temp/plans/orchestrate",
+    "trackSessions": False,
 }
 
 
@@ -227,7 +228,7 @@ def orchestration_config(cfg: dict) -> dict | None:
     if not isinstance(raw, dict):
         return None
     merged = json.loads(json.dumps(ORCHESTRATION_DEFAULTS))
-    for key in ("worktreeRoot", "branchPattern", "lockKind", "dir"):
+    for key in ("worktreeRoot", "branchPattern", "lockKind", "dir", "trackSessions"):
         if key in raw:
             merged[key] = raw[key]
     tools = raw.get("tools") if isinstance(raw.get("tools"), dict) else {}

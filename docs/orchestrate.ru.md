@@ -59,7 +59,8 @@ plugins/agentic-sdd-flow/bin/asf-hub --help          # из клона
     "worktreeRoot": null,
     "branchPattern": "feature/{key}",
     "lockKind": "ticket",
-    "dir": "temp/plans/orchestrate"
+    "dir": "temp/plans/orchestrate",
+    "trackSessions": false
   }
 }
 ```
@@ -73,9 +74,26 @@ plugins/agentic-sdd-flow/bin/asf-hub --help          # из клона
 | `branchPattern` | `feature/{key}` | ветка воркера; `{key}` — ключ задачи, обязателен |
 | `lockKind` | `ticket` | вид блокировки, которую держит каждый воркер: `<lockKind>:<KEY>` |
 | `dir` | `temp/plans/orchestrate` | куда пишутся брифы и отчёты, `<dir>/<KEY>/brief.md` и `report.md`, относительно корня проекта |
+| `trackSessions` | `false` | записывать в хаб каждую сессию Claude Code проекта с её состоянием; воркеры с `ASF_HUB_SESSION` записываются всегда |
 
 Проверка блока: `python3 plugins/agentic-sdd-flow/bin/resolve.py --project-dir <repo> --check`. Неизвестный ключ,
 неверный тип или `branchPattern` без `{key}` дают код выхода 2 и ближайшее верное имя.
+
+## Состояние сессии
+
+Хук ядра `session-state.py` держит `state` записанной сессии актуальным:
+
+| Событие | Состояние |
+|---|---|
+| `UserPromptSubmit`, `PostToolUse` | `working` |
+| `Notification` `permission_prompt`, `StopFailure` | `blocked` (статус: текст уведомления или `error: <тип>`) |
+| `Notification` `idle_prompt`, `elicitation_dialog`, `agent_needs_input` | `waiting` (статус: текст уведомления) |
+| `SessionStart`, `Stop`, `Interrupt` | `idle` |
+| `SessionEnd` | `done` |
+
+Сессия записывается под `ASF_HUB_SESSION` или, при `trackSessions`, как `<папка проекта>-<6 символов id сессии>-claude`.
+То же состояние раньше чем через 60 с не пишется повторно (отметка в `<папка хаба>/state/`). Учётные данные в статусе
+маскируются, текст обрезается до 200 символов. Занятая база или битый вход сессию не держат.
 
 ## Оркестратор
 

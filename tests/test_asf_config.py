@@ -243,6 +243,7 @@ class OrchestrationConfig(TempRoot):
             "branchPattern": "feature/{key}",
             "lockKind": "ticket",
             "dir": "temp/plans/orchestrate",
+            "trackSessions": False,
         })
         self.assertEqual(asf_config.ORCHESTRATION_TOOLS, ("claude", "antigravity"))
 
@@ -259,6 +260,12 @@ class OrchestrationConfig(TempRoot):
         self.assertEqual(orch["worktreeRoot"], "../wt")
         self.assertEqual(orch["lockKind"], "ticket")
         self.assertEqual(orch["dir"], "temp/plans/orchestrate")
+        self.assertIs(orch["trackSessions"], False)
+
+    def test_orchestration_track_sessions_is_taken_from_the_config(self):
+        self.write(asf_config.CONFIG_REL, json.dumps({"orchestration": {"trackSessions": True}}))
+        orch = asf_config.orchestration_config(asf_config.load_config(self.root))
+        self.assertIs(orch["trackSessions"], True)
 
     def test_schema_lists_orchestration(self):
         schema_path = os.path.join(_paths.CORE_ROOT, "schemas", "agentic-sdd-flow.schema.json")
@@ -266,7 +273,7 @@ class OrchestrationConfig(TempRoot):
             orch = json.load(handle)["properties"]["orchestration"]
         self.assertEqual(orch["additionalProperties"], False)
         self.assertIn("description", orch)
-        for key in ("tools", "worktreeRoot", "branchPattern", "lockKind", "dir"):
+        for key in ("tools", "worktreeRoot", "branchPattern", "lockKind", "dir", "trackSessions"):
             self.assertIn(key, orch["properties"])
             self.assertIn("description", orch["properties"][key])
         self.assertEqual(sorted(orch["properties"]["tools"]["properties"]), ["antigravity", "claude"])
