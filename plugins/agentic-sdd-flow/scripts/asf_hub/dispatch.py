@@ -19,8 +19,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import acp, consolidate, events, permits, tools
-from .store import CLAIM_TTL, OWNER, Hub, HubError, age_text, check_name, hub_dir, local_time
+from . import acp, consolidate, events, permits, relay, tools
+from .store import CLAIM_TTL, OWNER, SYSTEM, Hub, HubError, age_text, check_name, hub_dir, local_time, parse_ttl
 
 TOOLS = ("claude", "antigravity")
 FORBIDDEN_FLAGS = ("--dangerously-skip-permissions", "bypassPermissions")
@@ -381,9 +381,74 @@ def conversation_id(log: Path) -> str | None:
     return None
 
 
+def orchestration_for(run: dict) -> dict | None:
+    """The `orchestration` block of the project the run's report lives in."""
+    import asf_config  # the scripts/ folder is on sys.path for every entry point
+
+    root = asf_config.find_project_root(str(Path(run["report"]).parent))
+    return asf_config.orchestration_config(asf_config.load_config(str(root)))
+
+
+def claude_handoff_argv(run: dict, conversation: str, prompt: str) -> list[str]:
+    """The handoff turn of a Claude worker: the same conversation, resumed with the handoff prompt."""
+    argv = [str(a) for a in json.loads(run["argv"] or "[]")] or ["claude"]
+    model = argv[argv.index("--model") + 1:argv.index("--model") + 2] if "--model" in argv[:-1] else []
+    return [argv[0], "-p", prompt, "--resume", conversation, "--output-format", "stream-json", "--verbose",
+            "--permission-mode", "auto"] + (["--model", *model] if model else [])
+
+
+def _watch_claude(h: Hub, run: dict, proc: subprocess.Popen, log: Path, out, settings: dict | None,
+                  poll: float) -> tuple[int, float | None]:
+    """Waits for the worker; at the relay threshold asks the hub to end its turn once. Returns the exit code and
+    the context share that started the relay, None when it did not."""
+    share = None
+    while proc.poll() is None:
+        if settings and share is None:
+            current = relay.fill(events.context(log), settings["window"])
+            if current >= float(settings["at"]):
+                share = current
+                out.write(f"\n[supervise] context {round(current * 100)}%: ending the turn for a handoff\n")
+                out.flush()
+                h.post(SYSTEM, f"Context at {round(current * 100)}%: stop here and end your turn; a handoff follows.",
+                       to=run["name"], project=run["project"], kind="request", mode="interrupt")
+        time.sleep(poll)
+    if settings and share is None and (h.session(run["name"]) or {}).get("state") != "done":
+        current = relay.fill(events.context(log), settings["window"])
+        share = current if current >= float(settings["at"]) else None
+    return int(proc.returncode or 0), share
+
+
+def _handoff_turn(h: Hub, run: dict, link: relay.Link, log: Path, out, settings: dict,
+                  relay_argv: Callable[[dict, str, str], list[str]],
+                  popen: Callable[..., subprocess.Popen]) -> None:
+    """Runs the handoff turn in the same conversation; writes the fallback handoff when it brings none."""
+    conversation = conversation_id(log)
+    if conversation:
+        out.write("\n[supervise] handoff turn\n")
+        out.flush()
+        try:
+            proc = popen(relay_argv(run, conversation, relay.HANDOFF_PROMPT.format(path=link.handoff)),
+                         cwd=run["cwd"], env=worker_env(run["name"]), stdin=subprocess.DEVNULL, stdout=out,
+                         stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                proc.wait(timeout=parse_ttl(str(settings.get("handoffTimeout") or "10m")).total_seconds())
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=10)
+        except OSError as exc:
+            out.write(f"\n[supervise] handoff turn could not start: {exc}\n")
+    if not relay.handoff_done(h, link):
+        relay.fallback_handoff(h, link, log)
+
+
 def supervise(h: Hub, run_id: int, argv: list | None = None,
-              popen: Callable[..., subprocess.Popen] = subprocess.Popen) -> int:
-    """Runs the worker to its exit: log, pid, exit code, conversation id, an event to the orchestrator."""
+              popen: Callable[..., subprocess.Popen] = subprocess.Popen, orch: dict | None = None,
+              spawner: Spawner | None = None,
+              relay_argv: Callable[[dict, str, str], list[str]] | None = None, poll: float = 2.0) -> int:
+    """Runs the worker to its exit: log, pid, exit code, conversation id, an event to the orchestrator; a worker
+    whose context fills hands its work to a successor."""
     run = run_row(h, run_id)
     argv = _guarded(list(argv or json.loads(run["argv"])))
     log = Path(run["log"])
@@ -416,17 +481,33 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
                 os.killpg(proc.pid, signal.SIGTERM)
         elif (h.session(run["name"]) or {}).get("state") == "idle":
             h.set_status(run["name"], "working", f"process started, log {log}")
+        if orch is None:
+            orch = orchestration_for(run)
+        settings = (orch or {}).get("relay") if relay.enabled(orch) and run["tool"] == "claude" else None
+        link = relay.begin(h, run) if settings else None
+        share = None
         try:
-            code = acp.drive(h, run_row(h, run_id), proc, launch, out) if launch else proc.wait()
+            if launch:
+                code = acp.drive(h, run_row(h, run_id), proc, launch, out)
+            else:
+                code, share = _watch_claude(h, run, proc, log, out, settings, poll)
+            if share is not None and link and settings and run_row(h, run_id)["state"] != "stopped":
+                _handoff_turn(h, run_row(h, run_id), link, log, out, settings, relay_argv or claude_handoff_argv,
+                              popen)
         finally:
             for p in permits.pending(h):
                 if p["run_id"] == run_id:
                     permits.close(h, p["id"], "worker exited")
     record_usage(h, run_id)
+    outcome = relay.finish(h, link, orch or {}, spawner or detached_spawner, share) \
+        if share is not None and link else None
     stopped = run_row(h, run_id)["state"] == "stopped"
     h.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = COALESCE(?, conversation) "
                  "WHERE id = ?", ("stopped" if stopped else "exited", code, _now(h), conversation_id(log), run_id))
-    _finish(h, run, code, "stopped" if stopped else None)
+    if outcome and outcome["state"] in ("relayed", "blocked"):
+        code = 0
+    else:
+        _finish(h, run, code, "stopped" if stopped else None)
     try:
         consolidate.spawn_if_pending()
     except Exception as exc:  # noqa: BLE001 — memory upkeep must not change the run's outcome
