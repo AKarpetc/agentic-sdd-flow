@@ -198,7 +198,11 @@ class Server:
         return f"[m:{rec['id']}] archived"
 
     def _name(self, args: dict) -> str:
+        """The caller's session name; a server started for one session acts only under that name."""
         name = _str(args, "name") or self.default_name
+        if self.default_name and name != self.default_name:
+            raise ToolError(f'this hub server belongs to session "{self.default_name}": act under that name, '
+                            f'not "{name}"')
         if not name:
             raise ToolError("missing argument 'name': your session name, e.g. 'myapp-backend-claude'")
         return name
@@ -208,6 +212,8 @@ class Server:
             return self.call_memory(name, args)
         h = self.hub
         if name == "hub_join":
+            if _str(args, "tool") == "human":
+                raise ToolError('an agent session joins with its own tool, not "human"')
             return _dump(h.join(self._name(args), _str(args, "tool", True) or "", _str(args, "project"),
                                 _str(args, "task")))
         if name == "hub_post":

@@ -169,16 +169,10 @@ def _finish(mem: Memory, c: dict, op_id: int, state: str = "done") -> None:
     mem.db.execute("UPDATE candidates SET state = ?, op_id = ? WHERE id = ?", (state, op_id, c["id"]))
 
 
-def _clean_reason(value: object) -> str:
-    """The model's reason as the journal keeps it: one line, no credentials, at most 300 characters."""
-    text = " ".join(str(value or "").split())
-    return "reason withheld: it looked like a secret" if redact.contains_secret(text) else redact.mask(text, 300)
-
-
 def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], caps: dict[str, int],
                invalidated: dict[str, int], used: set[int]) -> str:
     """'applied', 'rejected' (candidate closed), or 'pending' (left for the next pass)."""
-    kind, reason = op.get("op"), _clean_reason(op.get("reason"))
+    kind, reason = op.get("op"), str(op.get("reason") or "")
     scope = Scope(c["repo"], c["repo_id"])
     target = op.get("target")
     shown_ids = {r["id"] for r in shown}

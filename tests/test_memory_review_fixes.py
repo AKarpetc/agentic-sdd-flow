@@ -169,8 +169,6 @@ class BlockMarkersTest(Case):
         self.assertEqual(block.count("<memory"), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TrigramChangeTest(unittest.TestCase):
@@ -241,3 +239,7 @@ class ModelReasonTest(Case):
         consolidate.run(self.mem, runner=runner_for(ops))
         reasons = " ".join(o["reason"] for o in self.mem.ops())
         self.assertNotIn("glpat-abcdefghijklmnop1234", reasons)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -144,7 +144,8 @@ start it again with `asf-hub dispatch`.
 The folder after `--add-dir` holds a `PreToolUse` hook (`scripts/agy-gate.py`) that makes agy ask before a call
 other people would see, whatever your own agy permission settings allow. By default it asks on shell commands
 matching `git push`, `git merge`, `gh`/`glab` `pr`/`mr` `create`/`merge`, `helm`/`werf` deploys, `kubectl`
-`apply`/`delete`/`rollout`/`scale`/`patch`, package `publish` and `dotnet nuget push`, and on MCP tools of servers
+`apply`/`delete`/`rollout`/`scale`/`patch`, `gh`/`glab` `release` changes and `api` calls that write, package
+`publish`, `twine upload`, `docker`/`podman` `push` and `dotnet nuget push`, and on MCP tools of servers
 other than `asf-hub` whose names contain create, merge, update, delete, comment, post, send, publish, deploy,
 approve and similar. `tools.antigravity.ask` replaces either list. `dispatch` writes the folder; the supervisor
 writes it again if it is missing, so agy never runs without it.

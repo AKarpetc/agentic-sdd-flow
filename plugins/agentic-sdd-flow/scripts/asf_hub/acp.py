@@ -249,13 +249,25 @@ class _Session:
                 state = "gone"
                 break
             self.handle(waiting)
-        options = params.get("options") or []
-        prefix = {"allowed": "allow", "denied": "reject"}.get(state)
-        pick = next((o for o in options if prefix and str(o.get("kind") or "").startswith(prefix)), None)
-        if prefix and not pick:
-            self._write_log(f"[acp] no {prefix} option offered for #{perm['id']}: answering cancelled")
+        pick = permission_option(params.get("options") or [], state)
+        if state in ANSWERS and not pick:
+            self._write_log(f"[acp] no {ANSWERS[state]} option offered for #{perm['id']}: answering cancelled")
         outcome = {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}
         self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": outcome}})
+
+
+ANSWERS = {"allowed": "allow", "denied": "reject"}
+
+
+def permission_option(options: list, state: str) -> dict | None:
+    """The option for the owner's answer: the one-off kind first, so a yes never becomes a standing grant."""
+    prefix = ANSWERS.get(state)
+    if not prefix:
+        return None
+    kinds = [o for o in options if isinstance(o, dict)]
+    once = next((o for o in kinds if o.get("kind") == f"{prefix}_once"), None)
+    return once or next((o for o in kinds if str(o.get("kind") or "").startswith(prefix)
+                         and not str(o.get("kind")).endswith("_always")), None)
 
 
 def hub_mcp_server(name: str) -> dict:

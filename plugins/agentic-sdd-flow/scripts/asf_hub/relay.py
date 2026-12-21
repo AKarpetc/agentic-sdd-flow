@@ -190,8 +190,8 @@ def _done(path: Path | None) -> str | None:
 
 
 def progressed(link: Link, previous: Path | None) -> bool:
-    """Real commits in this link, a changed report, or a Done section that keeps every line of the previous
-    handoff's and adds one: a reworded Done is no progress."""
+    """Real commits in this link, a changed report, or a Done line the previous handoff did not have; case and
+    spacing do not count."""
     cwd = link.run["cwd"]
     subjects = _git(cwd, "log", "--format=%s", f"{link.start_head}..HEAD").splitlines() if link.start_head else []
     if any(s and s != _wip_message(link) for s in subjects):
@@ -202,7 +202,7 @@ def progressed(link: Link, previous: Path | None) -> bool:
     if previous is None or now is None or before is None:
         return False
     old, new = _done_lines(before), _done_lines(now)
-    return old <= new and bool(new - old)
+    return bool(new - old)
 
 
 def _done_lines(section: str) -> set[str]:

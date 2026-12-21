@@ -125,9 +125,6 @@ class LinkNumberTest(RelayCase):
         self.assertEqual(relay.begin(self.hub, self.launch()).n, 2)
 
 
-if __name__ == "__main__":
-    import unittest
-    unittest.main()
 
 
 class ReservedSenderTest(RelayCase):
@@ -162,11 +159,16 @@ class WipCommitContentTest(RelayCase):
 
 
 class RewrittenDoneTest(RelayCase):
-    def test_a_reworded_done_is_not_progress_but_an_added_line_is(self):
+    def test_a_reformatted_done_is_not_progress_but_a_new_line_is(self):
         previous = self.brief.parent / "handoff-1.md"
         previous.write_text("## Done\n- export\n- csv header\n", encoding="utf-8")
         link = relay.begin(self.hub, self.wrun)
-        link.handoff.write_text("## Done\n- the export\n- the CSV header row\n", encoding="utf-8")
+        link.handoff.write_text("## Done\n-   Export\n- CSV  header\n", encoding="utf-8")
         self.assertFalse(relay.progressed(link, previous))
-        link.handoff.write_text("## Done\n- export\n- csv header\n- tests\n", encoding="utf-8")
+        link.handoff.write_text("## Done\n- tests for the export (abc1234)\n", encoding="utf-8")
         self.assertTrue(relay.progressed(link, previous))
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

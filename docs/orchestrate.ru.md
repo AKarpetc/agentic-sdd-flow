@@ -145,7 +145,8 @@ agy acp --add-dir ~/.agentic-sdd-flow/agy-gate/<project>
 В папке после `--add-dir` лежит хук `PreToolUse` (`scripts/agy-gate.py`): он заставляет agy спрашивать перед
 вызовом, который увидят другие, что бы ни разрешали ваши собственные настройки прав agy. По умолчанию он спрашивает
 на командах оболочки `git push`, `git merge`, `gh`/`glab` `pr`/`mr` `create`/`merge`, деплоях `helm`/`werf`,
-`kubectl` `apply`/`delete`/`rollout`/`scale`/`patch`, `publish` пакетов и `dotnet nuget push`, а также на
+`kubectl` `apply`/`delete`/`rollout`/`scale`/`patch`, изменениях `release` и пишущих вызовах `api` в `gh`/`glab`,
+`publish` пакетов, `twine upload`, `docker`/`podman` `push` и `dotnet nuget push`, а также на
 MCP-инструментах серверов, кроме `asf-hub`, в имени которых есть create, merge, update, delete, comment, post, send,
 publish, deploy, approve и похожие. `tools.antigravity.ask` заменяет любой из списков. Папку пишет `dispatch`;
 если её нет, супервизор пишет её заново, так что agy без неё не запускается.

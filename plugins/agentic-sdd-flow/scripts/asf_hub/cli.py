@@ -481,10 +481,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_identity(args: argparse.Namespace) -> None:
+    """A hub session (ASF_HUB_SESSION) acts only under its own name and never as a human."""
+    session = os.environ.get("ASF_HUB_SESSION")
+    if not session:
+        return
+    as_ = getattr(args, "as_", None)
+    if as_ and as_ != session:
+        raise HubError(f'this shell belongs to hub session "{session}": use --as {session}, not --as {as_}')
+    if getattr(args, "tool", None) == "human":
+        raise HubError('an agent session joins with its own tool, not "human"')
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs one command: 0 on success, 1 on an error, 3 when another session holds the lock."""
     args = build_parser().parse_args(argv)
     try:
+        _check_identity(args)
         return args.handler(args)
     except HubBusy as exc:
         print(f"error: {exc}", file=sys.stderr)

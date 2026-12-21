@@ -266,8 +266,9 @@ def logs_dir() -> Path:
 
 
 def worker_env(name: str) -> dict:
-    """The parent environment plus the worker's hub session and data directory."""
-    return dict(os.environ, ASF_HUB_SESSION=name, ASF_HUB_DIR=str(hub_dir()))
+    """The parent environment without the bot's settings, plus the worker's hub session and data directory."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ASF_BOT_")}
+    return dict(env, ASF_HUB_SESSION=name, ASF_HUB_DIR=str(hub_dir()))
 
 
 def supervisor_argv(run_id: int) -> list[str]:

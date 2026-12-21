@@ -6,9 +6,12 @@ import re
 OWN_SERVER = "asf-hub"
 
 
+VALUE = r"""(?:"[^"]*"|'[^']*'|\S+)"""
+
+
 def _command(tool: str, value_options: str, verbs: str) -> str:
     """`tool`, any options before the subcommand (those in `value_options` take a value), then `verbs`."""
-    return rf"\b{tool}\b(?:\s+(?:(?:{value_options})\s+\S+|--?[\w-]+(?:=\S+)?))*\s+{verbs}"
+    return rf"\b{tool}\b(?:\s+(?:(?:{value_options})\s+{VALUE}|--?[\w-]+(?:=\S+)?))*\s+{verbs}"
 
 
 KUBE_OPTIONS = r"-n|--namespace|--context|--kube-context|--kubeconfig"
@@ -19,7 +22,12 @@ DEFAULT_ASK = {
         _command(r"(?:gh|glab)", r"-R|--repo", r"(?:pr|mr)\s+(?:create|merge)\b"),
         _command(r"(?:helm|werf)", KUBE_OPTIONS, r"(?:upgrade|install|converge|deploy)\b"),
         _command("kubectl", KUBE_OPTIONS, r"(?:apply|delete|rollout|scale|patch)\b"),
-        r"\b(npm|pnpm|yarn|cargo|twine|poetry|gem)\s+publish\b",
+        _command(r"(?:gh|glab)", r"-R|--repo", r"release\s+(?:create|upload|edit|delete)\b"),
+        r"\b(?:gh|glab)\s+api\b(?=.*\s(?:(?:-X|--method)[\s=]*(?:POST|PUT|PATCH|DELETE)\b"
+        r"|(?:-f|-F|--field|--raw-field|--input)\s))",
+        r"\b(npm|pnpm|yarn|cargo|twine|poetry|gem|uv)\s+publish\b",
+        r"\btwine\s+upload\b",
+        r"\b(?:docker|podman|buildah)\s+(?:image\s+)?push\b",
         r"\bdotnet\s+nuget\s+push\b",
     ],
     "tools": [

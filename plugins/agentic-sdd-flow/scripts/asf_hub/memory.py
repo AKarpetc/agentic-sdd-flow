@@ -116,6 +116,12 @@ DROP TRIGGER IF EXISTS records_tri_au;
 """
 
 
+def clean_reason(value: object) -> str:
+    """A journal reason: one line, no credentials, at most 300 characters."""
+    text = " ".join(str(value or "").split())
+    return "reason withheld: it looked like a secret" if redact.contains_secret(text) else redact.mask(text, 300)
+
+
 @functools.lru_cache(maxsize=1)
 def trigram_supported() -> bool:
     """True when this SQLite has the FTS5 trigram tokenizer."""
@@ -263,15 +269,17 @@ class Memory:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield self.db
+            self.db.execute("COMMIT")
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
-        self.db.execute("COMMIT")
 
     def journal(self, op: str, by: str, reason: str, *, batch: str = "", candidate_id: int | None = None,
                 record_id: int | None = None, target_id: int | None = None, before: dict | None = None,
                 after: dict | None = None) -> int:
-        """Writes one operation; the caller's transaction, if any, covers it."""
+        """Writes one operation with its reason cleaned of credentials; the caller's transaction, if any, covers it."""
+        reason = clean_reason(reason)
         cur = self.db.execute(
             "INSERT INTO ops (batch, op, candidate_id, record_id, target_id, before, after, reason, by, at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
