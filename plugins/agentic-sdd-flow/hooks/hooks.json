@@ -106,6 +106,12 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hub-deliver.py\"",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hub-wake.py\"",
+            "asyncRewake": true,
+            "timeout": 86400
           }
         ]
       }
