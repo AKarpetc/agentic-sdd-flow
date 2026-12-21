@@ -495,7 +495,7 @@ class Hub:
     def take_personal(self, name: str, kinds: tuple[str, ...], modes: tuple[str, ...] | None = None,
                       limit: int = READ_LIMIT) -> list[dict]:
         """Unread personal messages of these kinds and modes from other sessions, oldest first, marked read in the
-        same write; with nothing waiting it takes no write lock."""
+        same write; with nothing waiting it takes no write lock. Reading leaves the reader's last_seen alone."""
         if not self.count_personal(name, kinds, modes):
             return []
         name, modes = check_name(name), tuple(modes or MODES)
