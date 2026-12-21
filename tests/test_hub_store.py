@@ -88,7 +88,7 @@ class SchemaTest(HubTestCase):
 
     def test_messages_have_no_owner_notification_columns(self):
         cols = {r[1] for r in self.hub.db.execute("PRAGMA table_info(messages)")}
-        self.assertEqual(cols, {"id", "at", "sender", "recipient", "project", "kind", "text", "ref"})
+        self.assertEqual(cols, {"id", "at", "sender", "recipient", "project", "kind", "text", "ref", "mode"})
 
     def test_newer_schema_is_an_error(self):
         self.hub.db.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(len(store.MIGRATIONS) + 1),))
@@ -243,7 +243,7 @@ class MessagesTest(HubTestCase):
     def test_post_returns_stored_message(self):
         m = self.hub.post("a-claude", "  deploy failed ", kind="alert", project="acme", ref="ABC-1")
         self.assertEqual(m, {"id": 1, "at": "2026-12-18T10:00:00+00:00", "sender": "a-claude", "recipient": "all",
-                             "project": "acme", "kind": "alert", "text": "deploy failed", "ref": "ABC-1"})
+                             "project": "acme", "kind": "alert", "text": "deploy failed", "ref": "ABC-1", "mode": "queue"})
         self.assertEqual(self.hub.message(1), m)
         self.assertEqual(self.hub.last_id(), 1)
 
@@ -379,3 +379,63 @@ class LinesTest(HubTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeliveryTest(HubTestCase):
+    def test_post_stores_mode_and_rejects_unknown(self):
+        self.assertEqual(self.hub.post("a-claude", "hi", to="b-claude", kind="request", mode="steer")["mode"], "steer")
+        self.assertEqual(self.hub.post("a-claude", "hi", to="b-claude")["mode"], "queue")
+        with self.assertRaisesRegex(HubError, 'mode "now": one of queue, steer, interrupt'):
+            self.hub.post("a-claude", "hi", to="b-claude", mode="now")
+
+    def test_interrupt_only_from_a_human_session(self):
+        with self.assertRaisesRegex(HubError, "interrupt"):
+            self.hub.post("orch-claude", "stop", to="w-claude", kind="request", mode="interrupt")
+        self.hub.join("owner", "human")
+        self.assertEqual(self.hub.post("owner", "stop", to="w-claude", kind="request", mode="interrupt")["mode"],
+                         "interrupt")
+
+    def test_take_personal_filters_kinds_and_modes_and_marks_read_with_time(self):
+        q = self.hub.post("o-claude", "question", to="w-claude", kind="question", mode="steer")
+        self.hub.post("o-claude", "later", to="w-claude", kind="request", mode="queue")
+        self.hub.post("o-claude", "progress", to="w-claude", kind="update", mode="steer")
+        got = self.hub.take_personal("w-claude", ("question", "request"), ("steer", "interrupt"))
+        self.assertEqual([m["text"] for m in got], ["question"])
+        self.assertEqual(self.hub.receipt(q["id"]), [{"session": "w-claude", "at": self.clock().isoformat()}])
+        self.assertEqual([m["text"] for m in self.hub.take_personal("w-claude", ("question", "request"))], ["later"])
+        self.assertEqual(self.hub.take_personal("w-claude", ("question", "request")), [])
+
+    def test_take_personal_skips_own_and_broadcast_messages(self):
+        self.hub.join("w-claude", "claude")
+        self.hub.post("w-claude", "note to self", to="w-claude", kind="request")
+        self.hub.post("o-claude", "everyone", to="all", kind="alert")
+        self.assertEqual(self.hub.take_personal("w-claude", ("request", "alert")), [])
+
+    def test_receipt_lists_readers_with_time(self):
+        m = self.hub.post("o-claude", "for all", to="all", kind="alert")
+        self.hub.join("a-claude", "claude")
+        self.assertEqual(self.hub.receipt(m["id"]), [])
+        self.hub.read("a-claude")
+        self.assertEqual(self.hub.receipt(m["id"]), [])
+        m2 = self.hub.post("o-claude", "personal", to="a-claude", kind="request")
+        self.hub.read("a-claude")
+        self.assertEqual([r["session"] for r in self.hub.receipt(m2["id"])], ["a-claude"])
+        self.assertIsNotNone(self.hub.receipt(m2["id"])[0]["at"])
+
+    def test_schema_2_database_migrates_to_3(self):
+        import sqlite3
+        path = self.path.parent / "old.db"
+        db = sqlite3.connect(path)
+        db.execute(store.META)
+        for script in store.MIGRATIONS[:2]:
+            for statement in store._statements(script):
+                db.execute(statement)
+        db.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '2')")
+        db.execute("INSERT INTO messages (at, sender, recipient, kind, text) VALUES ('t', 'a', 'b', 'request', 'old')")
+        db.execute("INSERT INTO reads (session, message_id) VALUES ('b', 1)")
+        db.commit()
+        db.close()
+        h = Hub(path, clock=self.clock)
+        self.addCleanup(h.close)
+        self.assertEqual(h.message(1)["mode"], "queue")
+        self.assertEqual(h.receipt(1), [{"session": "b", "at": None}])

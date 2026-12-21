@@ -16,6 +16,7 @@ from pathlib import Path
 TOOLS = ("claude", "antigravity", "codex", "human", "other")
 KINDS = ("update", "question", "request", "done", "alert", "event")
 STATES = ("working", "blocked", "waiting", "idle", "done")
+MODES = ("queue", "steer", "interrupt")
 ALL, OWNER = "all", "owner"
 ONLINE, LOST = timedelta(minutes=15), timedelta(hours=2)
 DEFAULT_TTL, MAX_TTL = timedelta(hours=2), timedelta(days=7)
@@ -108,6 +109,10 @@ CREATE TABLE IF NOT EXISTS permissions (
     decided_at TEXT
 );
 CREATE INDEX IF NOT EXISTS permissions_state ON permissions (state);
+""",
+    """
+ALTER TABLE messages ADD COLUMN mode TEXT NOT NULL DEFAULT 'queue';
+ALTER TABLE reads ADD COLUMN at TEXT;
 """,
 ]
 
@@ -360,21 +365,30 @@ class Hub:
     # ---------- messages ----------
 
     def post(self, name: str, text: str, to: str | None = None, project: str | None = None,
-             kind: str | None = "update", ref: str | None = None) -> dict:
-        """Stores a message to a session or to `all` and returns it."""
+             kind: str | None = "update", ref: str | None = None, mode: str | None = "queue") -> dict:
+        """Stores a message to a session or to `all` and returns it.
+
+        `mode` says when a running session gets it: `queue` at the turn's edge, `steer` at its next tool call,
+        `interrupt` ends its turn — only from a human session."""
         name = check_name(name)
         to = ALL if not to or to == ALL else check_name(to, "recipient")
         kind = kind or "update"
         if kind not in KINDS:
             raise HubError(f'kind "{kind}": one of {", ".join(KINDS)}')
+        mode = mode or "queue"
+        if mode not in MODES:
+            raise HubError(f'mode "{mode}": one of {", ".join(MODES)}')
         text = str(text or "").strip()[:MAX_TEXT]
         if not text:
             raise HubError("the message text is empty")
         with self._tx() as db:
             self._ensure(db, name)
-            cur = db.execute("INSERT INTO messages (at, sender, recipient, project, kind, text, ref) "
-                             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                             (self._now(), name, to, _field(project, MAX_PROJECT), kind, text, _field(ref)))
+            if mode == "interrupt" and db.execute("SELECT tool FROM sessions WHERE name = ?",
+                                                  (name,)).fetchone()[0] != "human":
+                raise HubError("only a human session may interrupt another session's turn; use mode steer")
+            cur = db.execute("INSERT INTO messages (at, sender, recipient, project, kind, text, ref, mode) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                             (self._now(), name, to, _field(project, MAX_PROJECT), kind, text, _field(ref), mode))
             msg_id = cur.lastrowid
         return self.message(msg_id)
 
@@ -432,8 +446,8 @@ class Hub:
             else:
                 rows = db.execute(f"SELECT m.* FROM messages m WHERE {visible} AND m.sender != :me AND {unread}"
                                   f"{pfilter} ORDER BY m.id LIMIT {READ_LIMIT}", params).fetchall()
-            db.executemany("INSERT OR IGNORE INTO reads (session, message_id) VALUES (?, ?)",
-                           [(name, r["id"]) for r in rows if r["sender"] != name])
+            db.executemany("INSERT OR IGNORE INTO reads (session, message_id, at) VALUES (?, ?, ?)",
+                           [(name, r["id"], self._now()) for r in rows if r["sender"] != name])
         return {"personal_unread": personal, "messages": [dict(r) for r in rows]}
 
     def read_personal(self, name: str, kinds: tuple[str, ...] | None = None) -> list[dict]:
@@ -447,9 +461,29 @@ class Hub:
                               "(SELECT 1 FROM reads r WHERE r.session = ? AND r.message_id = m.id) "
                               f"AND m.kind IN ({marks}) ORDER BY m.id LIMIT {READ_LIMIT}",
                               (name, name, name, *kinds)).fetchall()
-            db.executemany("INSERT OR IGNORE INTO reads (session, message_id) VALUES (?, ?)",
-                           [(name, r["id"]) for r in rows])
+            db.executemany("INSERT OR IGNORE INTO reads (session, message_id, at) VALUES (?, ?, ?)",
+                           [(name, r["id"], self._now()) for r in rows])
         return [dict(r) for r in rows]
+
+    def take_personal(self, name: str, kinds: tuple[str, ...], modes: tuple[str, ...] | None = None) -> list[dict]:
+        """Unread personal messages of these kinds and modes from other sessions, marked read in the same write."""
+        name = check_name(name)
+        modes = tuple(modes or MODES)
+        with self._tx() as db:
+            rows = db.execute("SELECT m.* FROM messages m WHERE m.recipient = ? AND m.sender != ? AND NOT EXISTS "
+                              "(SELECT 1 FROM reads r WHERE r.session = ? AND r.message_id = m.id) "
+                              f"AND m.kind IN ({', '.join('?' * len(kinds))}) "
+                              f"AND m.mode IN ({', '.join('?' * len(modes))}) ORDER BY m.id LIMIT {READ_LIMIT}",
+                              (name, name, name, *kinds, *modes)).fetchall()
+            db.executemany("INSERT OR IGNORE INTO reads (session, message_id, at) VALUES (?, ?, ?)",
+                           [(name, r["id"], self._now()) for r in rows])
+        return [dict(r) for r in rows]
+
+    def receipt(self, msg_id: int) -> list[dict]:
+        """Who has read the message and when (None for reads recorded before read times were kept)."""
+        return [{"session": r["session"], "at": r["at"]} for r in
+                self.db.execute("SELECT session, at FROM reads WHERE message_id = ? ORDER BY at, session",
+                                (int(msg_id),))]
 
     # ---------- locks ----------
 
