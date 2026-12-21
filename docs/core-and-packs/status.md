@@ -123,6 +123,13 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-21) — core 0.8.2
+
+- Antigravity workers run over `agy acp`: the supervisor drives the session in `auto` mode, puts the current step in the hub status and the token usage on the run (`runs.usage`), and resumes a finished worker with `session/load`.
+- The gate (`scripts/agy-gate.py`, a `PreToolUse` hook loaded with `--add-dir`) makes agy ask before a push, merge, MR/PR create or merge, deploy, package publish or a writing MCP tool; `orchestration.tools.antigravity.ask` replaces the patterns. A request is never refused on its own: it goes to Telegram with Allow and Deny buttons and to the launching session (`hub_permit`, `asf-hub permit`, `asf-hub permits`); the first answer wins, a request of a dead worker becomes `gone`.
+- The hub bot takes its password as a plain message, needs none without `ASF_BOT_PASSWORD`, runs an action sent while locked once the password follows within 10 minutes, and keeps polling past a failed Telegram call.
+- Hub schema 2 (`runs.usage`, `permissions`): sessions and bots on an older plugin report "update the plugin" until updated and restarted.
+
 ## Done (2026-12-21) — core 0.8.1
 
 - `asf-hub bot chats` finds the chat id with only the token set; a bad bot setting prints one error line. The launchd agent from `asf-hub bot install` runs the marketplace checkout, whose path survives plugin updates.
