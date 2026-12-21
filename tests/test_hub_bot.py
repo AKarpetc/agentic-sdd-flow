@@ -437,7 +437,7 @@ class OrchestratorProfileTest(unittest.TestCase):
 
     def test_the_launch_command_names_the_session_and_turns_on_remote_control(self):
         argv = orchestrator.session_argv("/bin/claude")
-        self.assertEqual(argv[-4:], ["-n", "orchestrator", "--remote-control", "orchestrator"])
+        self.assertEqual(argv[-5:-1], ["-n", "orchestrator", "--remote-control", "orchestrator"])
         self.assertIn("--strict-mcp-config", argv)
         self.assertNotIn("--dangerously-skip-permissions", argv)
 
@@ -453,6 +453,13 @@ class OrchestratorProfileTest(unittest.TestCase):
         self.assertIn("export ASF_HUB_WAKE=1\n", script)
         self.assertIn("export ASF_HUB_SESSION=orchestrator-acme\n", script)
 
+    def test_the_session_opens_with_a_status_turn_so_the_wake_hook_is_armed(self):
+        self.assertEqual(orchestrator.session_argv("/bin/claude")[-1], "status")
+
+    def test_role_answers_hub_state_questions_and_relays_the_rest(self):
+        self.assertIn("A question from a session about the hub's state", orchestrator.ROLE)
+        self.assertIn("answer the session only with the owner's words", orchestrator.ROLE)
+
     def test_role_says_messages_arrive_on_their_own(self):
         self.assertIn("arrive on their own", orchestrator.ROLE)
         self.assertIn("asf-hub wait", orchestrator.ROLE)
@@ -466,7 +473,7 @@ class OrchestratorProfileTest(unittest.TestCase):
             mcp = json.loads((directory / ".mcp.json").read_text(encoding="utf-8"))
             self.assertEqual(mcp["mcpServers"]["asf-hub"]["env"]["ASF_HUB_SESSION"], "orchestrator-acme")
             self.assertIn("/work/Acme", (directory / "CLAUDE.md").read_text(encoding="utf-8"))
-        self.assertEqual(orchestrator.session_argv("claude", "orchestrator-acme")[-1], "orchestrator-acme")
+        self.assertEqual(orchestrator.session_argv("claude", "orchestrator-acme")[-2], "orchestrator-acme")
 
     def test_a_running_orchestrator_is_not_launched_twice(self):
         with tempfile.TemporaryDirectory() as tmp:
