@@ -201,8 +201,27 @@ def _result(ok: bool, output: str) -> str:
     return found.group(0) if found else " ".join(str(output or "").split())[:200]
 
 
+NO_LINK = "exited 0 without a link: a failure inside a pipeline looks the same"
+
+
+def _row(h: Hub, key: str | None, call_id: str | None) -> dict | None:
+    for column, value in (("call_id", call_id), ("key", key)):
+        row = h.db.execute(f"SELECT * FROM effects WHERE {column} = ? AND state = 'started'",  # noqa: S608
+                           (value,)).fetchone() if value else None
+        if row:
+            return dict(row)
+    return None
+
+
 def finish(h: Hub, key: str | None, ok: bool, output: str, call_id: str | None = None) -> None:
-    """A started call ends `done` with the first link of its output, or `failed`; found by its call id first."""
+    """A started call ends `done` with the first link of its output, or `failed`; found by its call id first.
+
+    A command that exits 0 without a link stays started, so its repeat asks for a check of the target."""
+    if ok and not URL_RE.search(output or ""):
+        row = _row(h, key, call_id)
+        if row and row["tool"] == "cli":
+            h.db.execute("UPDATE effects SET result = ? WHERE key = ?", (NO_LINK, row["key"]))
+            return
     values = ("done" if ok else "failed", _result(ok, output), h._now())
     if call_id and h.db.execute("UPDATE effects SET state = ?, result = ?, finished_at = ? "
                                 "WHERE call_id = ? AND state = 'started'", (*values, call_id)).rowcount:
@@ -250,7 +269,8 @@ def reason(out: dict) -> str:
             text += (" If that MR was closed and a new one is needed, ask your orchestrator or the owner to run "
                      f"asf-hub effect resolve {e['key']} absent.")
         return text
-    return (f"started at {local_time(e['started_at'], '%H:%M')} by {e['session']}, outcome unknown ({e['key']}). "
+    why = f" — {e['result']}" if e["result"] else ""
+    return (f"started at {local_time(e['started_at'], '%H:%M')} by {e['session']}, outcome unknown{why} ({e['key']}). "
             "Do not retry: ask your orchestrator or the owner to check the target and run "
             f"asf-hub effect resolve {e['key']} done|absent.")
 

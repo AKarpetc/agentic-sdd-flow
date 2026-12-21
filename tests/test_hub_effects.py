@@ -149,6 +149,20 @@ class ReviewLifecycleTest(LifecycleTest):
         effects.finish(self.hub, None, True, "https://x/12", call_id="toolu_1")
         self.assertEqual(effects.get(self.hub, self.eff["key"])["state"], "done")
 
+    def test_a_cli_mr_that_exits_0_without_a_link_stays_unknown(self):
+        cli = effects.classify("Bash", {"command": "glab mr create -s f/x -R acme/api | tee out.txt"}, "/w")
+        effects.begin(self.hub, cli, "w1", call_id="toolu_2")
+        effects.finish(self.hub, cli["key"], True, "", call_id="toolu_2")
+        again = effects.begin(self.hub, cli, "w1")
+        self.assertEqual(again["decision"], "unknown")
+        self.assertIn("without a link", effects.reason(again))
+
+    def test_a_cli_mr_with_its_link_is_done(self):
+        cli = effects.classify("Bash", {"command": "glab mr create -s f/x -R acme/api"}, "/w")
+        effects.begin(self.hub, cli, "w1")
+        effects.finish(self.hub, cli["key"], True, "https://git.example.com/acme/api/-/merge_requests/3\n")
+        self.assertEqual(effects.get(self.hub, cli["key"])["state"], "done")
+
     def test_a_stale_started_call_may_run_again(self):
         clock = [effects.datetime(2026, 12, 21, 10, 0, tzinfo=effects.timezone.utc)]
         self.hub.clock = lambda: clock[0]
