@@ -123,6 +123,13 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-21) — core 0.8.3
+
+- Delivery into a running session: the `hub-deliver.py` hook hands a hub session (`ASF_HUB_SESSION`) its personal `question`, `request`, `done` and `alert` messages — `steer` at the next tool call, `queue` with the next prompt or at `Stop`, `interrupt` (human senders only) ends the turn. `asf-hub tell` steers a running worker, `tell --now` and the bot's `/now` interrupt it.
+- Wake-up: the bot's orchestrator runs with `ASF_HUB_WAKE=1`; the `hub-wake.py` `Stop` hook (`asyncRewake`) waits on the hub without a model while it idles and wakes it on a personal `question`, `request`, `done`, `alert` or `event`. Workers and the owner's sessions are never woken.
+- Read receipts: `reads.at`, `asf-hub receipt <id>`, and `asf-hub team` shows whether a worker has read its last instruction.
+- Hub schema 3 (`messages.mode`, `reads.at`): sessions and bots on an older plugin report "update the plugin" until updated and restarted.
+
 ## Done (2026-12-21) — core 0.8.2
 
 - Antigravity workers run over `agy acp`: the supervisor drives the session in `auto` mode, puts the current step in the hub status and the token usage on the run (`runs.usage`), and resumes a finished worker with `session/load`.
