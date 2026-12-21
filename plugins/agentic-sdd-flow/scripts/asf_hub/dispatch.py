@@ -19,14 +19,13 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import acp, events, permits
+from . import acp, events, permits, tools
 from .store import CLAIM_TTL, OWNER, Hub, HubError, age_text, check_name, hub_dir, local_time
 
 TOOLS = ("claude", "antigravity")
 FORBIDDEN_FLAGS = ("--dangerously-skip-permissions", "bypassPermissions")
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = SCRIPTS_DIR.parent
-AGY_FALLBACK = str(Path.home() / ".gemini" / "bin" / "agy")
 NO_CONFIG = "no 'orchestration' block in .claude/agentic-sdd-flow.json — see docs/orchestrate.md"
 KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,40}\Z")
 CONVERSATION_RE = re.compile(r'"(?:session_id|conversation_id|sessionId)"\s*:\s*"([0-9a-fA-F-]{8,})"')
@@ -96,7 +95,7 @@ def _under(value: str | Path, root: Path) -> Path:
 def tool_command(tool: str, configured: str) -> str:
     """The configured command; `agy` off PATH falls back to the Antigravity home install."""
     if tool == "antigravity" and configured == "agy" and not shutil.which("agy"):
-        return AGY_FALLBACK
+        return str(tools.agy_home_bin() / "agy")
     return configured
 
 
