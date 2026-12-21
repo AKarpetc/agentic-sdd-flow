@@ -90,7 +90,7 @@ class CommandsTest(BotCase):
 
     def test_an_acting_command_needs_the_password_first(self):
         [reply] = self.say("/orch")
-        self.assertIn("/unlock", reply)
+        self.assertIn("send the password", reply)
         self.assertEqual(self.launched, [])
 
     def test_unlock_deletes_the_password_message_and_opens_a_window(self):
@@ -99,7 +99,7 @@ class CommandsTest(BotCase):
         self.assertIn(("deleteMessage", {"chat_id": OWNER_CHAT, "message_id": 7}), self.tg.calls)
         self.assertEqual(self.say("/orch"), ["orchestrator starting"])
         self.clock.tick(hours=5)
-        self.assertIn("/unlock", self.say("/orch")[0])
+        self.assertIn("send the password", self.say("/orch")[0])
 
     def test_five_wrong_passwords_lock_the_bot_for_an_hour(self):
         for _ in range(5):
@@ -108,9 +108,57 @@ class CommandsTest(BotCase):
         self.clock.tick(minutes=61)
         self.assertIn("unlocked", self.say("/unlock s3cret")[0])
 
-    def test_without_a_password_configured_acting_commands_stay_off(self):
+    def test_no_password_opens_acting_commands_to_the_owner_chat(self):
         self.bot.settings = bot.Settings(token="t", owner_chat=OWNER_CHAT, password="")
-        self.assertIn("ASF_BOT_PASSWORD", self.say("/unlock anything")[0])
+        self.assertEqual(self.say("/orch"), ["orchestrator starting"])
+        self.assertEqual(self.say("/orch", chat=222), ["closed"])
+
+
+class PlainPasswordTest(BotCase):
+    def deleted(self) -> int:
+        return sum(1 for m, _ in self.tg.calls if m == "deleteMessage")
+
+    def test_plain_password_unlocks_and_is_deleted(self):
+        [reply] = self.say("s3cret")
+        self.assertIn("unlocked", reply)
+        self.assertEqual(self.deleted(), 1)
+        self.assertEqual(self.say("/orch"), ["orchestrator starting"])
+
+    def test_wrong_plain_text_while_locked_counts_a_failure_and_is_deleted(self):
+        [reply] = self.say("hello")
+        self.assertIn("wrong password (1/5)", reply)
+        self.assertEqual(self.deleted(), 1)
+
+    def test_password_sent_while_unlocked_is_deleted_again(self):
+        self.say("s3cret")
+        self.say("s3cret")
+        self.assertEqual(self.deleted(), 2)
+
+    def test_text_while_unlocked_gets_help_and_stays(self):
+        self.say("s3cret")
+        [reply] = self.say("hello")
+        self.assertIn("/status", reply)
+        self.assertEqual(self.deleted(), 1)
+
+    def test_action_while_locked_runs_after_password(self):
+        self.say("/orch")
+        replies = self.say("s3cret")
+        self.assertEqual(self.launched, ["orch"])
+        self.assertIn("unlocked", replies[0])
+        self.assertEqual(replies[-1], "orchestrator starting")
+
+    def test_pending_action_older_than_10_min_is_dropped(self):
+        self.say("/orch")
+        self.clock.tick(minutes=11)
+        self.assertEqual(len(self.say("s3cret")), 1)
+        self.assertEqual(self.launched, [])
+
+    def test_pending_action_runs_once(self):
+        self.say("/orch")
+        self.say("s3cret")
+        self.bot._set("unlock_until", None)
+        self.say("s3cret")
+        self.assertEqual(self.launched, ["orch"])
 
     def test_the_offset_survives_a_restart_so_nothing_is_handled_twice(self):
         self.say("/status")

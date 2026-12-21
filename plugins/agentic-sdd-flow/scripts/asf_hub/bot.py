@@ -1,8 +1,9 @@
 """Hub bot: Telegram without a model — the brief, state notifications and guarded commands for the owner.
 
-Only the owner's chat is served. Reading (/status) needs nothing; acting (/orch, /stop, /tell) needs /unlock with
-ASF_BOT_PASSWORD: a 4-hour window ending by local midnight, an hour's lockout after five wrong passwords. The bot's
-offset, window and what it already notified live in the hub's meta table, so a restart neither repeats nor loses."""
+Only the owner's chat is served. Reading (/status) needs nothing; acting (/orch, /stop, /tell) needs ASF_BOT_PASSWORD
+sent as a plain message when one is set: a 4-hour window ending by local midnight, an hour's lockout after five wrong
+passwords; an action sent while locked runs once the password follows within 10 minutes. The bot's offset, window and
+what it already notified live in the hub's meta table, so a restart neither repeats nor loses."""
 from __future__ import annotations
 
 import hmac
@@ -26,10 +27,11 @@ WINDOW = timedelta(hours=4)
 LOCKOUT = timedelta(hours=1)
 MAX_FAILS = 5
 STRANGER_WINDOW = timedelta(hours=1)
+PENDING_TTL = timedelta(minutes=10)
 NOTIFY = {"blocked": "!", "waiting": "?", "done": "✓"}
 FAILED_RUNS = ("failed", "lost")
 HELP = ("/status — who needs you, who works, failed runs\n"
-        "/unlock <password> — open acting commands for 4 h (the message is deleted)\n"
+        "<password> — open acting commands for 4 h (the message is deleted)\n"
         "/lock — close them now\n"
         "/orch — start the orchestrator; talk to it in the Claude app (Remote Control)\n"
         "/tell <worker> <text> — an instruction to a worker\n"
@@ -172,6 +174,9 @@ class Bot:
         if chat != self.settings.owner_chat:
             self._stranger(chat)
             return
+        if not text.startswith("/"):
+            self._plain(msg, text)
+            return
         command, _, rest = text.partition(" ")
         command = command.split("@", 1)[0].lower()
         if command in ("/start", "/help"):
@@ -180,8 +185,8 @@ class Bot:
             self.send("\n".join(brief.lines(brief.collect(self.hub, self.settings.projects))))
         elif command == "/unlock":
             if rest:
-                self.api("deleteMessage", {"chat_id": chat, "message_id": msg.get("message_id")})
-            self.send(self._unlock(rest.strip()))
+                self._delete(msg)
+            self._password(rest.strip())
         elif command == "/lock":
             self._set("unlock_until", None)
             self.send("locked")
@@ -189,6 +194,38 @@ class Bot:
             self.send(self._act(command, rest.strip()))
         else:
             self.send("For a conversation open the orchestrator in the Claude app (/orch starts it).\n\n" + HELP)
+
+    def _delete(self, msg: dict) -> None:
+        self.api("deleteMessage", {"chat_id": self.settings.owner_chat, "message_id": msg.get("message_id")})
+
+    def _plain(self, msg: dict, text: str) -> None:
+        """Plain text is the password while locked; sent again while open it is only deleted."""
+        password = self.settings.password
+        if password and not self._unlocked():
+            self._delete(msg)
+            self._password(text)
+        elif password and hmac.compare_digest(text.encode("utf-8"), password.encode("utf-8")):
+            self._delete(msg)
+        else:
+            self.send("For a conversation open the orchestrator in the Claude app (/orch starts it).\n\n" + HELP)
+
+    def _password(self, password: str) -> None:
+        self.send(self._unlock(password))
+        if self._unlocked():
+            done = self._run_pending()
+            if done:
+                self.send(done)
+
+    def _run_pending(self) -> str | None:
+        """The action sent while locked, once, if it is at most 10 minutes old."""
+        raw = self._get("pending_action")
+        self._set("pending_action", None)
+        if not raw:
+            return None
+        pending = json.loads(raw)
+        if self.hub.clock() - datetime.fromisoformat(pending["at"]) > PENDING_TTL:
+            return None
+        return self._act(pending["command"], pending["rest"])
 
     def _stranger(self, chat: object) -> None:
         last = self._time(f"stranger:{chat}")
@@ -200,7 +237,7 @@ class Bot:
 
     def _unlock(self, password: str) -> str:
         if not self.settings.password:
-            return "acting commands are off: set ASF_BOT_PASSWORD in ~/.agentic-sdd-flow/.env"
+            return "no password is set: acting commands are open"
         now = self.hub.clock()
         lockout = self._time("lockout_until")
         if lockout and now < lockout:
@@ -219,12 +256,16 @@ class Bot:
         return f"unlocked until {until.astimezone():%H:%M}"
 
     def _unlocked(self) -> bool:
+        if not self.settings.password:
+            return True
         until = self._time("unlock_until")
         return bool(until) and self.hub.clock() < until
 
     def _act(self, command: str, rest: str) -> str:
         if not self._unlocked():
-            return f"send /unlock <password> first, then {command} again"
+            self._set("pending_action", json.dumps({"command": command, "rest": rest,
+                                                    "at": self.hub.clock().isoformat()}))
+            return f"send the password to run {command}"
         if command == "/orch":
             return self.launcher()
         worker, _, text = rest.partition(" ")
