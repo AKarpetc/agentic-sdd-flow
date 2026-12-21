@@ -6,6 +6,7 @@ the messages on stderr to wake the session."""
 from __future__ import annotations
 
 import os
+import signal
 import sys
 import time
 from datetime import timedelta
@@ -29,12 +30,18 @@ def main() -> int:
     except (HubError, OSError) as exc:
         print(f"hub-wake: {exc}", file=sys.stderr)
         return 0
+    state = hub_dir() / "state"
     try:
-        wake.claim_watcher(hub_dir() / "state", name, os.getpid())
+        wake.claim_watcher(state, name, os.getpid())
         deadline = hub.clock() + timedelta(seconds=wake.TIMEOUT_SECONDS - wake.MARGIN_SECONDS)
-        text = wake.watch(hub, name, deadline, sleep=time.sleep, clock=hub.clock)
+        text = wake.watch(hub, name, deadline, sleep=time.sleep, clock=hub.clock,
+                          before_take=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
+    except Exception as exc:  # noqa: BLE001 — the hook must never break the session
+        print(f"hub-wake: {exc}", file=sys.stderr)
+        return 0
     finally:
         hub.close()
+        wake.release_watcher(state, name, os.getpid())
     print(text, file=sys.stderr)
     return 2
 

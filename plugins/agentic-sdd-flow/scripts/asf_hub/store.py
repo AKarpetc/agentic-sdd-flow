@@ -465,15 +465,27 @@ class Hub:
                            [(name, r["id"], self._now()) for r in rows])
         return [dict(r) for r in rows]
 
-    def take_personal(self, name: str, kinds: tuple[str, ...], modes: tuple[str, ...] | None = None) -> list[dict]:
-        """Unread personal messages of these kinds and modes from other sessions, marked read in the same write."""
-        name = check_name(name)
-        modes = tuple(modes or MODES)
+    @staticmethod
+    def _personal_sql(what: str, kinds: tuple[str, ...], modes: tuple[str, ...]) -> str:
+        return (f"SELECT {what} FROM messages m WHERE m.recipient = ? AND m.sender != ? AND NOT EXISTS "
+                "(SELECT 1 FROM reads r WHERE r.session = ? AND r.message_id = m.id) "
+                f"AND m.kind IN ({', '.join('?' * len(kinds))}) AND m.mode IN ({', '.join('?' * len(modes))})")
+
+    def count_personal(self, name: str, kinds: tuple[str, ...], modes: tuple[str, ...] | None = None) -> int:
+        """How many unread personal messages of these kinds and modes are waiting; reads only."""
+        name, modes = check_name(name), tuple(modes or MODES)
+        return self.db.execute(self._personal_sql("COUNT(*)", kinds, modes),
+                               (name, name, name, *kinds, *modes)).fetchone()[0]
+
+    def take_personal(self, name: str, kinds: tuple[str, ...], modes: tuple[str, ...] | None = None,
+                      limit: int = READ_LIMIT) -> list[dict]:
+        """Unread personal messages of these kinds and modes from other sessions, oldest first, marked read in the
+        same write; with nothing waiting it takes no write lock."""
+        if not self.count_personal(name, kinds, modes):
+            return []
+        name, modes = check_name(name), tuple(modes or MODES)
         with self._tx() as db:
-            rows = db.execute("SELECT m.* FROM messages m WHERE m.recipient = ? AND m.sender != ? AND NOT EXISTS "
-                              "(SELECT 1 FROM reads r WHERE r.session = ? AND r.message_id = m.id) "
-                              f"AND m.kind IN ({', '.join('?' * len(kinds))}) "
-                              f"AND m.mode IN ({', '.join('?' * len(modes))}) ORDER BY m.id LIMIT {READ_LIMIT}",
+            rows = db.execute(self._personal_sql("m.*", kinds, modes) + f" ORDER BY m.id LIMIT {int(limit)}",
                               (name, name, name, *kinds, *modes)).fetchall()
             db.executemany("INSERT OR IGNORE INTO reads (session, message_id, at) VALUES (?, ?, ?)",
                            [(name, r["id"], self._now()) for r in rows])

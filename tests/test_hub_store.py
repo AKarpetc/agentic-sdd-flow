@@ -411,6 +411,16 @@ class DeliveryTest(HubTestCase):
         self.hub.post("o-claude", "everyone", to="all", kind="alert")
         self.assertEqual(self.hub.take_personal("w-claude", ("request", "alert")), [])
 
+    def test_take_personal_with_nothing_waiting_takes_no_write_lock(self):
+        import sqlite3
+        other = sqlite3.connect(self.path, timeout=0.1, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        try:
+            self.assertEqual(self.hub.take_personal("w-claude", ("request",)), [])
+        finally:
+            other.execute("ROLLBACK")
+
     def test_receipt_lists_readers_with_time(self):
         m = self.hub.post("o-claude", "for all", to="all", kind="alert")
         self.hub.join("a-claude", "claude")

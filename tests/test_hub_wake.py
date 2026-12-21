@@ -71,6 +71,7 @@ class WatchTest(unittest.TestCase):
         self.assertIn("done with ABC-2", text)
         self.assertEqual(self.slept, [wake.COALESCE])
 
+
     def test_deadline_returns_the_no_news_line(self):
         self.assertEqual(self.watch(hours=0.01), wake.NO_NEWS)
         self.assertTrue(all(s == wake.INTERVAL for s in self.slept))
@@ -78,11 +79,63 @@ class WatchTest(unittest.TestCase):
     def test_a_new_watcher_stops_the_previous_one(self):
         killed: list[tuple[int, int]] = []
         state = self.dir / "state"
-        wake.claim_watcher(state, ORCH, 101, kill=lambda pid, sig: killed.append((pid, sig)))
-        wake.claim_watcher(state, ORCH, 202, kill=lambda pid, sig: killed.append((pid, sig)))
+        wake.claim_watcher(state, ORCH, 101, kill=lambda pid, sig: killed.append((pid, sig)), is_watcher=lambda pid: True)
+        wake.claim_watcher(state, ORCH, 202, kill=lambda pid, sig: killed.append((pid, sig)), is_watcher=lambda pid: True)
         self.assertEqual(killed, [(101, signal.SIGTERM)])
-        wake.claim_watcher(state, ORCH, 303, kill=lambda pid, sig: (_ for _ in ()).throw(ProcessLookupError()))
+        wake.claim_watcher(state, ORCH, 303, kill=lambda pid, sig: (_ for _ in ()).throw(ProcessLookupError()),
+                           is_watcher=lambda pid: True)
         self.assertEqual((state / f"wake-{ORCH}.pid").read_text(encoding="utf-8"), "303")
+
+
+class ReviewFixTest(WatchTest):
+    def test_a_hub_error_is_retried_until_the_deadline(self):
+        from asf_hub.store import HubError
+        real, calls = self.hub.count_personal, []
+
+        def flaky(*a, **kw):
+            calls.append(1)
+            if len(calls) < 3:
+                raise HubError("database is busy, try again")
+            return real(*a, **kw)
+        self.hub.count_personal = flaky
+        self.hub.post("w1", "done", to=ORCH, kind="done")
+        self.assertIn("done from w1", self.watch())
+
+    def test_messages_stay_unread_until_the_moment_of_waking(self):
+        m = self.hub.post("w1", "finished", to=ORCH, kind="done")
+        seen: list[list] = []
+        real_sleep = self.sleep
+
+        def sleep(seconds: float) -> None:
+            seen.append(self.hub.receipt(m["id"]))
+            real_sleep(seconds)
+        text = wake.watch(self.hub, ORCH, T0 + timedelta(hours=1), sleep=sleep, clock=self.clock)
+        self.assertIn("finished", text)
+        self.assertEqual(seen, [[]])
+        self.assertEqual([r["session"] for r in self.hub.receipt(m["id"])], [ORCH])
+
+    def test_a_working_session_is_not_woken(self):
+        self.hub.join(ORCH, "claude")
+        self.hub.set_status(ORCH, "working")
+        self.hub.post("w1", "finished", to=ORCH, kind="done")
+        self.assertEqual(self.watch(hours=0.01), wake.NO_NEWS)
+        self.hub.set_status(ORCH, "idle")
+        self.assertIn("finished", self.watch())
+
+    def test_a_pid_that_is_not_a_watcher_is_never_killed(self):
+        killed: list[int] = []
+        state = self.dir / "state"
+        wake.claim_watcher(state, ORCH, 101, kill=lambda pid, sig: killed.append(pid), is_watcher=lambda pid: False)
+        wake.claim_watcher(state, ORCH, 202, kill=lambda pid, sig: killed.append(pid), is_watcher=lambda pid: False)
+        self.assertEqual(killed, [])
+
+    def test_release_removes_only_its_own_pid_file(self):
+        state = self.dir / "state"
+        wake.claim_watcher(state, ORCH, 101, kill=lambda pid, sig: None, is_watcher=lambda pid: False)
+        wake.release_watcher(state, ORCH, 999)
+        self.assertTrue((state / f"wake-{ORCH}.pid").exists())
+        wake.release_watcher(state, ORCH, 101)
+        self.assertFalse((state / f"wake-{ORCH}.pid").exists())
 
 
 class ScriptTest(unittest.TestCase):
@@ -109,7 +162,7 @@ class ScriptTest(unittest.TestCase):
         out = self.run_hook(ASF_HUB_SESSION=ORCH, ASF_HUB_WAKE="1")
         self.assertEqual(out.returncode, 2)
         self.assertIn("done from w1: finished ABC-1", out.stderr)
-        self.assertTrue((self.hub_dir / "state" / f"wake-{ORCH}.pid").is_file())
+        self.assertFalse((self.hub_dir / "state" / f"wake-{ORCH}.pid").exists())
 
     def test_script_on_a_newer_schema_exits_0(self):
         h = Hub(self.hub_dir / "hub.db")
