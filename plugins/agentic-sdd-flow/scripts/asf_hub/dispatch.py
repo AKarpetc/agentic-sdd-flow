@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import acp, events, permits, tools
+from . import acp, consolidate, events, permits, tools
 from .store import CLAIM_TTL, OWNER, Hub, HubError, age_text, check_name, hub_dir, local_time
 
 TOOLS = ("claude", "antigravity")
@@ -427,6 +427,10 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
     h.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = COALESCE(?, conversation) "
                  "WHERE id = ?", ("stopped" if stopped else "exited", code, _now(h), conversation_id(log), run_id))
     _finish(h, run, code, "stopped" if stopped else None)
+    try:
+        consolidate.spawn_if_pending()
+    except Exception as exc:  # noqa: BLE001 — memory upkeep must not change the run's outcome
+        print(f"memory consolidation not started: {exc}", file=sys.stderr)
     return code
 
 

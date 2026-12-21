@@ -228,3 +228,19 @@ def spawn_background(env: dict | None = None) -> None:
         log.flush()
         subprocess.Popen([sys.executable, str(script), "memory", "consolidate"], stdin=subprocess.DEVNULL,
                          stdout=log, stderr=log, start_new_session=True, env=env or dict(os.environ))
+
+
+def spawn_if_pending() -> bool:
+    """Starts a background pass when the memory exists and candidates wait; never from inside a pass."""
+    if os.environ.get("ASF_MEMORY_CONSOLIDATING") == "1":
+        return False
+    mem = Memory.open_existing()
+    if mem is None:
+        return False
+    try:
+        waiting = bool(mem.pending(1))
+    finally:
+        mem.close()
+    if waiting:
+        spawn_background()
+    return waiting
