@@ -82,6 +82,19 @@ class StepsTest(RelayCase):
         self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "ABC-7: WIP handoff 1")
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
+    def test_wip_commit_leaves_out_the_ticket_folder_inside_the_repository(self):
+        self.brief = self.repo / "temp" / "plans" / "orchestrate" / "ABC-7" / "brief.md"
+        self.brief.parent.mkdir(parents=True)
+        self.brief.write_text("# ABC-7\n", encoding="utf-8")
+        self.root = self.repo
+        run = self.launch()
+        link = relay.begin(self.hub, run)
+        link.handoff.write_text("## Done\n", encoding="utf-8")
+        (self.repo / "work.txt").write_text("w\n", encoding="utf-8")
+        relay.wip_commit(link)
+        committed = git(self.repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+        self.assertEqual(committed, ["work.txt"])
+
     def test_handoff_done_needs_the_handoff_ref_after_the_link_started(self):
         self.hub.post(self.wrun["name"], "old", to=ORCH, kind="done", ref=str(self.brief.parent / "handoff-1.md"))
         link = relay.begin(self.hub, self.wrun)

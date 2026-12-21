@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -99,10 +100,12 @@ def _wip_message(link: Link) -> str:
 def wip_commit(link: Link) -> str | None:
     """Commits whatever the worker left uncommitted; None when the tree is clean or the commit fails."""
     cwd = link.run["cwd"]
-    if not _git(cwd, "status", "--porcelain"):
+    spec = ["--", "."] + _outside_ticket(link.run)
+    if not _git(cwd, "status", "--porcelain", *spec):
         return None
     ident = [] if _git(cwd, "config", "user.email") else ["-c", "user.name=asf-hub", "-c", "user.email=asf-hub@localhost"]
-    if _git(cwd, "add", "-A") == "" and _git(cwd, "status", "--porcelain") == "":
+    _git(cwd, "add", "-A", *spec)
+    if not _git(cwd, "diff", "--cached", "--name-only"):
         return None
     try:
         out = subprocess.run(["git", "-C", cwd, *ident, "commit", "-q", "-m", _wip_message(link)],
@@ -110,6 +113,18 @@ def wip_commit(link: Link) -> str | None:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return _git(cwd, "rev-parse", "HEAD") if out.returncode == 0 else None
+
+
+def _outside_ticket(run: dict) -> list[str]:
+    """A pathspec that leaves out the ticket folder (briefs, handoffs, report) when it lies inside the repository."""
+    top = _git(run["cwd"], "rev-parse", "--show-toplevel")
+    if not top:
+        return []
+    try:
+        rel = Path(os.path.realpath(ticket_dir(run))).relative_to(os.path.realpath(top))
+    except ValueError:
+        return []
+    return [f":(exclude){rel.as_posix()}"]
 
 
 def _tail(path: Path, lines: int) -> str:
