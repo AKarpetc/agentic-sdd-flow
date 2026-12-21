@@ -1,0 +1,280 @@
+"""Hub bot: Telegram without a model — the brief, state notifications and guarded commands for the owner.
+
+Only the owner's chat is served. Reading (/status) needs nothing; acting (/orch, /stop, /tell) needs /unlock with
+ASF_BOT_PASSWORD: a 4-hour window ending by local midnight, an hour's lockout after five wrong passwords. The bot's
+offset, window and what it already notified live in the hub's meta table, so a restart neither repeats nor loses."""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import time
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from . import brief, dispatch
+from .store import OWNER, Hub, HubError, hub_dir
+
+API = "https://api.telegram.org"
+POLL_TIMEOUT = 25
+CHUNK = 4000
+WINDOW = timedelta(hours=4)
+LOCKOUT = timedelta(hours=1)
+MAX_FAILS = 5
+STRANGER_WINDOW = timedelta(hours=1)
+NOTIFY = {"blocked": "!", "waiting": "?", "done": "✓"}
+FAILED_RUNS = ("failed", "lost")
+HELP = ("/status — who needs you, who works, failed runs\n"
+        "/unlock <password> — open acting commands for 4 h (the message is deleted)\n"
+        "/lock — close them now\n"
+        "/orch — start the orchestrator; talk to it in the Claude app (Remote Control)\n"
+        "/tell <worker> <text> — an instruction to a worker\n"
+        "/stop <worker> — stop a worker")
+
+
+@dataclass
+class Settings:
+    token: str
+    owner_chat: int
+    password: str = ""
+
+
+def env_file() -> Path:
+    return hub_dir().parent / ".env"
+
+
+def _read_env(path: Path) -> dict[str, str]:
+    values = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        key, sep, value = line.strip().partition("=")
+        if sep and key and not key.startswith("#"):
+            values[key.strip()] = value.strip().strip("\"'")
+    return values
+
+
+def load_settings(path: Path | None = None) -> Settings:
+    """ASF_BOT_TOKEN, ASF_BOT_OWNER_CHAT, ASF_BOT_PASSWORD from the environment, else ~/.agentic-sdd-flow/.env."""
+    file_values = _read_env(path or env_file())
+
+    def value(key: str) -> str:
+        return os.environ.get(key) or file_values.get(key, "")
+
+    token = value("ASF_BOT_TOKEN")
+    if not token:
+        raise ValueError(f"ASF_BOT_TOKEN is not set: put the BotFather token in {path or env_file()}")
+    chat = value("ASF_BOT_OWNER_CHAT")
+    if not chat.lstrip("-").isdigit():
+        raise ValueError("ASF_BOT_OWNER_CHAT is not set: write to the bot, run `asf-hub bot chats`, put the id in .env")
+    return Settings(token=token, owner_chat=int(chat), password=value("ASF_BOT_PASSWORD"))
+
+
+class TelegramApi:
+    """Bot API calls over urllib; a reply with ok=false raises RuntimeError with Telegram's description."""
+
+    def __init__(self, token: str):
+        self.token = token
+
+    def __call__(self, method: str, params: dict) -> Any:
+        timeout = float(params.get("timeout", 0)) + 15
+        req = urllib.request.Request(f"{API}/bot{self.token}/{method}", data=json.dumps(params).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — a fixed https endpoint
+            data = json.loads(resp.read().decode("utf-8"))
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram {method}: {data.get('description', 'error')}")
+        return data.get("result")
+
+
+def _midnight(now: datetime) -> datetime:
+    local = now.astimezone()
+    return (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+class Bot:
+    def __init__(self, hub: Hub, settings: Settings, api: Callable[[str, dict], Any] | None = None,
+                 launcher: Callable[[], str] | None = None):
+        self.hub, self.settings = hub, settings
+        self.api = api or TelegramApi(settings.token)
+        self.launcher = launcher or (lambda: "no orchestrator launcher configured")
+        self.hub.join(OWNER, "human")
+
+    # ---------- state in the hub's meta table ----------
+
+    def _get(self, key: str) -> str | None:
+        row = self.hub.db.execute("SELECT value FROM meta WHERE key = ?", (f"bot:{key}",)).fetchone()
+        return row[0] if row else None
+
+    def _set(self, key: str, value: str | None) -> None:
+        if value is None:
+            self.hub.db.execute("DELETE FROM meta WHERE key = ?", (f"bot:{key}",))
+        else:
+            self.hub.db.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
+                                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (f"bot:{key}", value))
+
+    def _time(self, key: str) -> datetime | None:
+        raw = self._get(key)
+        return datetime.fromisoformat(raw) if raw else None
+
+    # ---------- Telegram ----------
+
+    def send(self, text: str) -> None:
+        for start in range(0, len(text), CHUNK):
+            self.api("sendMessage", {"chat_id": self.settings.owner_chat, "text": text[start:start + CHUNK]})
+
+    def poll_once(self, timeout: int = POLL_TIMEOUT) -> int:
+        """One getUpdates round, then notifications; returns how many updates it handled."""
+        offset = int(self._get("offset") or 0)
+        updates = self.api("getUpdates", {"offset": offset + 1, "timeout": timeout,
+                                          "allowed_updates": ["message"]}) or []
+        for update in updates:
+            try:
+                self.handle(update.get("message") or {})
+            except HubError as exc:
+                self.send(str(exc))
+            self._set("offset", str(update["update_id"]))
+        self.notify()
+        return len(updates)
+
+    # ---------- commands ----------
+
+    def handle(self, msg: dict) -> None:
+        chat = (msg.get("chat") or {}).get("id")
+        text = str(msg.get("text") or "").strip()
+        if chat != self.settings.owner_chat:
+            self._stranger(chat)
+            return
+        command, _, rest = text.partition(" ")
+        command = command.split("@", 1)[0].lower()
+        if command in ("/start", "/help"):
+            self.send(HELP)
+        elif command == "/status":
+            self.send("\n".join(brief.lines(brief.collect(self.hub))))
+        elif command == "/unlock":
+            if rest:
+                self.api("deleteMessage", {"chat_id": chat, "message_id": msg.get("message_id")})
+            self.send(self._unlock(rest.strip()))
+        elif command == "/lock":
+            self._set("unlock_until", None)
+            self.send("locked")
+        elif command in ("/orch", "/stop", "/tell"):
+            self.send(self._act(command, rest.strip()))
+        else:
+            self.send("For a conversation open the orchestrator in the Claude app (/orch starts it).\n\n" + HELP)
+
+    def _stranger(self, chat: object) -> None:
+        last = self._time(f"stranger:{chat}")
+        now = self.hub.clock()
+        if last and now - last < STRANGER_WINDOW:
+            return
+        self._set(f"stranger:{chat}", now.isoformat())
+        self.api("sendMessage", {"chat_id": chat, "text": "closed"})
+
+    def _unlock(self, password: str) -> str:
+        if not self.settings.password:
+            return "acting commands are off: set ASF_BOT_PASSWORD in ~/.agentic-sdd-flow/.env"
+        now = self.hub.clock()
+        lockout = self._time("lockout_until")
+        if lockout and now < lockout:
+            return f"locked after {MAX_FAILS} wrong passwords until {lockout.astimezone():%H:%M}"
+        if not hmac.compare_digest(password.encode("utf-8"), self.settings.password.encode("utf-8")):
+            fails = int(self._get("fails") or 0) + 1
+            if fails >= MAX_FAILS:
+                self._set("fails", "0")
+                self._set("lockout_until", (now + LOCKOUT).isoformat())
+                return f"wrong password; locked for {int(LOCKOUT.total_seconds() // 3600)} h"
+            self._set("fails", str(fails))
+            return f"wrong password ({fails}/{MAX_FAILS})"
+        until = min(now + WINDOW, _midnight(now))
+        self._set("fails", "0")
+        self._set("unlock_until", until.isoformat())
+        return f"unlocked until {until.astimezone():%H:%M}"
+
+    def _unlocked(self) -> bool:
+        until = self._time("unlock_until")
+        return bool(until) and self.hub.clock() < until
+
+    def _act(self, command: str, rest: str) -> str:
+        if not self._unlocked():
+            return f"send /unlock <password> first, then {command} again"
+        if command == "/orch":
+            return self.launcher()
+        worker, _, text = rest.partition(" ")
+        if not worker:
+            return f"{command} <worker>" + (" <text>" if command == "/tell" else "")
+        if command == "/stop":
+            row = dispatch.stop(self.hub, worker, OWNER)
+            return f"stopped {row['name']}"
+        out = dispatch.tell(self.hub, worker, OWNER, text)
+        return f"{worker}: " + ("request posted, read between steps" if out["how"] == "message"
+                                else "resuming its conversation")
+
+    # ---------- notifications ----------
+
+    def notify(self) -> None:
+        """One message with every session that turned blocked, waiting or done and every newly failed run."""
+        first = self._get("init") is None
+        lines = []
+        for s in self.hub.sessions():
+            if s["tool"] == "human":
+                continue
+            signature = f"{s['state']}|{s['status_at']}"
+            if self._get(f"seen:{s['name']}") == signature:
+                continue
+            self._set(f"seen:{s['name']}", signature)
+            mark = NOTIFY.get(s["state"])
+            if not first and mark:
+                status = f" — {s['status']}" if s["status"] and s["state"] != "done" else ""
+                lines.append(f"{mark} {s['name']} {s['state']}{status}")
+        for r in dispatch.runs(self.hub, limit=50):
+            if r["state"] not in FAILED_RUNS or self._get(f"run:{r['id']}"):
+                continue
+            self._set(f"run:{r['id']}", r["state"])
+            if not first:
+                code = f", code {r['exit_code']}" if r["exit_code"] is not None else ""
+                lines.append(f"✗ #{r['id']} {r['name']} {r['card']} {r['state']}{code}")
+        self._set("init", "1")
+        if lines:
+            self.send("\n".join(lines))
+
+
+def run_forever(bot: Bot, log: Callable[[str], None]) -> None:
+    """Polls until killed; a failed round is logged and retried after a pause."""
+    while True:
+        try:
+            bot.poll_once()
+        except Exception as exc:  # noqa: BLE001 — the loop must outlive a network or Telegram error
+            log(f"poll failed: {exc}")
+            time.sleep(5)
+
+
+LAUNCH_AGENT = "com.agentic-sdd-flow.hub-bot"
+
+
+def launch_agent_plist(core_root: Path) -> str:
+    """A launchd agent that keeps `asf-hub bot run` alive and logs beside the hub."""
+    log = hub_dir() / "bot.log"
+    args = ["/usr/bin/env", "python3", str(Path(core_root) / "scripts" / "asf-hub.py"), "bot", "run"]
+    items = "".join(f"\n    <string>{a}</string>" for a in args)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{LAUNCH_AGENT}</string>
+  <key>ProgramArguments</key>
+  <array>{items}
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"""

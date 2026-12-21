@@ -126,6 +126,34 @@ agy --mode auto [--model M] --output-format stream-json -p <prompt>
 the same conversation with the instruction. A worker whose log holds no conversation id cannot be resumed:
 start it again with `asf-hub dispatch`.
 
+## Telegram and the cheap orchestrator
+
+`asf-hub bot` serves the owner's Telegram chat without a model. Settings go in `~/.agentic-sdd-flow/.env`:
+
+```
+ASF_BOT_TOKEN=<token from @BotFather>
+ASF_BOT_OWNER_CHAT=<your chat id: write to the bot, then asf-hub bot chats>
+ASF_BOT_PASSWORD=<password for acting commands>
+```
+
+`asf-hub bot install` writes a launchd agent that keeps `asf-hub bot run` alive; `asf-hub bot once` handles one
+round. Other chats get "closed", at most once an hour.
+
+| Command | Needs `/unlock` | Does |
+|---|---|---|
+| `/status` | no | `asf-hub brief` |
+| `/unlock <password>` | — | acting commands for 4 h, until local midnight at the latest; the message is deleted; 5 wrong passwords lock it for an hour |
+| `/orch` | yes | starts the orchestrator in Terminal; talk to it in the Claude app, Remote Control `orchestrator` |
+| `/tell <worker> <text>` | yes | `asf-hub tell` from the owner |
+| `/stop <worker>` | yes | `asf-hub stop` from the owner |
+
+The bot sends one line when a session turns `blocked`, `waiting` or `done` and when a run fails, never the same
+state twice; its offset, window and what it sent live in the hub's `meta` table.
+
+The orchestrator runs from `~/.agentic-sdd-flow/orchestrator/` (written on every `/orch`): Haiku, `--strict-mcp-config`
+with the `asf-hub` server only, `ASF_HUB_SESSION=orchestrator`, `git push` and `git merge` denied, and a
+`CLAUDE.md` that sends "status" to `hub_brief`. Its state is in the hub, so `/clear` loses nothing.
+
 ## CLI reference
 
 Every command takes `--json` (machine-readable output) and `--as NAME` (your session; it updates your last-seen

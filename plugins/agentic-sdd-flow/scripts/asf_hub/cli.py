@@ -14,7 +14,7 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import brief, dispatch, importer, mcp, store, ui
+from . import bot, brief, dispatch, importer, mcp, orchestrator, store, ui
 from .store import Hub, HubBusy, HubError
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -279,6 +279,42 @@ def _ui(args: argparse.Namespace) -> int:
     return ui.serve(args.port, args.token or secrets.token_urlsafe(16), args.project)
 
 
+CORE_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _bot(args: argparse.Namespace) -> int:
+    if args.action == "install":
+        path = Path.home() / "Library" / "LaunchAgents" / f"{bot.LAUNCH_AGENT}.plist"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(bot.launch_agent_plist(CORE_ROOT), encoding="utf-8")
+        print(f"wrote {path}\nstart it: launchctl bootstrap gui/$(id -u) {path}")
+        return 0
+    settings = bot.load_settings()
+    if args.action == "chats":
+        for update in bot.TelegramApi(settings.token)("getUpdates", {"timeout": 0}) or []:
+            chat = (update.get("message") or {}).get("chat") or {}
+            print(f"{chat.get('id')}  {chat.get('username') or chat.get('title') or ''}")
+        return 0
+    hub = Hub()
+    try:
+        b = bot.Bot(hub, settings, launcher=lambda: orchestrator.launch(hub, CORE_ROOT))
+        if args.action == "once":
+            print(f"handled {b.poll_once(timeout=0)} updates")
+            return 0
+        bot.run_forever(b, lambda line: print(line, file=sys.stderr, flush=True))
+        return 0
+    finally:
+        hub.close()
+
+
+def register_bot(sub: argparse._SubParsersAction) -> None:
+    help_ = ("the Telegram bot without a model: bot run (poll forever), bot once, bot chats (find your chat id), "
+             "bot install (a launchd agent); settings in ~/.agentic-sdd-flow/.env")
+    c = sub.add_parser("bot", help=help_, description=help_)
+    c.add_argument("action", choices=("run", "once", "chats", "install"))
+    c.set_defaults(handler=_bot)
+
+
 def register_ui(sub: argparse._SubParsersAction) -> None:
     """The local page: sessions, runs, locks, the feed and a form to message sessions."""
     c = command(sub, "ui", "serve the hub page on 127.0.0.1 until Ctrl-C: ui [--port 8765] [--project P]", _ui)
@@ -353,6 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_dispatch(sub)
     register_ui(sub)
     register_import(sub)
+    register_bot(sub)
     return parser
 
 

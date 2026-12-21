@@ -1,0 +1,206 @@
+"""Hub bot: Telegram without a model — brief, notifications, guarded commands, the orchestrator launch."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
+from asf_hub import bot, orchestrator
+from asf_hub.store import Hub
+
+T0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+OWNER_CHAT = 111
+
+
+class Clock:
+    def __init__(self, at: datetime = T0):
+        self.at = at
+
+    def __call__(self) -> datetime:
+        return self.at
+
+    def tick(self, **kw) -> None:
+        self.at += timedelta(**kw)
+
+
+class FakeTelegram:
+    """Answers getUpdates from a queue and records every other call."""
+
+    def __init__(self):
+        self.queue: list[dict] = []
+        self.calls: list[tuple[str, dict]] = []
+        self.next_id = 1
+
+    def message(self, text: str, chat: int = OWNER_CHAT, message_id: int = 7) -> None:
+        self.queue.append({"update_id": self.next_id,
+                           "message": {"message_id": message_id, "chat": {"id": chat}, "text": text}})
+        self.next_id += 1
+
+    def __call__(self, method: str, params: dict):
+        if method == "getUpdates":
+            out = [u for u in self.queue if u["update_id"] >= params.get("offset", 0)]
+            self.queue = []
+            return out
+        self.calls.append((method, params))
+        return {"message_id": 99}
+
+    def sent(self) -> list[str]:
+        return [p["text"] for m, p in self.calls if m == "sendMessage"]
+
+
+class BotCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = patch.dict(os.environ, {"HOME": str(self.home), "ASF_HUB_DIR": str(self.home / "hub")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.clock = Clock()
+        self.hub = Hub(clock=self.clock)
+        self.addCleanup(self.hub.close)
+        self.tg = FakeTelegram()
+        self.launched: list[str] = []
+        self.bot = bot.Bot(self.hub, bot.Settings(token="t", owner_chat=OWNER_CHAT, password="s3cret"),
+                           api=self.tg, launcher=lambda: self.launched.append("orch") or "orchestrator starting")
+
+    def say(self, text: str, chat: int = OWNER_CHAT) -> list[str]:
+        before = len(self.tg.sent())
+        self.tg.message(text, chat)
+        self.bot.poll_once(timeout=0)
+        return self.tg.sent()[before:]
+
+
+class CommandsTest(BotCase):
+    def test_status_answers_with_the_hub_brief(self):
+        self.hub.join("w1", "claude")
+        self.hub.set_status("w1", state="blocked", status="needs permission")
+        [reply] = self.say("/status")
+        self.assertIn("w1 blocked", reply)
+
+    def test_a_stranger_gets_one_closed_answer_and_no_data(self):
+        self.hub.join("w1", "claude")
+        replies = self.say("/status", chat=222) + self.say("/status", chat=222)
+        self.assertEqual(replies, ["closed"])
+
+    def test_an_acting_command_needs_the_password_first(self):
+        [reply] = self.say("/orch")
+        self.assertIn("/unlock", reply)
+        self.assertEqual(self.launched, [])
+
+    def test_unlock_deletes_the_password_message_and_opens_a_window(self):
+        [reply] = self.say("/unlock s3cret")
+        self.assertIn("unlocked", reply)
+        self.assertIn(("deleteMessage", {"chat_id": OWNER_CHAT, "message_id": 7}), self.tg.calls)
+        self.assertEqual(self.say("/orch"), ["orchestrator starting"])
+        self.clock.tick(hours=5)
+        self.assertIn("/unlock", self.say("/orch")[0])
+
+    def test_five_wrong_passwords_lock_the_bot_for_an_hour(self):
+        for _ in range(5):
+            self.say("/unlock nope")
+        self.assertIn("locked", self.say("/unlock s3cret")[0])
+        self.clock.tick(minutes=61)
+        self.assertIn("unlocked", self.say("/unlock s3cret")[0])
+
+    def test_without_a_password_configured_acting_commands_stay_off(self):
+        self.bot.settings = bot.Settings(token="t", owner_chat=OWNER_CHAT, password="")
+        self.assertIn("ASF_BOT_PASSWORD", self.say("/unlock anything")[0])
+
+    def test_the_offset_survives_a_restart_so_nothing_is_handled_twice(self):
+        self.say("/status")
+        again = bot.Bot(self.hub, self.bot.settings, api=self.tg, launcher=lambda: "x")
+        self.tg.queue.append({"update_id": 1, "message": {"message_id": 1, "chat": {"id": OWNER_CHAT},
+                                                          "text": "/status"}})
+        before = len(self.tg.sent())
+        again.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent()[before:], [])
+
+
+class NotifyTest(BotCase):
+    def test_the_first_poll_learns_the_state_without_sending(self):
+        self.hub.join("w1", "claude")
+        self.hub.set_status("w1", state="blocked", status="x")
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent(), [])
+
+    def test_a_session_turning_blocked_waiting_or_done_is_sent_once(self):
+        self.hub.join("w1", "claude")
+        self.hub.set_status("w1", state="working")
+        self.bot.poll_once(timeout=0)
+        self.clock.tick(minutes=1)
+        self.hub.set_status("w1", state="blocked", status="Claude needs your permission to use Bash")
+        self.bot.poll_once(timeout=0)
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent(), ["! w1 blocked — Claude needs your permission to use Bash"])
+        self.clock.tick(minutes=1)
+        self.hub.set_status("w1", state="done", status="")
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent()[-1], "✓ w1 done")
+
+    def test_working_and_idle_are_not_sent(self):
+        self.hub.join("w1", "claude")
+        self.bot.poll_once(timeout=0)
+        self.hub.set_status("w1", state="working")
+        self.bot.poll_once(timeout=0)
+        self.hub.set_status("w1", state="idle")
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent(), [])
+
+
+class SettingsTest(unittest.TestCase):
+    def test_settings_come_from_the_environment_then_the_env_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("ASF_BOT_TOKEN=file-token\nASF_BOT_OWNER_CHAT=42\n# comment\n", encoding="utf-8")
+            with patch.dict(os.environ, {"ASF_BOT_PASSWORD": "pw"}, clear=True):
+                s = bot.load_settings(env_file)
+        self.assertEqual((s.token, s.owner_chat, s.password), ("file-token", 42, "pw"))
+
+    def test_a_missing_token_names_the_variable(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "ASF_BOT_TOKEN"):
+                bot.load_settings(Path(tmp) / ".env")
+
+
+class OrchestratorProfileTest(unittest.TestCase):
+    def test_the_profile_holds_only_the_hub_and_a_haiku_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            core = home / "core"
+            with patch.dict(os.environ, {"HOME": str(home)}):
+                directory = orchestrator.write_profile(core)
+            mcp = json.loads((directory / ".mcp.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(mcp["mcpServers"]), ["asf-hub"])
+            self.assertEqual(mcp["mcpServers"]["asf-hub"]["env"]["ASF_HUB_SESSION"], "orchestrator")
+            settings = json.loads((directory / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(settings["model"], "haiku")
+            self.assertIn("Bash(git push:*)", settings["permissions"]["deny"])
+            self.assertIn("hub_brief", (directory / "CLAUDE.md").read_text(encoding="utf-8"))
+
+    def test_the_launch_command_names_the_session_and_turns_on_remote_control(self):
+        argv = orchestrator.session_argv("/bin/claude")
+        self.assertEqual(argv[-4:], ["-n", "orchestrator", "--remote-control", "orchestrator"])
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertNotIn("--dangerously-skip-permissions", argv)
+
+    def test_a_running_orchestrator_is_not_launched_twice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = Hub(Path(tmp) / "hub.db")
+            self.addCleanup(hub.close)
+            hub.join("orchestrator", "claude")
+            hub.set_status("orchestrator", state="idle")
+            opened: list[list[str]] = []
+            with patch.dict(os.environ, {"HOME": tmp}):
+                reply = orchestrator.launch(hub, Path(tmp) / "core", runner=lambda argv: opened.append(argv))
+            self.assertIn("already running", reply)
+            self.assertEqual(opened, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

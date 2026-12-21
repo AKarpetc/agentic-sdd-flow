@@ -127,6 +127,34 @@ agy --mode auto [--model M] --output-format stream-json -p <prompt>
 Claude — продолжает тот же разговор с этим указанием. Воркера, в логе которого нет id разговора, продолжить
 нельзя: запустите его заново через `asf-hub dispatch`.
 
+## Telegram и дешёвый оркестратор
+
+`asf-hub bot` обслуживает Telegram-чат владельца без модели. Настройки — в `~/.agentic-sdd-flow/.env`:
+
+```
+ASF_BOT_TOKEN=<токен от @BotFather>
+ASF_BOT_OWNER_CHAT=<id вашего чата: напишите боту, затем asf-hub bot chats>
+ASF_BOT_PASSWORD=<пароль для действующих команд>
+```
+
+`asf-hub bot install` пишет агент launchd, который держит `asf-hub bot run`; `asf-hub bot once` — один круг.
+Чужим чатам бот отвечает «closed», не чаще раза в час.
+
+| Команда | Нужен `/unlock` | Что делает |
+|---|---|---|
+| `/status` | нет | `asf-hub brief` |
+| `/unlock <пароль>` | — | действующие команды на 4 ч, но не дольше местной полуночи; сообщение удаляется; 5 неверных паролей — блокировка на час |
+| `/orch` | да | запускает оркестратор в Terminal; разговор — в приложении Claude, Remote Control `orchestrator` |
+| `/tell <воркер> <текст>` | да | `asf-hub tell` от владельца |
+| `/stop <воркер>` | да | `asf-hub stop` от владельца |
+
+Бот присылает одну строку, когда сессия переходит в `blocked`, `waiting` или `done` и когда падает запуск, и не
+повторяет то же состояние; его offset, окно и отправленное хранятся в таблице `meta` хаба.
+
+Оркестратор работает из `~/.agentic-sdd-flow/orchestrator/` (пишется при каждом `/orch`): Haiku,
+`--strict-mcp-config` только с сервером `asf-hub`, `ASF_HUB_SESSION=orchestrator`, `git push` и `git merge`
+запрещены, `CLAUDE.md` отправляет «статус» в `hub_brief`. Его состояние — в хабе, `/clear` ничего не теряет.
+
 ## Справочник CLI
 
 Каждая команда принимает `--json` (машиночитаемый вывод) и `--as NAME` (ваша сессия; обновляет время, когда вас
