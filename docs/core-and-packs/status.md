@@ -123,6 +123,12 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-21) — core 0.8.4
+
+- One event model for worker logs: `asf_hub/events.py` reads Claude Code transcripts, `claude -p` logs and Antigravity ACP logs into `prompt`, `message`, `command`, `edit`, `read`, `tool`, `subagent`, `permission`, `usage`, `result`; `asf-hub events`, `team` shows the last action and tokens, the supervisor records `runs.usage` (`input`, `output`, `cacheRead`, `cacheWrite`) for both tools.
+- Side-effect receipts: in a hub session a repeated MR (keyed by project remote and source branch), comment or other write is refused by the `hub-effects.py` hook (Claude) and the gate (Antigravity); an unfinished one is "outcome unknown" for 15 min, a repeated comment is allowed after 24 h; `asf-hub effects`, `asf-hub effect resolve` (orchestrator or owner only).
+- Hub schema 4 (`effects`): sessions and bots on an older plugin report "update the plugin" until updated and restarted.
+
 ## Done (2026-12-21) — core 0.8.3
 
 - Delivery into a running session: the `hub-deliver.py` hook hands a hub session (`ASF_HUB_SESSION`) its personal `question`, `request`, `done` and `alert` messages — `steer` at the next tool call, `queue` with the next prompt or at `Stop`, `interrupt` (human senders only) ends the turn. `asf-hub tell` steers a running worker, `tell --now` and the bot's `/now` interrupt it.
