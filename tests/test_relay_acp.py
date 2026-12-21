@@ -56,18 +56,21 @@ class AcpRelayTest(RelayCase):
                           brief=self.brief, orch=self.orch, project_root=self.root, no_worktree=True)
         run = dispatch.dispatch(self.hub, p, spawner=FakeSpawner())
         self.commit("export.py")
-        scenario = self.scenario(usage=[900], wait_cancel=True)
+        scenario = self.scenario(usage=[900], wait_cancel=True, session="0a1b2c3d-4444-5555-6666")
         orch = asf_config.orchestration_config({"orchestration": {"relay": {"at": 0.7, "handoffTimeout": "5s"}}})
         successors = FakeSpawner(pid=6161)
         argv = [sys.executable, str(AGENT), "-p", "do the task"]
         original = os.environ.copy()
         os.environ.update({"FAKE_ACP_SCENARIO": str(scenario)})
         try:
-            code = dispatch.supervise(self.hub, run["id"], argv=argv, orch=orch, spawner=successors, poll=0.05)
+            cli_turns: list = []
+            code = dispatch.supervise(self.hub, run["id"], argv=argv, orch=orch, spawner=successors, poll=0.05,
+                                      relay_argv=lambda *a: cli_turns.append(a) or [sys.executable, "-c", "pass"])
         finally:
             os.environ.clear()
             os.environ.update(original)
         self.assertEqual(code, 0)
+        self.assertEqual(cli_turns, [], "the ACP handoff turn is the only one for an Antigravity worker")
         self.assertEqual(len(successors.calls), 1)
         handoff = self.brief.parent.parent / "ABC-8" / "handoff-1.md"
         self.assertTrue(handoff.exists())

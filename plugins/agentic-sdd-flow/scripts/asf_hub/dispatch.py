@@ -500,7 +500,7 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
                         relay.fallback_handoff(h, link, log)
             else:
                 code, share = _watch_claude(h, run, proc, log, out, settings, poll)
-            if share is not None and link and settings and run_row(h, run_id)["state"] != "stopped":
+            if not launch and share is not None and link and settings and run_row(h, run_id)["state"] != "stopped":
                 _handoff_turn(h, run_row(h, run_id), link, log, out, settings, relay_argv or claude_handoff_argv,
                               popen)
         finally:
