@@ -332,7 +332,7 @@ class Memory:
         except sqlite3.OperationalError:
             return []
 
-    def recall(self, query: str, scope: Scope, k: int = 8) -> list[dict]:
+    def recall(self, query: str, scope: Scope, k: int = 8, bump: bool = True) -> list[dict]:
         """The k best active records of the scope and the user: best position in the word or word-part index,
         times freshness, times confidence. A use is counted at most once an hour."""
         words = WORD_RE.findall(str(query or ""))
@@ -355,7 +355,8 @@ class Memory:
                 position[rid] = min(pos, position.get(rid, pos))
         now = self.clock()
         best = sorted(rows.values(), key=lambda r: -self._score(r, position[r["id"]], now))[:max(1, int(k))]
-        self._bump([r["id"] for r in best])
+        if bump:
+            self._bump([r["id"] for r in best])
         return best
 
     def _score(self, record: dict, position: int, now: datetime) -> float:
