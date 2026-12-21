@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -17,7 +18,7 @@ from typing import IO
 
 from . import gate, permits
 from .redact import mask
-from .store import MAX_STATUS, Hub, hub_dir
+from .store import MAX_STATUS, Hub, HubBusy, hub_dir
 
 GATE_SCRIPT = Path(__file__).resolve().parents[1] / "agy-gate.py"
 GATE_HOOK = "asf-worker-gate"
@@ -111,6 +112,11 @@ def split_argv(argv: list[str]) -> AcpLaunch:
     return out
 
 
+def _obj(value: object) -> dict:
+    """The value when it is a JSON object, else an empty one: the agent's input is not trusted to be well formed."""
+    return value if isinstance(value, dict) else {}
+
+
 class _Session:
     """One worker conversation: a reader thread feeds a queue, the supervisor's thread answers and writes the hub."""
 
@@ -171,7 +177,7 @@ class _Session:
     def handle(self, msg: dict) -> None:
         method = msg.get("method")
         if method == "session/update":
-            self._update((msg.get("params") or {}).get("update") or {})
+            self._update(_obj(_obj(msg.get("params")).get("update")))
         elif method == "session/request_permission" and "id" in msg:
             self._permission(msg)
         elif method and "id" in msg:
@@ -190,7 +196,7 @@ class _Session:
             what = f"{update.get('kind') or 'tool'}: {update.get('title') or update.get('name') or '?'}"
             self.h.set_status(self.run["name"], "working", mask(what, MAX_STATUS))
         elif kind == "usage_update":
-            turn = ((update.get("_meta") or {}).get("antigravity") or {}).get("turnUsage")
+            turn = _obj(_obj(update.get("_meta")).get("antigravity")).get("turnUsage")
             if isinstance(turn, dict):
                 self.store_usage(turn)
 
@@ -198,14 +204,18 @@ class _Session:
         self.h.db.execute("UPDATE runs SET usage = ? WHERE id = ?", (json.dumps(usage), self.run["id"]))
 
     def _permission(self, msg: dict) -> None:
-        params = msg.get("params") or {}
-        call = params.get("toolCall") or {}
-        trigger = (((params.get("_meta") or {}).get("antigravity") or {}).get("autoReview") or {}).get("trigger") or {}
+        params = _obj(msg.get("params"))
+        call = _obj(params.get("toolCall"))
+        trigger = _obj(_obj(_obj(_obj(params.get("_meta")).get("antigravity")).get("autoReview")).get("trigger"))
         perm = permits.ask(self.h, self.run, str(call.get("title") or call.get("name") or ""),
                            reason=str(trigger.get("detail") or ""),
                            detail=json.dumps(call.get("rawInput") or {}, ensure_ascii=False))
         while True:
-            state = permits.get(self.h, perm["id"])["state"]
+            try:
+                state = permits.get(self.h, perm["id"])["state"]
+            except HubBusy:
+                time.sleep(self.poll)
+                continue
             if state != "pending":
                 break
             try:

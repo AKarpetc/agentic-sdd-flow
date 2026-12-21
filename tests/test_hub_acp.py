@@ -127,6 +127,17 @@ class DriveTest(unittest.TestCase):
         self.drive({"session": "s-42"})
         self.assertEqual(self.hub.db.execute("SELECT conversation FROM runs").fetchone()[0], "s-42")
 
+    def test_malformed_params_from_the_agent_do_not_crash_the_supervisor(self):
+        sent: list[dict] = []
+        session = acp._Session(self.hub, self.wrun, None, open(os.devnull, "w", encoding="utf-8"), poll=0.01)
+        self.addCleanup(session.log.close)
+        session.send = sent.append
+        session.handle({"jsonrpc": "2.0", "method": "session/update", "params": "not an object"})
+        session.handle({"jsonrpc": "2.0", "method": "session/update", "params": {"update": ["x"]}})
+        session.inbox.put(None)
+        session.handle({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission", "params": "x"})
+        self.assertEqual(permits.pending(self.hub), [])
+
     def test_tool_call_updates_status_at_most_once_a_minute(self):
         self.drive({"updates": [{"sessionUpdate": "tool_call", "kind": "edit", "title": "File a.py"},
                                 {"sessionUpdate": "tool_call", "kind": "execute", "title": "pytest"}]})
