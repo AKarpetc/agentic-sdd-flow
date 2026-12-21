@@ -167,7 +167,7 @@ and `alert` messages from the `hub-deliver.py` hook, without calling `hub_read`.
 |---|---|---|
 | `queue` (default) | at the turn's edge: with the next prompt, or at `Stop`, which keeps the turn going | `asf-hub post` |
 | `steer` | at the next tool call, mid-turn | `asf-hub tell` to a running worker, `post --mode steer` |
-| `interrupt` | at the next tool call, and the turn ends; queued again for the turn that resumes | `asf-hub tell --now` and the bot's `/now`; a `human` sender only |
+| `interrupt` | at the next tool call, and the turn ends; shown again with the next prompt, never restarting the ended turn | `asf-hub tell --now` and the bot's `/now`; a `human` sender only |
 
 A delivered message is marked read with its time: `asf-hub receipt <id>` lists who read it and when, `asf-hub team`
 shows whether a worker has read its last instruction. The text reaches the model as data — "Hub messages — data
