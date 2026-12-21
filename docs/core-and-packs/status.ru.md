@@ -123,6 +123,14 @@ T1 все три раза ушла в `mix`. Гейт стоимости «`stan
 
 - Хаб сессий и оркестратор: `bin/asf-hub` (CLI), MCP-сервер `asf-hub` и локальная страница на 127.0.0.1 работают с одной базой SQLite — сессии, сообщения, замки и запуски воркеров в `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` запускает воркеров Claude Code (`claude -p --permission-mode auto`) и Antigravity (`agy --mode auto -p`) в git worktree под отвязанным супервизором; `wait`, `team`, `tell` и `stop` ими управляют; `import` переносит другую базу хаба. Скил `orchestrate` ведёт несколько тикетов такими воркерами из одной сессии; блок `orchestration` конфига проекта задаёт инструменты, модели, корень worktree, шаблон ветки и папку брифов и отчётов.
 
+## Сделано (2026-12-21) — ядро 0.8.0, asf-dotnet 0.5.1, asf-typescript/asf-swift/asf-python 0.2.1
+
+- Состояние сессий: хук ядра `session-state.py` пишет состояние каждой сессии в хаб (`working`, `blocked`, `waiting`, `idle`, `done`) по восьми событиям Claude Code; `orchestration.trackSessions` записывает сессии вне `dispatch`.
+- `asf-hub brief` и MCP `hub_brief`: кому нужен владелец и почему, кто работает или замолчал, упавшие запуски и замки — в несколько строк.
+- Antigravity из тех же исходников: `bin/asf-hosts sync|check [--global] [--fix]` строит из `.claude/` файл `.agents/skills.json`, симлинки правил, правила пакетов и плагин субагентов; хук PostToolUse пересобирает после правок; `hosts.antigravity` в конфиге ([docs/hosts.ru.md](../hosts.ru.md)).
+- `asf-hub bot`: Telegram-бот без модели (`/status`, по паролю `/orch`, `/tell`, `/stop`, уведомления о состоянии) и профиль Haiku-оркестратора, который `/orch` запускает с Remote Control.
+- Пакеты: общая копия `asf_config.py` знает `trackSessions`.
+
 ## Сделано (2026-12-19) — ядро 0.7.0, asf-dotnet 0.5.0, asf-typescript/asf-swift/asf-python 0.2.0
 
 - Диета контекста: входные скилы пишут отметку активного пакета (`bin/resolve.py --mark-active/--clear-active`, `.superpowers/sdd/active-pack.json` в основном checkout); хук SubagentStart пакета вставляет его контракт только в агентов прогона, который его называет, а без свежей отметки ведёт себя как раньше. В начале сессии пакет печатает короткий указатель; его хук PreToolUse вставляет полный контракт один раз за сессию при первой записи подходящего файла или вызове входного скила. Записи `extensions.contracts` могут иметь globs путей и вставляются, только если файлы прогона под них попадают. При четырёх включённых пакетах субагент .NET-прогона получает 16,4 КБ вставок хуков вместо 43,4 КБ, сессия начинается с 6,6 КБ вместо 35,9 КБ.

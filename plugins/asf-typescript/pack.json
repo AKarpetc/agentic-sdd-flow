@@ -1,6 +1,6 @@
 {
   "name": "asf-typescript",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "language": "typescript",
   "detect": ["package.json", "tsconfig.json"],
   "projectMarkers": ["package.json"],
