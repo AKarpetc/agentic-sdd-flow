@@ -102,7 +102,7 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
     def undo(args: argparse.Namespace) -> int:
         mem = memory.Memory()
         try:
-            out = mem.undo(args.op_id, getattr(args, "as_", None) or "cli", owner=_owner(args))
+            out = mem.undo(args.op_id, getattr(args, "as_", None) or "cli", owner=_owner(args), force=args.force)
         finally:
             mem.close()
         emit(args, out, [f"undone #{out['undone']}: records {', '.join(map(str, out['records']))}"], "")
@@ -137,7 +137,8 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
     c.add_argument("--background", action="store_true")
     c = command(msub, "ops", "ops [--limit 50]: the journal, newest first", ops)
     c.add_argument("--limit", type=int, default=50)
-    c = command(msub, "undo", "undo <op-id>; owner records only --as owner", undo)
+    c = command(msub, "undo", "undo <op-id> [--force]; owner records only --as owner", undo)
     c.add_argument("op_id", type=int)
+    c.add_argument("--force", action="store_true", help="undo even when a later operation changed the records")
     c = command(msub, "context", "context [--repo R]: the block a session starts with", context)
     c.add_argument("--repo")

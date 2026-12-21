@@ -194,7 +194,7 @@ class Server:
         record_id = args.get("id")
         if not isinstance(record_id, int):
             raise ToolError("memory_forget needs an integer 'id'")
-        rec = mem.forget(record_id, _str(args, "reason", True) or "", self.default_name or "agent")
+        rec = mem.forget(record_id, _str(args, "reason", True) or "", self.default_name or "agent", scope=scope)
         return f"[m:{rec['id']}] archived"
 
     def _name(self, args: dict) -> str:

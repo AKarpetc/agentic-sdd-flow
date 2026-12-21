@@ -15,10 +15,16 @@ def mask(text: str, limit: int = 200) -> str:
                            URL_CREDENTIALS_RE.sub("***", text))
     return masked[:limit]
 
-TOKEN_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}"
-                      r"|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})"
-                      r"|\bBearer\s+[A-Za-z0-9._~+/=-]{20,}"
-                      r"|(?i:\b(password|passwd|token|secret|api[_-]?key)\s*[=:]\s*\S+)")
+
+KEY_WORDS = r"(?:password|passwd|pwd|token|secret|api[_-]?key|private[_-]?key|access[_-]?key)"
+TOKEN_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|xox[abp]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    r"|\b(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]{12,}"
+    rf"|(?i:[A-Za-z0-9_]*{KEY_WORDS}[A-Za-z0-9_]*\s*=\s*[\"']?[^\s\"']{{3,}})"
+    rf"|(?i:[A-Za-z0-9_]*{KEY_WORDS}[A-Za-z0-9_]*\s*:\s*[\"']?(?=[^\s\"']*[0-9!@#$%^&*+/=])[^\s\"']{{6,}})")
 
 
 def contains_secret(text: str) -> bool:

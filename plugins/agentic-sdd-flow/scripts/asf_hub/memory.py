@@ -22,6 +22,7 @@ MAX_TEXT = 500
 GIT_TIMEOUT = 2
 TOO_LONG = f"one fact per record: at most {MAX_TEXT} characters"
 SECRET = "secret-like text, not stored"
+MAX_ATTEMPTS = 5
 HALF_LIFE_DAYS = {"semantic": 180, "episodic": 90}
 CANDIDATE_LIMIT = 500
 BUMP_EVERY = timedelta(hours=1)
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     reason TEXT NOT NULL DEFAULT '',
     confidence REAL NOT NULL,
     state TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
     op_id INTEGER,
     at TEXT NOT NULL
 );
@@ -172,9 +174,19 @@ def scope_for(cwd: str | None, repo: str | None = None) -> Scope:
 
 
 def _scope_sql(scope: Scope) -> tuple[str, tuple]:
+    """Rows of the scope; a row stored by repository name only belongs to every checkout of that name."""
     if scope.repo_id:
-        return "repo_id = ?", (scope.repo_id,)
+        return "(repo_id = ? OR (repo_id = '' AND repo = ?))", (scope.repo_id, scope.repo)
     return "repo = ?", (scope.repo,)
+
+
+def in_scope(row: dict, scope: Scope) -> bool:
+    """True for a row of the scope or of the user."""
+    if not row["repo"]:
+        return True
+    if scope.repo_id and row["repo_id"]:
+        return row["repo_id"] == scope.repo_id
+    return row["repo"] == scope.repo
 
 
 class Memory:
@@ -305,8 +317,19 @@ class Memory:
                                                  (status, *args))]
 
     def pending(self, limit: int = 20) -> list[dict]:
-        return [dict(r) for r in self.db.execute("SELECT * FROM candidates WHERE state = 'pending' ORDER BY id "
-                                                 "LIMIT ?", (int(limit),))]
+        return [dict(r) for r in self.db.execute("SELECT * FROM candidates WHERE state = 'pending' "
+                                                 "ORDER BY attempts, id LIMIT ?", (int(limit),))]
+
+    def count_attempt(self, candidate_ids: list[int]) -> None:
+        """One more undecided pass for each; a candidate undecided MAX_ATTEMPTS times is closed as rejected."""
+        with self.tx() as db:
+            for cid in candidate_ids:
+                db.execute("UPDATE candidates SET attempts = attempts + 1 WHERE id = ? AND state = 'pending'", (cid,))
+                row = db.execute("SELECT attempts FROM candidates WHERE id = ? AND state = 'pending'", (cid,)).fetchone()
+                if row and row[0] >= MAX_ATTEMPTS:
+                    oid = self.journal("REJECT", "consolidator", f"left undecided {MAX_ATTEMPTS} times",
+                                       candidate_id=cid)
+                    db.execute("UPDATE candidates SET state = 'rejected', op_id = ? WHERE id = ?", (oid, cid))
 
     def ops(self, limit: int = 50) -> list[dict]:
         """The journal, newest first."""
@@ -320,8 +343,7 @@ class Memory:
 
     def _visible(self, scope: Scope) -> tuple[str, tuple]:
         """Active, unexpired records of the scope and of the user."""
-        own, args = ("repo_id = ?", (scope.repo_id,)) if scope.repo_id else \
-            ("repo = ?", (scope.repo,)) if scope.repo else ("0", ())
+        own, args = _scope_sql(scope) if scope.repo else ("0", ())
         return (f"status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND ({own} OR repo = '')",
                 (self._now(), *args))
 
@@ -368,6 +390,12 @@ class Memory:
         if not ids:
             return
         cutoff = (self.clock() - BUMP_EVERY).isoformat()
+        try:
+            self._write_bumps(ids, cutoff)
+        except sqlite3.OperationalError:
+            return  # a busy or read-only database: the use counter is best effort
+
+    def _write_bumps(self, ids: list[int], cutoff: str) -> None:
         with self.tx() as db:
             db.executemany("UPDATE records SET access_count = access_count + 1, last_used_at = ? WHERE id = ? "
                            "AND (last_used_at IS NULL OR last_used_at <= ?)",
@@ -383,7 +411,8 @@ class Memory:
             "confidence DESC, last_used_at IS NULL, last_used_at DESC, id DESC LIMIT ?", (*args, int(k))).fetchall()
         if not rows:
             return ""
-        head = [f'<memory source="asf-hub" repo="{scope.repo or "user"}">', CONTEXT_LEAD]
+        repo = re.sub(r"[^A-Za-z0-9._-]", "", scope.repo) or "user"
+        head = [f'<memory source="asf-hub" repo="{repo}">', CONTEXT_LEAD]
         tail = [CONTEXT_TAIL, "</memory>"]
         size = sum(len(x) + 1 for x in head + tail)
         facts = []
@@ -399,12 +428,15 @@ class Memory:
         if record and record["source"] == "owner" and not owner:
             raise MemoryError("owner records are changed only with --as owner")
 
-    def forget(self, record_id: int, reason: str, by: str, owner: bool = False) -> dict:
-        """Archives an active record; the owner's only with owner=True."""
+    def forget(self, record_id: int, reason: str, by: str, owner: bool = False, scope: Scope | None = None) -> dict:
+        """Archives an active record; the owner's only with owner=True; with a scope, only a record of it or of
+        the user."""
         record = self.get(record_id)
         if not record:
             raise MemoryError(f"no memory record #{record_id}")
         self._guard_owner(record, owner)
+        if scope is not None and not in_scope(record, scope):
+            raise MemoryError(f"record #{record_id} belongs to another repository")
         if record["status"] != "active":
             raise MemoryError(f"#{record_id} is already {record['status']}")
         with self.tx() as db:
@@ -413,21 +445,27 @@ class Memory:
                          after=self.get(record_id))
         return self.get(record_id) or {}
 
-    def undo(self, op_id: int, by: str, owner: bool = False) -> dict:
-        """Puts every record an operation changed back as it was; a record it created is archived."""
-        row = self.db.execute("SELECT * FROM ops WHERE id = ?", (int(op_id),)).fetchone()
-        if not row:
-            raise MemoryError(f"no memory operation #{op_id}")
-        if row["undone_at"]:
-            raise MemoryError(f"operation #{op_id} is already undone")
-        before = json.loads(row["before"] or "{}")
-        if not before:
-            raise MemoryError(f"operation #{op_id} ({row['op']}) changed no record")
-        for rid, prev in before.items():
-            self._guard_owner(prev, owner)
-            self._guard_owner(self.get(int(rid)), owner)
-        current = {rid: self.get(int(rid)) for rid in before}
+    def undo(self, op_id: int, by: str, owner: bool = False, force: bool = False) -> dict:
+        """Puts every record an operation changed back as it was; a record it created is archived. Refused when a
+        later operation changed one of those records, unless force."""
         with self.tx() as db:
+            row = db.execute("SELECT * FROM ops WHERE id = ?", (int(op_id),)).fetchone()
+            if not row:
+                raise MemoryError(f"no memory operation #{op_id}")
+            if row["undone_at"]:
+                raise MemoryError(f"operation #{op_id} is already undone")
+            before = json.loads(row["before"] or "{}")
+            if not before:
+                raise MemoryError(f"operation #{op_id} ({row['op']}) changed no record")
+            for rid, prev in before.items():
+                self._guard_owner(prev, owner)
+                self._guard_owner(self.get(int(rid)), owner)
+            if not force:
+                later = self._later_changes(int(op_id), {int(r) for r in before})
+                if later:
+                    raise MemoryError(f"operation #{later} changed the same records later; undo it first or pass "
+                                      "--force")
+            current = {rid: self.get(int(rid)) for rid in before}
             for rid, prev in before.items():
                 if prev is None:
                     db.execute("UPDATE records SET status = 'archived' WHERE id = ?", (int(rid),))
@@ -435,10 +473,20 @@ class Memory:
                     db.execute(f"UPDATE records SET {', '.join(f'{c} = ?' for c in RESTORED)} WHERE id = ?",
                                (*(prev[c] for c in RESTORED), int(rid)))
             db.execute("UPDATE ops SET undone_at = ? WHERE id = ?", (self._now(), int(op_id)))
-            self.journal("UNDO", by, f"undo #{op_id} ({row['op']})", target_id=int(op_id), before=current)
+            self.journal("UNDO", by, f"undo #{op_id} ({row['op']})", before=current)
         return {"undone": int(op_id), "records": sorted(int(r) for r in before)}
+
+    def _later_changes(self, op_id: int, ids: set[int]) -> int | None:
+        """The first later, not undone operation that changed one of these records."""
+        for row in self.db.execute("SELECT id, record_id, target_id, before FROM ops WHERE id > ? AND undone_at IS "
+                                   "NULL AND op != 'REJECT' ORDER BY id", (op_id,)):
+            touched = {int(k) for k in json.loads(row["before"] or "{}")} | {row["record_id"], row["target_id"]}
+            if touched & ids:
+                return int(row["id"])
+        return None
 
 
 def render(record: dict) -> str:
     """One record as agents read it: [m:<id>] <text> (<source>, <date>)."""
-    return f"[m:{record['id']}] {record['text']} ({str(record['source']).split(':')[0]}, {record['created_at'][:10]})"
+    text = str(record["text"]).replace("<", "‹").replace(">", "›")
+    return f"[m:{record['id']}] {text} ({str(record['source']).split(':')[0]}, {record['created_at'][:10]})"

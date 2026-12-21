@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import redact
-from .memory import MAX_TEXT, Memory, Scope, memory_dir, normalize
+from .memory import MAX_TEXT, Memory, Scope, _scope_sql, memory_dir, normalize
 
 OPS_SCHEMA: dict = {
     "type": "object", "required": ["ops"],
@@ -87,10 +87,11 @@ def _area(scope: Scope) -> str:
 
 def _recently_archived(mem: Memory, scope: Scope, norm: str) -> bool:
     since = (mem.clock() - REARM).isoformat()
+    where, args = _scope_sql(scope)
+    where = where.replace("repo_id", "r.repo_id").replace("repo =", "r.repo =")
     rows = mem.db.execute("SELECT r.text FROM records r JOIN ops o ON o.op IN ('FORGET', 'INVALIDATE') AND "
                           "(o.record_id = r.id OR o.target_id = r.id) AND o.undone_at IS NULL WHERE r.status = "
-                          "'archived' AND r.repo = ? AND r.repo_id = ? AND o.at >= ?",
-                          (scope.repo, scope.repo_id, since)).fetchall()
+                          f"'archived' AND {where} AND o.at >= ?", (*args, since)).fetchall()
     return any(normalize(r[0]) == norm for r in rows)
 
 
@@ -113,11 +114,15 @@ def run(mem: Memory, runner: Runner = run_claude, batch_size: int = 20, neighbou
         try:
             ops = parse(runner(claude_argv(build_prompt(candidates, shown)), mem.path.parent, timeout, env))
             _check_batch(ops, candidates)
-        except (RuntimeError, ValueError, OSError) as exc:
+            out = apply(mem, batch, candidates, shown, ops)
+        except (RuntimeError, ValueError, OSError, TypeError, KeyError) as exc:
             with mem.tx():
                 mem.journal("REJECT", "consolidator", f"batch left pending: {exc}"[:300], batch=batch)
-            return {"applied": 0, "rejected": 0, "pending": len(mem.pending(10_000)), "skipped": None}
-        return apply(mem, batch, candidates, shown, ops)
+            out = {"applied": 0, "rejected": 0, "pending": 0, "skipped": None}
+        still = {c["id"] for c in mem.pending(10_000)}
+        mem.count_attempt([c["id"] for c in candidates if c["id"] in still])
+        out["pending"] = len(mem.pending(10_000))
+        return out
 
 
 def _check_batch(ops: list[dict], candidates: list[dict]) -> None:
@@ -125,6 +130,8 @@ def _check_batch(ops: list[dict], candidates: list[dict]) -> None:
     seen: set[int] = set()
     for op in ops:
         cid = op.get("candidate")
+        if type(cid) is not int or ("target" in op and op["target"] is not None and type(op["target"]) is not int):
+            raise ValueError(f"candidate and target must be integers: {op!r}"[:200])
         if cid not in ids:
             raise ValueError(f"an operation names candidate {cid!r}, which was not in the batch")
         if cid in seen:
@@ -137,6 +144,7 @@ def apply(mem: Memory, batch: str, candidates: list[dict], shown: dict[int, list
     by_id = {c["id"]: c for c in candidates}
     applied = rejected = 0
     invalidated: dict[str, int] = {}
+    used: set[int] = set()
     with mem.tx() as db:
         caps = {}
         for c in candidates:
@@ -149,7 +157,7 @@ def apply(mem: Memory, batch: str, candidates: list[dict], shown: dict[int, list
                 caps[area] = max(1, int(active * CAP_SHARE))
         for op in ops:
             c = by_id[op["candidate"]]
-            outcome = _apply_one(mem, batch, c, op, shown.get(c["id"], []), caps, invalidated)
+            outcome = _apply_one(mem, batch, c, op, shown.get(c["id"], []), caps, invalidated, used)
             applied += outcome == "applied"
             rejected += outcome == "rejected"
     return {"applied": applied, "rejected": rejected, "pending": len(mem.pending(10_000)), "skipped": None}
@@ -160,7 +168,7 @@ def _finish(mem: Memory, c: dict, op_id: int, state: str = "done") -> None:
 
 
 def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], caps: dict[str, int],
-               invalidated: dict[str, int]) -> str:
+               invalidated: dict[str, int], used: set[int]) -> str:
     """'applied', 'rejected' (candidate closed), or 'pending' (left for the next pass)."""
     kind, reason = op.get("op"), str(op.get("reason") or "")[:300]
     scope = Scope(c["repo"], c["repo_id"])
@@ -179,6 +187,10 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
     if kind != "ADD" and target not in shown_ids:
         return refuse(f"{kind} target {target!r} was not among the records shown", False)
     old = mem.get(target) if kind != "ADD" else None
+    if old is not None and old["status"] != "active":
+        return refuse(f"{kind} target #{target} is {old['status']} now", False)
+    if kind != "ADD" and target in used:
+        return refuse(f"#{target} was already changed in this pass", False)
     if old and old["source"] == "owner" and kind != "NOOP":
         return refuse(f"{kind} would change owner record #{target}", True)
     text = " ".join(str(op.get("text") or c["text"]).split())
@@ -195,6 +207,8 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
         if invalidated.get(area, 0) >= caps.get(area, 1):
             return refuse("over the per-pass invalidation cap; next pass", False)
         invalidated[area] = invalidated.get(area, 0) + 1
+    if kind != "ADD":
+        used.add(target)
     source, conf = f"agent:{c['session'] or c['tool'] or 'unknown'}", c["confidence"]
     if kind == "ADD":
         rid = mem.insert_record(text, c["kind"], scope, source, conf)
