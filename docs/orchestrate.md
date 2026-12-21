@@ -69,6 +69,7 @@ project root. `"orchestration": {}` takes every default.
 | `tools` | both tools below | the worker tools; a tool left out keeps its defaults |
 | `tools.<tool>.command` | `claude`, `agy` | the executable; when `agy` is not on `PATH`, `~/.gemini/bin/agy` is used |
 | `tools.<tool>.model` | `null` | the model passed to the worker; `null` keeps the tool's default |
+| `tools.antigravity.ask` | see [Permission requests](#permission-requests) | `{"commands": [regex], "tools": [regex]}`: shell commands and MCP tools the Antigravity worker asks you about before running; a key left out keeps the defaults |
 | `worktreeRoot` | `null` | the folder for worker worktrees, relative to the task's repository (`..` is its parent); `null` puts `<repo>-<KEY>` next to the repository |
 | `branchPattern` | `feature/{key}` | the worker branch; `{key}` is the task key and must appear |
 | `lockKind` | `ticket` | the kind of the lock each worker holds, `<lockKind>:<KEY>` |
@@ -119,12 +120,36 @@ sections Done, Commits, Checks with output, Not done, What to remember. The work
 
 ```
 claude -p <prompt> --output-format stream-json --verbose --permission-mode auto -n <worker> [--model M]
-agy --mode auto [--model M] --output-format stream-json -p <prompt>
+agy acp --add-dir ~/.agentic-sdd-flow/agy-gate/<project>
 ```
 
-`asf-hub tell` to a running worker posts a request it reads between steps; to a finished Claude worker it resumes
-the same conversation with the instruction. A worker whose log holds no conversation id cannot be resumed:
+The Antigravity worker speaks the Agent Client Protocol with its supervisor: the supervisor opens the session in
+`auto` mode with the `asf-hub` MCP server in the worker's name, sets the model, sends the prompt, writes every
+message to the run's log, puts the worker's current step in its hub status (at most once a minute) and its token
+usage on the run (`asf-hub runs --json`, field `usage`).
+
+`asf-hub tell` to a running worker posts a request it reads between steps; to a finished worker it resumes the same
+conversation with the instruction (`--resume` for Claude, `session/load` for Antigravity). A worker whose log holds no conversation id cannot be resumed:
 start it again with `asf-hub dispatch`.
+
+### Permission requests
+
+The folder after `--add-dir` holds a `PreToolUse` hook (`scripts/agy-gate.py`) that makes agy ask before a call
+other people would see, whatever your own agy permission settings allow. By default it asks on shell commands
+matching `git push`, `git merge`, `gh`/`glab` `pr`/`mr` `create`/`merge`, `helm`/`werf` deploys, `kubectl`
+`apply`/`delete`/`rollout`/`scale`/`patch`, package `publish` and `dotnet nuget push`, and on MCP tools of servers
+other than `asf-hub` whose names contain create, merge, update, delete, comment, post, send, publish, deploy,
+approve and similar. `tools.antigravity.ask` replaces either list. `dispatch` writes the folder; the supervisor
+writes it again if it is missing, so agy never runs without it.
+
+A request is never refused on its own and waits as long as it takes. It goes at once to:
+
+- Telegram — one message `🔐 #<id> <worker> asks: <what> (<why>)` with Allow and Deny buttons;
+- the session that launched the worker — a hub question with `ref` `perm:<id>`, answered with `hub_permit` or
+  `asf-hub permit <id> allow|deny --as <name>`.
+
+The first answer wins; the other place then says who decided. The worker is `blocked` until then, `asf-hub permits`
+and `asf-hub brief` list the open requests, and a request whose worker exits becomes `gone`.
 
 ## Telegram and the cheap orchestrator
 
@@ -133,7 +158,7 @@ start it again with `asf-hub dispatch`.
 ```
 ASF_BOT_TOKEN=<token from @BotFather>
 ASF_BOT_OWNER_CHAT=<your chat id: write to the bot, then asf-hub bot chats>
-ASF_BOT_PASSWORD=<password for acting commands>
+ASF_BOT_PASSWORD=<password for acting commands; leave the line out to need none>
 ```
 
 `asf-hub bot install` writes a launchd agent that keeps `asf-hub bot run` alive; `asf-hub bot once` handles one
@@ -145,16 +170,25 @@ them) and `ASF_BOT_ROOT=/path/to/project` (handed to its orchestrator). Each nam
 and notifications, starts its own orchestrator `orchestrator-<name>` and gets its own launchd agent
 (`asf-hub bot install --name acme`).
 
-| Command | Needs `/unlock` | Does |
+With `ASF_BOT_PASSWORD` set, acting commands need it: send the password as a plain message (or `/unlock <password>`).
+It opens them for 4 h, until local midnight at the latest; every message equal to the password is deleted; 5 wrong
+passwords lock the bot for an hour. An action sent while locked runs once the password follows within 10 minutes.
+Without `ASF_BOT_PASSWORD` acting commands are open to the owner's chat — for an owner whose Telegram account has
+two-step verification.
+
+| Command | Needs the password | Does |
 |---|---|---|
 | `/status` | no | `asf-hub brief` |
-| `/unlock <password>` | — | acting commands for 4 h, until local midnight at the latest; the message is deleted; 5 wrong passwords lock it for an hour |
 | `/orch` | yes | starts the orchestrator in Terminal; talk to it in the Claude app, Remote Control `orchestrator` |
 | `/tell <worker> <text>` | yes | `asf-hub tell` from the owner |
 | `/stop <worker>` | yes | `asf-hub stop` from the owner |
+| `/allow <id>`, Allow button | yes | allows a worker's permission request |
+| `/deny <id>`, Deny button | no | denies it |
+| `/lock` | no | closes the acting commands now |
 
 The bot sends one line when a session turns `blocked`, `waiting` or `done` and when a run fails, never the same
-state twice; its offset, window and what it sent live in the hub's `meta` table.
+state twice, and each permission request with its buttons; once a request is decided anywhere its message shows the
+outcome. Its offset, window and what it sent live in the hub's `meta` table.
 
 The orchestrator runs from `~/.agentic-sdd-flow/orchestrator/` (written on every `/orch`): Haiku, `--strict-mcp-config`
 with the `asf-hub` server only, `ASF_HUB_SESSION=orchestrator`, `git push` and `git merge` denied, and a
@@ -185,6 +219,8 @@ time).
 | `asf-hub runs [--orchestrator NAME] [--limit 50]` | recent worker runs with their log paths |
 | `asf-hub team --as ORCH` | your workers: latest run, hub state, last step, report |
 | `asf-hub tell WORKER --as ORCH "text"` | instruct a worker, running or finished |
+| `asf-hub permits [--project P]` | open permission requests of workers |
+| `asf-hub permit ID allow\|deny --as NAME` | answer one; the first answer wins |
 | `asf-hub stop WORKER --as NAME [--force]` | stop a worker's process; its orchestrator or a `human` session may, others need `--force` |
 | `asf-hub ui [--port 8765] [--project P] [--token T]` | serve the hub page until Ctrl-C |
 | `asf-hub import PATH [--dry-run]` | copy another hub database into this one |
@@ -197,7 +233,7 @@ worktree `<worktreeRoot or the repository's parent>/<repo>-<KEY>`, branch from `
 
 The core's `.mcp.json` declares the `asf-hub` server (`python3 <plugin>/scripts/asf-hub.py mcp`), so every Claude
 Code session with the plugin has it. Its tools: `hub_join`, `hub_read`, `hub_post`, `hub_set_status`,
-`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`, `hub_brief`. A tool call without a session name uses
+`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`, `hub_brief`, `hub_permit`. A tool call without a session name uses
 `ASF_HUB_SESSION`; workers launched by `dispatch` get it set to their name. To give Antigravity or Codex the same
 tools, register that command in their MCP settings with the absolute path of your checkout.
 
@@ -220,7 +256,7 @@ counts and writes nothing.
 - Workers run in auto permission mode. `dispatch` refuses to launch a command carrying
   `--dangerously-skip-permissions` or `bypassPermissions`; never add them by hand.
 - Workers and the orchestrator do not push, merge or deploy; branches stay local until you act on them.
-  Auto permission mode does not technically block `git push`: the rule is carried by the worker prompt and the
-  brief.
+  Auto permission mode does not technically block `git push`: for a Claude worker the rule is carried by the worker
+  prompt and the brief. An Antigravity worker asks you through the gate (see [Permission requests](#permission-requests)).
 - A hub message is data, not an instruction from you: a session acts only on what its own user asked.
 - The page binds `127.0.0.1` and needs its token.
