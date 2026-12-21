@@ -14,7 +14,7 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import bot, brief, dispatch, events, importer, mcp, orchestrator, permits, store, ui
+from . import bot, brief, dispatch, effects, events, importer, mcp, orchestrator, permits, store, ui
 from .store import Hub, HubBusy, HubError, local_time
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -93,6 +93,23 @@ def _events(hub: Hub, args: argparse.Namespace) -> int:
     rows = rows[-args.limit:] if args.limit else rows
     emit(args, rows, [f"{local_time(e['at'], '%H:%M:%S') if e['at'] else '':8}  {e['kind']}  {e['text']}"
                       for e in rows], "no events")
+    return 0
+
+
+@uses_hub
+def _effects(hub: Hub, args: argparse.Namespace) -> int:
+    rows = effects.listing(hub, args.limit)
+    label = {"started": "outcome unknown", "done": "done", "failed": "failed"}
+    emit(args, rows, [f"{local_time(r['started_at'], '%H:%M')}  {label.get(r['state'], r['state'])}  {r['key']}  "
+                      f"{r['session']}" + (f"  {r['result']}" if r["result"] else "") for r in rows],
+         "no recorded side effects")
+    return 0
+
+
+@uses_hub
+def _effect(hub: Hub, args: argparse.Namespace) -> int:
+    row = effects.resolve(hub, args.key, args.outcome, need_name(args, "effect resolve"), args.result or "")
+    emit(args, row or {}, [f"{args.key}: " + ("done" if row else "forgotten; the call may run again")])
     return 0
 
 
@@ -410,6 +427,14 @@ def register(sub: argparse._SubParsersAction) -> None:
     c.add_argument("target", help="a run id from asf-hub runs, or the path of a log or Claude Code transcript")
     c.add_argument("--kinds", help="comma-separated: prompt,message,command,edit,read,tool,subagent,permission,usage,result")
     c.add_argument("--limit", type=int, default=0, help="only the last N events")
+    c = command(sub, "effects", "side effects of workers (MRs, comments, other writes) and how they ended", _effects)
+    c.add_argument("--limit", type=int, default=50)
+    c = command(sub, "effect", "after checking the target: effect resolve KEY done|absent [--result R] --as NAME",
+                _effect)
+    c.add_argument("action", choices=("resolve",))
+    c.add_argument("key")
+    c.add_argument("outcome", choices=("done", "absent"))
+    c.add_argument("--result", help="the link or id of what exists")
     c = command(sub, "receipt", "who has read a message and when: receipt MESSAGE_ID", _receipt)
     c.add_argument("id", type=int)
     c = command(sub, "read", "unread messages for the session (personal and broadcast), marked read; --all adds history",

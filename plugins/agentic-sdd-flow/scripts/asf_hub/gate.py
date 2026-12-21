@@ -29,6 +29,15 @@ DEFAULT_ASK = {
 }
 
 
+READ_VERBS = ("get", "list", "search", "read", "fetch", "find", "show", "describe", "query", "view", "count")
+
+
+def is_write_tool(words: str, patterns: list[str]) -> bool:
+    """A tool whose name matches a write pattern and does not start with a read verb (get_merge_request reads)."""
+    first = words.split()[0] if words.split() else ""
+    return first not in READ_VERBS and _search(patterns, words) is not None
+
+
 def tool_words(name: str) -> str:
     """An MCP tool name as lower-case words: postMessage, post_message and post-message are all "post message"."""
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
@@ -63,7 +72,8 @@ def decision(payload: dict, ask: dict) -> dict | None:
         what = found.group(0) if found else ""
     elif call.get("name") == "call_mcp_tool" and args.get("ServerName") != OWN_SERVER:
         target = f"{args.get('ServerName') or '?'} {args.get('ToolName') or '?'}"
-        found = _search(ask["tools"], tool_words(str(args.get("ToolName") or "")))
+        words = tool_words(str(args.get("ToolName") or ""))
+        found = _search(ask["tools"], words) if is_write_tool(words, ask["tools"]) else None
         what = target
     else:
         return None

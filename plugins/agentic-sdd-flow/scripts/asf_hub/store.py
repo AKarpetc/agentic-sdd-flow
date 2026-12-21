@@ -114,6 +114,19 @@ CREATE INDEX IF NOT EXISTS permissions_state ON permissions (state);
 ALTER TABLE messages ADD COLUMN mode TEXT NOT NULL DEFAULT 'queue';
 ALTER TABLE reads ADD COLUMN at TEXT;
 """,
+    """
+CREATE TABLE IF NOT EXISTS effects (
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    tool TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    result TEXT NOT NULL DEFAULT '',
+    session TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+);
+""",
 ]
 
 

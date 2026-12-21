@@ -66,7 +66,8 @@ def write_gate(ask: dict | None = None, root: Path | None = None) -> Path:
     config = root / "ask.json"
     _write_atomic(config, json.dumps(gate.merge_ask(ask), indent=2) + "\n")
     command = f"python3 -I {shlex.quote(str(GATE_SCRIPT))} --config {shlex.quote(str(config))}"
-    hooks = {GATE_HOOK: {"PreToolUse": [{"matcher": "*", "hooks": [{"command": command, "timeout": 5}]}]}}
+    hooks = {GATE_HOOK: {"PreToolUse": [{"matcher": "*", "hooks": [{"command": command, "timeout": 5}]}],
+                         "PostToolUse": [{"matcher": "*", "hooks": [{"command": command + " --post", "timeout": 5}]}]}}
     _write_atomic(root / ".agents" / "hooks.json", json.dumps(hooks, indent=2) + "\n")
     return root
 

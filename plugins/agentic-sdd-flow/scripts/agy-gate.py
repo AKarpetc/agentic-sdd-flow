@@ -24,17 +24,50 @@ def load_ask(path: str | None) -> dict:
         return gate.merge_ask(None)
 
 
+def receipt(payload: dict, session: str, post: bool) -> dict | None:
+    """Records a write in the hub's receipts; a repeat of a done or unfinished one is denied."""
+    call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    try:
+        from asf_hub import effects
+        from asf_hub.store import Hub
+
+        effect = effects.classify_agy(call, str(payload.get("cwd") or ""))
+        if effect is None:
+            return None
+        hub = Hub(busy_timeout=1.0)
+        try:
+            if post:
+                effects.finish(hub, effect["key"], not payload.get("error"), str(payload.get("error") or ""))
+                return None
+            out = effects.begin(hub, effect, session)
+        finally:
+            hub.close()
+    except Exception as exc:  # noqa: BLE001 — without the hub the owner is still asked
+        print(f"agy-gate: {exc}", file=sys.stderr)
+        return None
+    if out["decision"] == "proceed":
+        return None
+    return {"decision": "deny", "reason": effects.reason(out)}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", help="ask.json written by the supervisor")
+    parser.add_argument("--post", action="store_true", help="PostToolUse: record how a write ended")
     args = parser.parse_args(argv)
-    if not os.environ.get("ASF_HUB_SESSION"):
+    session = os.environ.get("ASF_HUB_SESSION")
+    if not session:
         return 0
     try:
         payload = json.loads(sys.stdin.read())
     except ValueError:
         return 0
-    out = gate.decision(payload, load_ask(args.config))
+    if not isinstance(payload, dict):
+        return 0
+    refusal = receipt(payload, session, args.post)
+    if args.post:
+        return 0
+    out = refusal or gate.decision(payload, load_ask(args.config))
     if out:
         print(json.dumps(out))
     return 0

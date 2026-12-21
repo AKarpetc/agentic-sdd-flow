@@ -175,6 +175,22 @@ or `event` arrives; messages within 2 s are joined. A new wait replaces the prev
 wakes the session once with a "nothing to do" line, so the wait starts again. Workers and your own sessions are
 never woken: the orchestrator wakes a worker with `tell`.
 
+### Side-effect receipts
+
+In a hub session a write that other people see is recorded before it runs, and its repeat is refused — by the
+`hub-effects.py` hook for Claude (`PreToolUse`, `PostToolUse`, `PostToolUseFailure` on `Bash|mcp__.*`) and by the
+gate for Antigravity. An MR or PR (`glab mr create`, `gh pr create`, an MCP tool that creates a merge or pull request)
+is keyed by its project and source branch; a comment command or any other writing MCP tool by its exact arguments.
+Tools named after a read verb (`get`, `list`, `search` …) and the `asf-hub` server are never recorded.
+
+| The call was | Its repeat |
+|---|---|
+| done | refused with the first one's result (its first link): use the existing one |
+| started, never finished (the session died, a timeout, a denied permission) | refused as "outcome unknown": check the target, then `asf-hub effect resolve <key> done\|absent --as <name>` |
+| failed | runs again |
+
+`asf-hub effects` lists the recorded calls.
+
 ## Telegram and the cheap orchestrator
 
 `asf-hub bot` serves the owner's Telegram chat without a model. Settings go in `~/.agentic-sdd-flow/.env`:
@@ -230,6 +246,8 @@ time).
 | `asf-hub status --as NAME [--state S] [--text T]` | set your state and status text; `asf-hub status [NAME]` reads one session |
 | `asf-hub post --as NAME [--to X\|all] [--kind K] [--ref R] [--mode queue\|steer\|interrupt] "text"` | send a message (`--ref`: a ticket, a document path or a branch; `--mode`: see [Delivery and wake-up](#delivery-and-wake-up)) |
 | `asf-hub receipt MESSAGE_ID` | who has read a message and when |
+| `asf-hub effects [--limit 50]` | workers' side effects (MRs, comments, other writes) and how they ended |
+| `asf-hub effect resolve KEY done\|absent [--result R] --as NAME` | after checking the target: keep the receipt, or forget the call so it may run |
 | `asf-hub read --as NAME [--all] [--project P]` | your unread messages, personal and broadcast, then marks them read; `--all` adds history |
 | `asf-hub who` | every session with presence, status and last seen |
 | `asf-hub brief` | a few lines: sessions that need you (blocked, waiting) with the reason, working and silent (> 10 min) ones, runs failed in 24 h, live runs and locks; at most 1 500 characters |

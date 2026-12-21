@@ -22,7 +22,7 @@ NAVIGATOR_TOOLS = {
     "get_type_hierarchy",
 }
 HOOK_EVENTS = {"SessionStart", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PostToolUse", "PreToolUse", "Stop",
-               "StopFailure", "Notification", "Interrupt", "SessionEnd"}
+               "StopFailure", "Notification", "Interrupt", "SessionEnd", "PostToolUseFailure"}
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 
 
@@ -142,7 +142,7 @@ class Manifests(unittest.TestCase):
     def test_hooks_reference_existing_scripts(self):
         expected = {
             CORE: {"SessionStart", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PreToolUse", "PostToolUse",
-                   "Notification", "Stop", "StopFailure", "Interrupt", "SessionEnd"},
+                   "PostToolUseFailure", "Notification", "Stop", "StopFailure", "Interrupt", "SessionEnd"},
             DOTNET: {"SessionStart", "SubagentStart", "UserPromptSubmit", "PostToolUse", "PreToolUse"},
         }
         for plugin, events in expected.items():

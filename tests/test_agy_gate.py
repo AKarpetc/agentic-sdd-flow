@@ -51,6 +51,11 @@ class DecisionTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIsNone(gate.decision(command(line), gate.DEFAULT_ASK))
 
+    def test_tools_named_after_a_read_verb_are_never_asked(self):
+        for tool in ("get_merge_request", "list_merge_requests", "search_issues", "gitlab-get-mr-discussions"):
+            with self.subTest(tool=tool):
+                self.assertIsNone(gate.decision(mcp("gl", tool), gate.DEFAULT_ASK))
+
     def test_mcp_names_match_whole_words_only(self):
         for tool in ("postgres_query", "get_comments", "display", "credit_check", "list_deployments"):
             with self.subTest(tool=tool):
