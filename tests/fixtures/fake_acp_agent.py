@@ -40,9 +40,31 @@ def update(sid, body):
     send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": body}})
 
 
+PROMPTS = []
+
+
 def prompt(msg, sid):
+    PROMPTS.append(msg)
+    if len(PROMPTS) > 1:
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn"}})
+        return
     for body in scenario.get("updates", []):
         update(sid, body)
+    for used in scenario.get("usage", []):
+        update(sid, {"sessionUpdate": "usage_update", "used": used, "size": scenario.get("size", 1000)})
+    if scenario.get("wait_cancel"):
+        import select
+        deadline = __import__("time").monotonic() + 10
+        while __import__("time").monotonic() < deadline:
+            ready, _, _ = select.select([sys.stdin], [], [], 0.2)
+            if not ready:
+                continue
+            got = receive()
+            if got.get("method") == "session/cancel":
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "cancelled"}})
+                return
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn"}})
+        return
     if scenario.get("garbage"):
         sys.stdout.write("not json at all\n")
         sys.stdout.flush()

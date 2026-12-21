@@ -83,6 +83,9 @@ HUB_SCRIPT = Path(__file__).resolve().parents[1] / "asf-hub.py"
 _VALUE_FLAGS = {"--model": "model", "--conversation": "conversation", "-p": "prompt"}
 
 
+RELAYED = 75
+
+
 class AcpError(RuntimeError):
     """The agent answered a call with an error, or went away before answering."""
 
@@ -127,6 +130,9 @@ class _Session:
         self.next_id = 0
         self.replies: list[dict] = []
         self.status_at: datetime | None = None
+        self.relay: dict | None = None
+        self.cancelled = False
+        self.sid = ""
         threading.Thread(target=self._read, daemon=True).start()
 
     def _write_log(self, line: str) -> None:
@@ -196,9 +202,20 @@ class _Session:
             what = f"{update.get('kind') or 'tool'}: {update.get('title') or update.get('name') or '?'}"
             self.h.set_status(self.run["name"], "working", mask(what, MAX_STATUS))
         elif kind == "usage_update":
+            self._relay_check(update)
             turn = _obj(_obj(update.get("_meta")).get("antigravity")).get("turnUsage")
             if isinstance(turn, dict):
                 self.store_usage(turn)
+
+    def _relay_check(self, update: dict) -> None:
+        """At the relay threshold, cancels the turn once so a handoff prompt can follow in this session."""
+        used, size = update.get("used"), update.get("size")
+        if not self.relay or self.cancelled or not isinstance(used, int) or not isinstance(size, int) or size <= 0:
+            return
+        if used / size >= float(self.relay["at"]):
+            self.cancelled = True
+            self._write_log(f"[acp] context {round(used / size * 100)}%: cancelling the turn for a handoff")
+            self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.sid}})
 
     def store_usage(self, usage: dict) -> None:
         self.h.db.execute("UPDATE runs SET usage = ? WHERE id = ?", (json.dumps(usage), self.run["id"]))
@@ -248,9 +265,12 @@ def hub_mcp_server(name: str) -> dict:
                     {"name": "ASF_MEMORY_DIR", "value": str(memory_dir())}, {"name": "ASF_HUB_TOOL", "value": "antigravity"}]}
 
 
-def drive(h: Hub, run: dict, proc: subprocess.Popen, launch: AcpLaunch, log: IO[str], poll: float = 2.0) -> int:
-    """Runs one prompt turn of a started `agy acp` to its end: 0 on end_turn, 1 on anything else."""
+def drive(h: Hub, run: dict, proc: subprocess.Popen, launch: AcpLaunch, log: IO[str], poll: float = 2.0,
+          relay: dict | None = None) -> int:
+    """Runs one prompt turn of a started `agy acp` to its end: 0 on end_turn, 1 on anything else. With `relay`
+    ({at, prompt, timeout}) a turn cancelled at the threshold is followed by the handoff prompt: RELAYED."""
     s = _Session(h, run, proc, log, poll)
+    s.relay = relay
     code = 1
     try:
         s.call("initialize", {"protocolVersion": 1,
@@ -265,6 +285,7 @@ def drive(h: Hub, run: dict, proc: subprocess.Popen, launch: AcpLaunch, log: IO[
             if not sid:
                 raise AcpError("session/new returned no sessionId")
         h.db.execute("UPDATE runs SET conversation = ? WHERE id = ?", (sid, run["id"]))
+        s.sid = sid
         s.call("session/set_mode", {"sessionId": sid, "modeId": "auto"})
         if launch.model:
             s.call("session/set_config_option", {"sessionId": sid, "configId": "model", "value": launch.model})
@@ -274,6 +295,14 @@ def drive(h: Hub, run: dict, proc: subprocess.Popen, launch: AcpLaunch, log: IO[
             s.store_usage(result["usage"])
         stop = result.get("stopReason")
         code = 0 if stop == "end_turn" else 1
+        if relay and s.cancelled and stop == "cancelled":
+            s._write_log("[acp] handoff turn")
+            try:
+                s.call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": relay["prompt"]}]},
+                       timeout=float(relay.get("timeout") or 600))
+            except AcpError as exc:
+                s._write_log(f"[acp] handoff turn: {exc}")
+            return RELAYED
         if code:
             s._write_log(f"[acp] turn ended with stopReason {stop}")
     except AcpError as exc:
