@@ -384,12 +384,15 @@ class Hub:
     # ---------- messages ----------
 
     def post(self, name: str, text: str, to: str | None = None, project: str | None = None,
-             kind: str | None = "update", ref: str | None = None, mode: str | None = "queue") -> dict:
+             kind: str | None = "update", ref: str | None = None, mode: str | None = "queue",
+             system: bool = False) -> dict:
         """Stores a message to a session or to `all` and returns it.
 
         `mode` says when a running session gets it: `queue` at the turn's edge, `steer` at its next tool call,
-        `interrupt` ends its turn — only from a human session."""
+        `interrupt` ends its turn — only from a human session or the hub itself (`system`)."""
         name = check_name(name)
+        if name == SYSTEM and not system:
+            raise HubError(f'"{SYSTEM}" is reserved for the hub itself: post under your own session name')
         to = ALL if not to or to == ALL else check_name(to, "recipient")
         kind = kind or "update"
         if kind not in KINDS:

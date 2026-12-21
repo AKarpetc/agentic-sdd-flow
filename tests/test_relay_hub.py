@@ -19,7 +19,8 @@ class SystemSenderTest(unittest.TestCase):
         self.hub.join("w1", "claude")
 
     def test_the_hub_itself_may_interrupt_a_worker(self):
-        msg = self.hub.post(store.SYSTEM, "context at 71%: stop here", to="w1", kind="request", mode="interrupt")
+        msg = self.hub.post(store.SYSTEM, "context at 71%: stop here", to="w1", kind="request", mode="interrupt",
+                             system=True)
         self.assertEqual((msg["sender"], msg["mode"]), ("asf-hub", "interrupt"))
 
     def test_nobody_may_join_as_the_hub(self):

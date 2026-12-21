@@ -72,6 +72,7 @@ class AcpRelayTest(RelayCase):
         self.assertEqual(code, 0)
         self.assertEqual(cli_turns, [], "the ACP handoff turn is the only one for an Antigravity worker")
         self.assertEqual(len(successors.calls), 1)
+        self.assertEqual(dispatch.run_row(self.hub, run["id"])["exit_code"], 0)
         handoff = self.brief.parent.parent / "ABC-8" / "handoff-1.md"
         self.assertTrue(handoff.exists())
 

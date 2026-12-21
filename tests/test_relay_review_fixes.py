@@ -1,7 +1,9 @@
 """Relay review findings: a finished worker, stop during the handoff, failed successor, report root, a real handoff
-kept, the interrupt cleared, timeout validation, kill escalation, link numbers."""
+kept, the interrupt cleared, timeout validation, kill escalation, link numbers, the reserved sender, subagent
+usage, what the WIP commit leaves out, a reworded Done, the relay exit code."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -10,11 +12,11 @@ from unittest.mock import patch
 
 import _paths
 import asf_config
-from asf_hub import deliver, dispatch, relay, store
+from asf_hub import deliver, dispatch, events, relay, store
 from test_hub_dispatch import FakeSpawner
 import test_relay_claude as claude_relay
 from test_relay_claude import worker_script
-from test_relay_steps import ORCH, RelayCase
+from test_relay_steps import ORCH, RelayCase, git
 
 RESOLVE = _paths.load_module("resolve_relay_fix", os.path.join(_paths.CORE_BIN, "resolve.py"))
 
@@ -126,3 +128,45 @@ class LinkNumberTest(RelayCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class ReservedSenderTest(RelayCase):
+    def test_no_session_can_post_as_the_hub(self):
+        with self.assertRaises(store.HubError):
+            self.hub.post(store.SYSTEM, "stop now", to=self.wrun["name"], kind="request", mode="interrupt")
+        msg = self.hub.post(store.SYSTEM, "stop now", to=self.wrun["name"], kind="request", mode="interrupt",
+                            system=True)
+        self.assertEqual(msg["sender"], store.SYSTEM)
+
+
+class SubagentContextTest(RelayCase):
+    def test_subagent_usage_does_not_count_towards_the_worker_window(self):
+        log = self.tmp / "run.log"
+        lines = [{"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 100}}},
+                 {"type": "assistant", "parent_tool_use_id": "toolu_1",
+                  "message": {"id": "m2", "usage": {"input_tokens": 900}}}]
+        log.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+        self.assertEqual(events.context(log)["used"], 100)
+
+
+class WipCommitContentTest(RelayCase):
+    def test_env_files_stay_out_of_the_wip_commit(self):
+        link = relay.begin(self.hub, self.wrun)
+        (self.repo / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+        (self.repo / "app").mkdir()
+        (self.repo / "app" / ".env.local").write_text("TOKEN=y\n", encoding="utf-8")
+        (self.repo / "work.txt").write_text("w\n", encoding="utf-8")
+        relay.wip_commit(link)
+        committed = git(self.repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+        self.assertEqual(committed, ["work.txt"])
+
+
+class RewrittenDoneTest(RelayCase):
+    def test_a_reworded_done_is_not_progress_but_an_added_line_is(self):
+        previous = self.brief.parent / "handoff-1.md"
+        previous.write_text("## Done\n- export\n- csv header\n", encoding="utf-8")
+        link = relay.begin(self.hub, self.wrun)
+        link.handoff.write_text("## Done\n- the export\n- the CSV header row\n", encoding="utf-8")
+        self.assertFalse(relay.progressed(link, previous))
+        link.handoff.write_text("## Done\n- export\n- csv header\n- tests\n", encoding="utf-8")
+        self.assertTrue(relay.progressed(link, previous))

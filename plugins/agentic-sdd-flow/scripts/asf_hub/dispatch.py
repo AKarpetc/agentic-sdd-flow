@@ -421,7 +421,7 @@ def _watch_claude(h: Hub, run: dict, proc: subprocess.Popen, log: Path, out: IO[
                 out.write(f"\n[supervise] context {round(current * 100)}%: ending the turn for a handoff\n")
                 out.flush()
                 h.post(SYSTEM, f"Context at {round(current * 100)}%: stop here and end your turn; a handoff follows.",
-                       to=run["name"], project=run["project"], kind="request", mode="interrupt")
+                       to=run["name"], project=run["project"], kind="request", mode="interrupt", system=True)
         time.sleep(poll)
     if settings and share is None and (h.session(run["name"]) or {}).get("state") != "done":
         current = relay.fill(events.context(log), settings["window"])
@@ -535,11 +535,11 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
         if share is not None and link else None
     if link:
         relay.clear_interrupts(h, link)
+    if code == acp.RELAYED:
+        code = 0
     stopped = run_row(h, run_id)["state"] == "stopped"
     h.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = COALESCE(?, conversation) "
                  "WHERE id = ?", ("stopped" if stopped else "exited", code, _now(h), conversation_id(log), run_id))
-    if code == acp.RELAYED:
-        code = 0
     if outcome and outcome["state"] in ("relayed", "blocked"):
         code = 0
     else:

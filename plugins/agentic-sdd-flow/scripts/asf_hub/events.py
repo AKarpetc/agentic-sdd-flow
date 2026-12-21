@@ -232,6 +232,8 @@ def context(path: Path | str, tail_bytes: int = CONTEXT_TAIL) -> dict:
             out["model"] = str(e["model"])
         message = _dict(e.get("message"))
         usage = _dict(message.get("usage"))
+        if e.get("parent_tool_use_id") or e.get("isSidechain"):
+            continue  # a subagent's window, not the worker's
         if e.get("type") == "assistant" and usage:
             out["used"] = sum(_int(usage.get(k)) for k in ("input_tokens", "cache_read_input_tokens",
                                                            "cache_creation_input_tokens"))

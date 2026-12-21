@@ -20,6 +20,7 @@ LOG_TAIL_LINES = 40
 RECENT_POSTS = 5
 BRIEF_RE = re.compile(r"Read the brief (\S+) first")
 RELAY_MARK = "\n\n## Relay\n"
+SECRET_FILES = (":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*")
 HANDOFF_PROMPT = """Your context window is nearly full: your work passes to a fresh session now. Do not go on with the task.
 Write the handoff to {path} with these sections: ## Done (with commit hashes), ## In progress (what is started, which
 files), ## Next (the steps in order), ## Decisions (what was decided and why), ## Open questions, ## How to check
@@ -120,7 +121,7 @@ def _wip_message(link: Link) -> str:
 def wip_commit(link: Link) -> str | None:
     """Commits whatever the worker left uncommitted; None when the tree is clean or the commit fails."""
     cwd = link.run["cwd"]
-    spec = ["--", "."] + _outside_ticket(link.run)
+    spec = ["--", "."] + list(SECRET_FILES) + _outside_ticket(link.run)
     if not _git(cwd, "status", "--porcelain", *spec):
         return None
     ident = [] if _git(cwd, "config", "user.email") else ["-c", "user.name=asf-hub", "-c", "user.email=asf-hub@localhost"]
@@ -189,7 +190,8 @@ def _done(path: Path | None) -> str | None:
 
 
 def progressed(link: Link, previous: Path | None) -> bool:
-    """Real commits in this link, a changed report, or a Done section that differs from the previous handoff."""
+    """Real commits in this link, a changed report, or a Done section that keeps every line of the previous
+    handoff's and adds one: a reworded Done is no progress."""
     cwd = link.run["cwd"]
     subjects = _git(cwd, "log", "--format=%s", f"{link.start_head}..HEAD").splitlines() if link.start_head else []
     if any(s and s != _wip_message(link) for s in subjects):
@@ -197,7 +199,14 @@ def progressed(link: Link, previous: Path | None) -> bool:
     if _mtime(Path(link.run["report"])) != link.report_mtime:
         return True
     before, now = _done(previous), _done(link.handoff)
-    return previous is not None and now is not None and before is not None and now != before
+    if previous is None or now is None or before is None:
+        return False
+    old, new = _done_lines(before), _done_lines(now)
+    return old <= new and bool(new - old)
+
+
+def _done_lines(section: str) -> set[str]:
+    return {" ".join(line.split()).casefold() for line in section.splitlines() if line.strip()}
 
 
 def original_brief(run: dict) -> Path:
@@ -253,7 +262,7 @@ def _argv_value(run: dict, flag: str) -> str | None:
 def _block(h: Hub, run: dict, reason: str) -> dict:
     h.set_status(run["name"], "blocked", f"relay stopped: {reason}")
     h.post(SYSTEM, f"relay stopped for {run['name']}: {reason}", to=run["orchestrator"], project=run["project"],
-           kind="event", ref=run["card"])
+           kind="event", ref=run["card"], system=True)
     return {"state": "blocked", "reason": reason}
 
 
@@ -282,5 +291,6 @@ def finish(h: Hub, link: Link, orch: dict, spawner: Callable[..., int], fill_sha
     except (HubError, OSError) as exc:
         return _block(h, run, f"successor did not start: {exc}")
     h.post(SYSTEM, f"relay {link.n} → {link.n + 1}: context {round(fill_share * 100)}%; {run['name']} continues "
-           f"from {link.handoff}", to=run["orchestrator"], project=run["project"], kind="event", ref=run["card"])
+           f"from {link.handoff}", to=run["orchestrator"], project=run["project"], kind="event", ref=run["card"],
+           system=True)
     return {"state": "relayed", "run": new}
