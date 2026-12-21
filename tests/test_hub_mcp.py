@@ -72,11 +72,11 @@ class ProtocolTest(McpTestCase):
         tools = {t["name"]: t for t in mcp.tool_list("o-claude")}
         self.assertEqual(tools["hub_post"]["inputSchema"]["properties"]["mode"]["enum"], list(store.MODES))
 
-    def test_tools_list_has_the_eleven_tools(self):
+    def test_tools_list_has_the_hub_and_memory_tools(self):
         reply = self.server().handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tools = reply["result"]["tools"]
         self.assertEqual(tuple(t["name"] for t in tools), mcp.TOOL_NAMES)
-        self.assertEqual(len(mcp.TOOL_NAMES), 11)
+        self.assertEqual(len(mcp.TOOL_NAMES), 14)
         join = next(t for t in tools if t["name"] == "hub_join")
         self.assertEqual(join["inputSchema"]["properties"]["tool"]["enum"], list(store.TOOLS))
         self.assertEqual(join["inputSchema"]["required"], ["name", "tool"])

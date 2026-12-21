@@ -14,7 +14,8 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import bot, brief, dispatch, effects, events, importer, mcp, orchestrator, permits, store, ui
+from . import (bot, brief, dispatch, effects, events, importer, mcp, memory, memory_cli, orchestrator, permits,
+               store, ui)
 from .store import Hub, HubBusy, HubError, local_time
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
@@ -476,6 +477,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_ui(sub)
     register_import(sub)
     register_bot(sub)
+    memory_cli.register(sub, command, emit)
     return parser
 
 
@@ -487,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     except HubBusy as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_BUSY
-    except HubError as exc:
+    except (HubError, memory.MemoryError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except sqlite3.Error as exc:

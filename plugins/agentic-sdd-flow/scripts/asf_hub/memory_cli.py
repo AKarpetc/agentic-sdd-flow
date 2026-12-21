@@ -1,0 +1,143 @@
+"""asf-hub memory: the owner's view of the shared memory — recall, add, list, show, forget, consolidate, ops, undo,
+context."""
+from __future__ import annotations
+
+import argparse
+import os
+from collections.abc import Callable
+
+from . import consolidate, memory
+
+Emit = Callable[[argparse.Namespace, object, list, str], None]
+
+
+def _owner(args: argparse.Namespace) -> bool:
+    return getattr(args, "as_", None) == "owner"
+
+
+def _scope(args: argparse.Namespace) -> memory.Scope:
+    return memory.scope_for(os.getcwd(), getattr(args, "repo", None))
+
+
+def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> None:
+    """The memory subcommands under `asf-hub memory`."""
+    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context"
+    msub = sub.add_parser("memory", help=help_, description=help_).add_subparsers(dest="memory_action",
+                                                                                metavar="ACTION", required=True)
+
+    def recall(args: argparse.Namespace) -> int:
+        mem = memory.Memory.open_existing()
+        found = mem.recall(args.query, _scope(args), args.k) if mem else []
+        if mem:
+            mem.close()
+        emit(args, found, [memory.render(r) for r in found], "no matching memory")
+        return 0
+
+    def add(args: argparse.Namespace) -> int:
+        mem = memory.Memory()
+        try:
+            if _owner(args):
+                rec = mem.add_owner(args.text, _scope(args), args.kind)
+                emit(args, rec, [memory.render(rec)], "")
+                return 0
+            out = mem.propose(args.text, args.kind, "added from the CLI", _scope(args), session="cli", tool="human")
+        finally:
+            mem.close()
+        emit(args, out, [out["message"]], "")
+        return 1 if out["state"] == "rejected" else 0
+
+    def list_(args: argparse.Namespace) -> int:
+        mem = memory.Memory.open_existing()
+        scope = _scope(args) if args.repo else None
+        rows = mem.records(scope, args.status) if mem else []
+        if mem:
+            mem.close()
+        emit(args, rows, [memory.render(r) + ("" if r["status"] == "active" else f" [{r['status']}]") for r in rows],
+             "no records")
+        return 0
+
+    def show(args: argparse.Namespace) -> int:
+        mem = memory.Memory.open_existing()
+        rec = mem.get(args.id) if mem else None
+        if mem:
+            mem.close()
+        if not rec:
+            raise memory.MemoryError(f"no memory record #{args.id}")
+        emit(args, rec, [f"{k}: {v}" for k, v in rec.items()], "")
+        return 0
+
+    def forget(args: argparse.Namespace) -> int:
+        mem = memory.Memory()
+        try:
+            rec = mem.forget(args.id, args.reason, getattr(args, "as_", None) or "cli", owner=_owner(args))
+        finally:
+            mem.close()
+        emit(args, rec, [f"[m:{rec['id']}] archived"], "")
+        return 0
+
+    def run(args: argparse.Namespace) -> int:
+        if args.background:
+            consolidate.spawn_background()
+            emit(args, {"started": True}, ["consolidation started in the background"], "")
+            return 0
+        mem = memory.Memory()
+        try:
+            out = consolidate.run(mem)
+        finally:
+            mem.close()
+        emit(args, out, [out["skipped"] or f"applied {out['applied']}, rejected {out['rejected']}, "
+                         f"pending {out['pending']}"], "")
+        return 0
+
+    def ops(args: argparse.Namespace) -> int:
+        mem = memory.Memory.open_existing()
+        rows = mem.ops(args.limit) if mem else []
+        if mem:
+            mem.close()
+        emit(args, rows, [f"#{o['id']} {o['at'][:16]} {o['op']} record {o['record_id'] or o['target_id'] or '-'} "
+                          f"by {o['by']}: {o['reason']}" + (" [undone]" if o["undone_at"] else "") for o in rows],
+             "no operations")
+        return 0
+
+    def undo(args: argparse.Namespace) -> int:
+        mem = memory.Memory()
+        try:
+            out = mem.undo(args.op_id, getattr(args, "as_", None) or "cli", owner=_owner(args))
+        finally:
+            mem.close()
+        emit(args, out, [f"undone #{out['undone']}: records {', '.join(map(str, out['records']))}"], "")
+        return 0
+
+    def context(args: argparse.Namespace) -> int:
+        mem = memory.Memory.open_existing()
+        block = mem.context(_scope(args)) if mem else ""
+        if mem:
+            mem.close()
+        emit(args, {"context": block}, block.splitlines(), "no memory for this repository")
+        return 0
+
+    c = command(msub, "recall", "recall \"<words>\" [--repo R] [--k 8]", recall)
+    c.add_argument("query")
+    c.add_argument("--repo")
+    c.add_argument("--k", type=int, default=8)
+    c = command(msub, "add", "add \"<fact>\" [--repo R] [--kind semantic|episodic]; --as owner stores it at once, "
+                "otherwise it is queued", add)
+    c.add_argument("text")
+    c.add_argument("--repo")
+    c.add_argument("--kind", choices=memory.KINDS, default="semantic")
+    c = command(msub, "list", "list [--repo R] [--status active|superseded|archived]", list_)
+    c.add_argument("--repo")
+    c.add_argument("--status", default="active", choices=("active", "superseded", "archived"))
+    c = command(msub, "show", "show <id>", show)
+    c.add_argument("id", type=int)
+    c = command(msub, "forget", "forget <id> --reason R; owner records only --as owner", forget)
+    c.add_argument("id", type=int)
+    c.add_argument("--reason", required=True)
+    c = command(msub, "consolidate", "consolidate [--background]: decide the queued candidates", run)
+    c.add_argument("--background", action="store_true")
+    c = command(msub, "ops", "ops [--limit 50]: the journal, newest first", ops)
+    c.add_argument("--limit", type=int, default=50)
+    c = command(msub, "undo", "undo <op-id>; owner records only --as owner", undo)
+    c.add_argument("op_id", type=int)
+    c = command(msub, "context", "context [--repo R]: the block a session starts with", context)
+    c.add_argument("--repo")
