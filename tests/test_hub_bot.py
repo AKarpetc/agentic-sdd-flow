@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
-from asf_hub import bot, orchestrator
+from asf_hub import bot, orchestrator, permits
 from asf_hub.store import Hub
 
 T0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
@@ -39,6 +39,12 @@ class FakeTelegram:
     def message(self, text: str, chat: int = OWNER_CHAT, message_id: int = 7) -> None:
         self.queue.append({"update_id": self.next_id,
                            "message": {"message_id": message_id, "chat": {"id": chat}, "text": text}})
+        self.next_id += 1
+
+    def press(self, data: str, chat: int = OWNER_CHAT, message_id: int = 99) -> None:
+        self.queue.append({"update_id": self.next_id,
+                           "callback_query": {"id": f"cb{self.next_id}", "from": {"id": chat}, "data": data,
+                                              "message": {"message_id": message_id, "chat": {"id": chat}}}})
         self.next_id += 1
 
     def __call__(self, method: str, params: dict):
@@ -199,6 +205,108 @@ class NotifyTest(BotCase):
         self.hub.set_status("w1", state="idle")
         self.bot.poll_once(timeout=0)
         self.assertEqual(self.tg.sent(), [])
+
+
+class PermissionTest(BotCase):
+    def setUp(self):
+        super().setUp()
+        cur = self.hub.db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, cwd, argv, started_at) "
+                                  "VALUES ('w1', 'antigravity', 'orch', 'acme', 'ABC-1', '/w', '[]', ?)",
+                                  (T0.isoformat(),))
+        self.wrun = dict(self.hub.db.execute("SELECT * FROM runs WHERE id = ?", (cur.lastrowid,)).fetchone())
+        self.hub.join("w1", "antigravity", project="acme")
+        self.bot.poll_once(timeout=0)
+
+    def ask(self) -> dict:
+        p = permits.ask(self.hub, self.wrun, "git push origin HEAD", reason="git push: needs the owner's yes")
+        self.bot.poll_once(timeout=0)
+        return p
+
+    def sends(self) -> list[dict]:
+        return [p for m, p in self.tg.calls if m == "sendMessage"]
+
+    def edits(self) -> list[str]:
+        return [p["text"] for m, p in self.tg.calls if m == "editMessageText"]
+
+    def press(self, data: str, chat: int = OWNER_CHAT) -> None:
+        self.tg.press(data, chat)
+        self.bot.poll_once(timeout=0)
+
+    def test_new_request_is_sent_once_with_two_buttons(self):
+        p = self.ask()
+        self.bot.poll_once(timeout=0)
+        [msg] = self.sends()
+        self.assertEqual(msg["text"], f"🔐 #{p['id']} w1 asks: git push origin HEAD (git push: needs the owner's yes)")
+        [[allow, deny]] = msg["reply_markup"]["inline_keyboard"]
+        self.assertEqual((allow["callback_data"], deny["callback_data"]),
+                         (f"perm:{p['id']}:allow", f"perm:{p['id']}:deny"))
+
+    def test_callback_queries_are_polled(self):
+        self.tg.calls.clear()
+        self.bot.poll_once(timeout=0)
+        self.assertIn("callback_query", self.bot.allowed_updates())
+
+    def test_deny_button_decides_without_password(self):
+        p = self.ask()
+        self.press(f"perm:{p['id']}:deny")
+        self.assertEqual(permits.get(self.hub, p["id"])["state"], "denied")
+        self.assertTrue(any(m == "answerCallbackQuery" for m, _ in self.tg.calls))
+        self.assertTrue(self.edits()[-1].startswith(f"✗ #{p['id']} w1: git push origin HEAD — denied by owner"))
+
+    def test_allow_button_while_unlocked_allows(self):
+        p = self.ask()
+        self.say("s3cret")
+        self.press(f"perm:{p['id']}:allow")
+        self.assertEqual(permits.get(self.hub, p["id"])["state"], "allowed")
+        self.assertTrue(self.edits()[-1].startswith(f"✓ #{p['id']} w1: git push origin HEAD — allowed by owner"))
+
+    def test_allow_button_while_locked_runs_after_password(self):
+        p = self.ask()
+        self.press(f"perm:{p['id']}:allow")
+        self.assertEqual(permits.get(self.hub, p["id"])["state"], "pending")
+        self.assertIn("send the password", self.tg.sent()[-1])
+        self.say("s3cret")
+        self.assertEqual(permits.get(self.hub, p["id"])["state"], "allowed")
+
+    def test_decision_in_session_edits_the_telegram_message(self):
+        p = self.ask()
+        permits.decide(self.hub, p["id"], True, "orch")
+        self.bot.poll_once(timeout=0)
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(len(self.edits()), 1)
+        self.assertTrue(self.edits()[0].startswith(f"✓ #{p['id']} w1: git push origin HEAD — allowed by orch"))
+
+    def test_gone_request_edits_the_message(self):
+        p = self.ask()
+        permits.close(self.hub, p["id"], "worker exited")
+        self.bot.poll_once(timeout=0)
+        self.assertIn("worker exited", self.edits()[-1])
+
+    def test_button_on_decided_request_says_who_decided(self):
+        p = self.ask()
+        permits.decide(self.hub, p["id"], False, "orch")
+        self.press(f"perm:{p['id']}:deny")
+        answer = [prm for m, prm in self.tg.calls if m == "answerCallbackQuery"][-1]
+        self.assertIn("already denied by orch", answer["text"])
+
+    def test_callback_from_stranger_is_ignored(self):
+        p = self.ask()
+        self.press(f"perm:{p['id']}:deny", chat=222)
+        self.assertEqual(permits.get(self.hub, p["id"])["state"], "pending")
+
+    def test_text_commands_allow_and_deny(self):
+        p = self.ask()
+        self.assertIn("send the password", self.say(f"/allow {p['id']}")[-1])
+        self.say("s3cret")
+        self.assertEqual(permits.get(self.hub, p["id"])["state"], "allowed")
+        q = self.ask()
+        self.say(f"/deny {q['id']}")
+        self.assertEqual(permits.get(self.hub, q["id"])["state"], "denied")
+
+    def test_the_workers_blocked_line_is_not_sent_twice(self):
+        self.ask()
+        [msg] = self.sends()
+        self.assertIn("reply_markup", msg)
 
 
 class SettingsTest(unittest.TestCase):

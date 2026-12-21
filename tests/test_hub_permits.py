@@ -1,14 +1,18 @@
 """Worker permission requests in the hub: asked once, decided once, gone with the worker."""
 from __future__ import annotations
 
+import io
+import os
 import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
-from asf_hub import permits, store
+from asf_hub import brief, cli, mcp, orchestrator, permits, store
 from asf_hub.store import Hub, HubError
 
 T0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
@@ -102,6 +106,60 @@ class PermitsTest(unittest.TestCase):
         self.assertLessEqual(len(p["title"]), 200)
         self.assertNotIn("Bearer abc", p["title"])
         self.assertIn("***", p["title"])
+
+
+class AnswerSurfacesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {"ASF_HUB_DIR": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.hub = Hub()
+        self.addCleanup(self.hub.close)
+        self.perm = permits.ask(self.hub, add_run(self.hub), "git push origin HEAD", reason="push needs the owner")
+
+    def cli(self, *argv: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main(list(argv))
+        return code, out.getvalue()
+
+    def test_cli_lists_pending_and_permit_allows(self):
+        code, out = self.cli("permits")
+        self.assertEqual(code, 0)
+        self.assertIn(f"#{self.perm['id']} {WORKER} asks: git push origin HEAD (push needs the owner)", out)
+        code, out = self.cli("permit", str(self.perm["id"]), "allow", "--as", ORCH)
+        self.assertEqual(code, 0)
+        self.assertIn(f"#{self.perm['id']} allowed", out)
+        got = permits.get(self.hub, self.perm["id"])
+        self.assertEqual((got["state"], got["decided_by"]), ("allowed", ORCH))
+        self.assertIn("no open permission requests", self.cli("permits")[1])
+
+    def test_cli_permit_needs_a_name_and_a_decision(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertNotEqual(cli.main(["permit", str(self.perm["id"]), "allow"]), 0)
+        with self.assertRaises(SystemExit):
+            cli.main(["permit", str(self.perm["id"]), "maybe", "--as", ORCH])
+
+    def test_mcp_hub_permit_decides_as_caller(self):
+        srv = mcp.Server(ORCH)
+        self.addCleanup(srv.close)
+        self.assertIn("hub_permit", {t["name"] for t in mcp.TOOLS})
+        out = srv.call_tool("hub_permit", {"id": self.perm["id"], "decision": "deny"})
+        self.assertIn("denied", out)
+        self.assertEqual(permits.get(self.hub, self.perm["id"])["decided_by"], ORCH)
+
+    def test_brief_puts_permission_requests_first(self):
+        self.hub.join("other", "claude", project="acme")
+        self.hub.set_status("other", "waiting", "a question")
+        text = brief.lines(brief.collect(self.hub))
+        needs = text.index("Needs you:")
+        self.assertIn(f"#{self.perm['id']} {WORKER} asks: git push origin HEAD", text[needs + 1])
+
+    def test_role_says_permit_only_on_owner_word(self):
+        self.assertIn("hub_permit", orchestrator.ROLE)
+        self.assertIn("only with the owner's", orchestrator.ROLE)
 
 
 class MigrationTest(unittest.TestCase):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from . import dispatch
+from . import dispatch, permits
 from .store import STATES, Hub
 
 MAX_CHARS = 1500
@@ -48,6 +48,7 @@ def collect(hub: Hub, projects: list[str] | None = None) -> dict:
         "failed_runs": [{"id": r["id"], "name": r["name"], "state": r["state"], "exit_code": r["exit_code"],
                          "card": r["card"]} for r in failed],
         "locks": len(hub.locks()),
+        "permissions": [{"id": p["id"], "line": permits.line(p)} for p in permits.pending(hub, projects or None)],
     }
 
 
@@ -66,7 +67,7 @@ def _section(title: str, rows: list[str]) -> list[str]:
 
 def lines(data: dict) -> list[str]:
     """The brief as text for a terminal or a chat message, at most MAX_CHARS long."""
-    if not data["counts"] and not data["failed_runs"] and not data["runs_alive"]:
+    if not data["counts"] and not data["failed_runs"] and not data["runs_alive"] and not data["permissions"]:
         return ["no active sessions"]
     total = sum(data["counts"].values())
     parts = [f"{total} sessions: " + " · ".join(f"{n} {state}" for state, n in data["counts"].items())]
@@ -75,7 +76,7 @@ def lines(data: dict) -> list[str]:
     parts.append(f"{data['runs_alive']} runs alive")
     parts.append(f"{data['locks']} locks")
     out = [" | ".join(parts)]
-    out += _section("Needs you:", [
+    out += _section("Needs you:", [f"  🔐 {_cut(p['line'], STATUS_WIDTH + 30)}" for p in data["permissions"]] + [
         f"  {'!' if s['state'] == 'blocked' else '?'} {s['name']} {s['state']} {s['minutes']} min"
         + (f" [{_cut(s['task'], 30)}]" if s["task"] else "") + (f" — {_cut(s['status'])}" if s["status"] else "")
         for s in data["attention"]])

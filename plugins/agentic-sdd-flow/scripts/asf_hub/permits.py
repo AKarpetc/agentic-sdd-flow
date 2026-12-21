@@ -22,6 +22,18 @@ def pending(h: Hub, projects: list[str] | None = None) -> list[dict]:
     return [r for r in rows if not projects or r["project"] in projects]
 
 
+def decided(h: Hub, limit: int = 50) -> list[dict]:
+    """The latest requests that are no longer open, newest first."""
+    return [dict(r) for r in h.db.execute("SELECT * FROM permissions WHERE state != 'pending' ORDER BY id DESC "
+                                          "LIMIT ?", (limit,))]
+
+
+def line(p: dict) -> str:
+    """One request as the owner reads it."""
+    why = f" ({p['reason']})" if p["reason"] else ""
+    return f"#{p['id']} {p['worker']} asks: {p['title']}{why}"
+
+
 def ask(h: Hub, run: dict, title: str, reason: str = "", detail: str = "") -> dict:
     """Records the request, marks the worker blocked and asks the run's orchestrator."""
     title = mask(" ".join(str(title or "").split()), MAX_TITLE) or "a tool call"

@@ -9,7 +9,7 @@ import sys
 from collections.abc import Callable
 from typing import Any, BinaryIO, TextIO
 
-from . import brief, store
+from . import brief, permits, store
 from .store import Hub, HubError
 
 SERVER_INFO = {"name": "asf-hub", "version": "1.0.0"}
@@ -78,6 +78,12 @@ TOOLS: list[dict] = [
      "required": ["name", "key"]},
     {"name": "hub_locks", "description": "List active locks: key, holder, expiry, note.",
      "props": {}, "required": []},
+    {"name": "hub_permit",
+     "description": "Answer a worker's permission request (a hub question with ref perm:<id>): allow or deny it. "
+                    "Only with the owner's explicit answer; the first answer wins.",
+     "props": {"name": NAME, "id": {"type": "integer", "description": "The request id, #<id>."},
+               "decision": {"type": "string", "enum": ["allow", "deny"]}},
+     "required": ["name", "id", "decision"]},
     {"name": "hub_brief",
      "description": "A few lines for the owner: sessions that need them (blocked, waiting) with the reason, "
                     "working and silent ones, runs failed in 24 h, live runs and locks. Prefer it to hub_who and "
@@ -151,6 +157,12 @@ class Server:
                                  _str(args, "note")))
         if name == "hub_release":
             return _dump(h.release(self._name(args), _str(args, "key", True) or "", bool(args.get("force"))))
+        if name == "hub_permit":
+            perm_id, decision = args.get("id"), _str(args, "decision", True)
+            if not isinstance(perm_id, int) or decision not in ("allow", "deny"):
+                raise ToolError("hub_permit needs an integer 'id' and 'decision' allow or deny")
+            p = permits.decide(h, perm_id, decision == "allow", self._name(args))
+            return f"#{p['id']} {p['state']}: {p['worker']} {p['title']}"
         if name == "hub_set_status":
             return _dump(h.set_status(self._name(args), _str(args, "state", True), _str(args, "status")))
         if self.default_name:

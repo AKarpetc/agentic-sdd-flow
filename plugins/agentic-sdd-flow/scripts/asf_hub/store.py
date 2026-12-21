@@ -105,8 +105,7 @@ CREATE TABLE IF NOT EXISTS permissions (
     state TEXT NOT NULL DEFAULT 'pending',
     decided_by TEXT,
     asked_at TEXT NOT NULL,
-    decided_at TEXT,
-    tg_message_id INTEGER
+    decided_at TEXT
 );
 CREATE INDEX IF NOT EXISTS permissions_state ON permissions (state);
 """,

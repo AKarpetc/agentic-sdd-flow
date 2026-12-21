@@ -14,8 +14,8 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import bot, brief, dispatch, importer, mcp, orchestrator, store, ui
-from .store import Hub, HubBusy, HubError
+from . import bot, brief, dispatch, importer, mcp, orchestrator, permits, store, ui
+from .store import Hub, HubBusy, HubError, local_time
 
 EXIT_ERROR, EXIT_BUSY = 1, 3
 Handler = Callable[[argparse.Namespace], int]
@@ -235,6 +235,21 @@ def _tell(hub: Hub, args: argparse.Namespace) -> int:
 
 
 @uses_hub
+def _permits(hub: Hub, args: argparse.Namespace) -> int:
+    rows = permits.pending(hub, [args.project] if args.project else None)
+    emit(args, rows, [f"{permits.line(p)} — since {local_time(p['asked_at'], '%H:%M')}" for p in rows],
+         "no open permission requests")
+    return 0
+
+
+@uses_hub
+def _permit(hub: Hub, args: argparse.Namespace) -> int:
+    p = permits.decide(hub, args.id, args.decision == "allow", need_name(args, "permit"))
+    emit(args, p, [f"#{p['id']} {p['state']}: {p['worker']} {p['title']}"])
+    return 0
+
+
+@uses_hub
 def _stop(hub: Hub, args: argparse.Namespace) -> int:
     r = dispatch.stop(hub, args.worker, need_name(args, "stop"), args.force)
     emit(args, r, [f"stopped: {r['name']} (pid {r['pid']})"])
@@ -270,6 +285,11 @@ def register_dispatch(sub: argparse._SubParsersAction) -> None:
     c = command(sub, "tell", 'instruct a worker: tell WORKER --as ORCH "text"', _tell)
     c.add_argument("worker")
     c.add_argument("text", nargs="+")
+    c = command(sub, "permits", "open permission requests of workers: permits [--project P]", _permits)
+    c.add_argument("--project")
+    c = command(sub, "permit", "answer a worker's permission request: permit ID allow|deny --as NAME", _permit)
+    c.add_argument("id", type=int)
+    c.add_argument("decision", choices=("allow", "deny"))
     c = command(sub, "stop", "stop a worker's process: stop WORKER --as NAME [--force]", _stop)
     c.add_argument("worker")
     c.add_argument("--force", action="store_true", help="stop a worker another session launched")

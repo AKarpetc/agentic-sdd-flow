@@ -9,6 +9,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import time
 import urllib.request
 from collections.abc import Callable
@@ -17,8 +18,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import brief, dispatch
-from .store import OWNER, Hub, HubError, hub_dir
+from . import brief, dispatch, permits
+from .store import OWNER, Hub, HubError, hub_dir, local_time
 
 API = "https://api.telegram.org"
 POLL_TIMEOUT = 25
@@ -28,6 +29,8 @@ LOCKOUT = timedelta(hours=1)
 MAX_FAILS = 5
 STRANGER_WINDOW = timedelta(hours=1)
 PENDING_TTL = timedelta(minutes=10)
+BUTTON_RE = re.compile(r"perm:(\d+):(allow|deny)\Z")
+DECIDED = {"allowed": "✓", "denied": "✗", "gone": "—"}
 NOTIFY = {"blocked": "!", "waiting": "?", "done": "✓"}
 FAILED_RUNS = ("failed", "lost")
 HELP = ("/status — who needs you, who works, failed runs\n"
@@ -35,6 +38,7 @@ HELP = ("/status — who needs you, who works, failed runs\n"
         "/lock — close them now\n"
         "/orch — start the orchestrator; talk to it in the Claude app (Remote Control)\n"
         "/tell <worker> <text> — an instruction to a worker\n"
+        "/allow <id>, /deny <id> — answer a worker's permission request (or press its buttons)\n"
         "/stop <worker> — stop a worker")
 
 
@@ -156,15 +160,21 @@ class Bot:
         """One getUpdates round, then notifications; returns how many updates it handled."""
         offset = int(self._get("offset") or 0)
         updates = self.api("getUpdates", {"offset": offset + 1, "timeout": timeout,
-                                          "allowed_updates": ["message"]}) or []
+                                          "allowed_updates": self.allowed_updates()}) or []
         for update in updates:
             try:
-                self.handle(update.get("message") or {})
+                if "callback_query" in update:
+                    self.button(update["callback_query"])
+                else:
+                    self.handle(update.get("message") or {})
             except HubError as exc:
                 self.send(str(exc))
             self._set("offset", str(update["update_id"]))
         self.notify()
         return len(updates)
+
+    def allowed_updates(self) -> list[str]:
+        return ["message", "callback_query"]
 
     # ---------- commands ----------
 
@@ -190,10 +200,36 @@ class Bot:
         elif command == "/lock":
             self._set("unlock_until", None)
             self.send("locked")
-        elif command in ("/orch", "/stop", "/tell"):
+        elif command in ("/orch", "/stop", "/tell", "/allow"):
             self.send(self._act(command, rest.strip()))
+        elif command == "/deny":
+            self.send(self._decide(rest.strip(), False))
         else:
             self.send("For a conversation open the orchestrator in the Claude app (/orch starts it).\n\n" + HELP)
+
+    def button(self, query: dict) -> None:
+        """A press on a permission request's button: Deny at once, Allow inside the password window."""
+        if (query.get("from") or {}).get("id") != self.settings.owner_chat:
+            return
+        found = BUTTON_RE.match(str(query.get("data") or ""))
+        if not found:
+            reply = "unknown button"
+        elif found.group(2) == "deny":
+            reply = self._decide(found.group(1), False)
+        else:
+            reply = self._act("/allow", found.group(1))
+            if reply.startswith("send the password"):
+                self.send(reply)
+        self.api("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": reply[:200]})
+
+    def _decide(self, perm_id: str, allow: bool) -> str:
+        if not perm_id.isdigit():
+            return ("/allow" if allow else "/deny") + " <id>: the number after # in the request"
+        try:
+            p = permits.decide(self.hub, int(perm_id), allow, OWNER)
+        except HubError as exc:
+            return str(exc)
+        return f"#{p['id']} {p['state']}: {p['worker']} {p['title']}"
 
     def _delete(self, msg: dict) -> None:
         self.api("deleteMessage", {"chat_id": self.settings.owner_chat, "message_id": msg.get("message_id")})
@@ -268,6 +304,8 @@ class Bot:
             return f"send the password to run {command}"
         if command == "/orch":
             return self.launcher()
+        if command == "/allow":
+            return self._decide(rest, True)
         worker, _, text = rest.partition(" ")
         if not worker:
             return f"{command} <worker>" + (" <text>" if command == "/tell" else "")
@@ -293,7 +331,8 @@ class Bot:
                 continue
             self._set(f"seen:{s['name']}", signature)
             mark = NOTIFY.get(s["state"])
-            if not first and mark:
+            asking = s["state"] == "blocked" and str(s["status"] or "").startswith("permission #")
+            if not first and mark and not asking:
                 status = f" — {s['status']}" if s["status"] and s["state"] != "done" else ""
                 lines.append(f"{mark} {s['name']} {s['state']}{status}")
         for r in dispatch.runs(self.hub, limit=50):
@@ -306,6 +345,31 @@ class Bot:
         self._set("init", "1")
         if lines:
             self.send("\n".join(lines))
+        self._notify_permissions(list(keep) or None)
+
+    def _notify_permissions(self, projects: list[str] | None) -> None:
+        """Each new request once with Allow/Deny buttons; once decided anywhere, its message shows the outcome."""
+        for p in permits.pending(self.hub, projects):
+            if self._get(f"perm:{p['id']}") is not None:
+                continue
+            buttons = [[{"text": "Allow", "callback_data": f"perm:{p['id']}:allow"},
+                        {"text": "Deny", "callback_data": f"perm:{p['id']}:deny"}]]
+            sent = self.api("sendMessage", {"chat_id": self.settings.owner_chat, "text": "🔐 " + permits.line(p),
+                                            "reply_markup": {"inline_keyboard": buttons}})
+            self._set(f"perm:{p['id']}", str((sent or {}).get("message_id") or 0))
+        for p in permits.decided(self.hub):
+            message_id = self._get(f"perm:{p['id']}")
+            if message_id is None or self._get(f"perm-done:{p['id']}"):
+                continue
+            self._set(f"perm-done:{p['id']}", "1")
+            outcome = p["decided_by"] if p["state"] == "gone" else f"{p['state']} by {p['decided_by']}"
+            text = (f"{DECIDED.get(p['state'], '·')} #{p['id']} {p['worker']}: {p['title']} — {outcome} "
+                    f"{local_time(p['decided_at'], '%H:%M')}")
+            try:
+                self.api("editMessageText", {"chat_id": self.settings.owner_chat, "message_id": int(message_id),
+                                             "text": text})
+            except RuntimeError:
+                self.send(text)
 
 
 def run_forever(bot: Bot, log: Callable[[str], None]) -> None:
