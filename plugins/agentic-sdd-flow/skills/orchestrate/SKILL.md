@@ -132,8 +132,9 @@ mention anything stuck, re-arm.
   commits, checks, verdict) and pass each point of the report's "What to remember" to `memory_propose` with
   `repo` — only facts that hold beyond this task.
 - `event` from `asf-hub` starting with `relay N → N+1` → nothing to do: the worker's context filled, it wrote
-  a handoff and a successor under the same name goes on in the same folder. `blocked` with `relay stopped`
-  (no progress between two handoffs, or `orchestration.relay.max` reached) → bring it to the user.
+  a handoff and a successor under the same name goes on in the same folder. `alert` from `asf-hub` starting with
+  `relay stopped` (no progress between two handoffs, or `orchestration.relay.max` reached; the worker is
+  `blocked`) → bring it to the user.
 - `alert` from `asf-hub` that a worker exited without done (it is `blocked`) → `asf-hub team --as <orch>`, show
   the user the tail of the run log it names, and offer `asf-hub tell` to resume it or a new
   `asf-hub dispatch`.

@@ -275,7 +275,7 @@ def _argv_value(run: dict, flag: str) -> str | None:
 def _block(h: Hub, run: dict, reason: str) -> dict:
     h.set_status(run["name"], "blocked", f"relay stopped: {reason}")
     h.post(SYSTEM, f"relay stopped for {run['name']}: {reason}", to=run["orchestrator"], project=run["project"],
-           kind="event", ref=run["card"], system=True)
+           kind="alert", ref=run["card"], mode="steer", system=True)
     return {"state": "blocked", "reason": reason}
 
 

@@ -171,6 +171,16 @@ class FinishTest(RelayCase):
         self.assertEqual(status["state"], "blocked")
         self.assertTrue(status["status"].startswith("relay stopped:"))
 
+    def test_a_stopped_relay_reaches_the_orchestrators_running_turn(self):
+        from asf_hub import deliver
+        orch = asf_config.orchestration_config({"orchestration": {"relay": {"max": 1}}})
+        link = relay.begin(self.hub, self.wrun)
+        self.commit("export.py")
+        self.handoff(link, "- export")
+        relay.finish(self.hub, link, orch, self.spawner, 0.7)
+        out = deliver.hook_output("PostToolUse", {}, self.hub, ORCH)
+        self.assertIn("relay stopped", out["hookSpecificOutput"]["additionalContext"])
+
     def test_the_link_limit_blocks(self):
         orch = asf_config.orchestration_config({"orchestration": {"relay": {"max": 1}}})
         link = relay.begin(self.hub, self.wrun)
