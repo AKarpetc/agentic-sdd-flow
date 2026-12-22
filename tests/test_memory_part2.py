@@ -99,5 +99,57 @@ class IngestRunTest(MemoryCase):
         self.assertEqual(self.mem.pending()[0]["repo"], "acme-api")
 
 
+
+class KeywordsTest(MemoryCase):
+    def add(self, ops: list[dict]) -> None:
+        consolidate.run(self.mem, runner=FakeRunner(ops))
+
+    def test_the_consolidator_asks_for_russian_and_english_keywords(self):
+        self.mem.propose("The server builds with the .NET 11 SDK", "semantic", "seen", API)
+        runner = FakeRunner([])
+        consolidate.run(self.mem, runner=runner)
+        self.assertIn("keywords", runner.prompts[0])
+        self.assertIn("Russian and English", runner.prompts[0])
+        self.assertIn("keywords", json.dumps(consolidate.OPS_SCHEMA))
+
+    def test_an_added_record_is_found_by_its_keywords_in_the_other_language(self):
+        c = self.mem.propose("The server builds with the .NET 11 SDK", "semantic", "seen", API)["id"]
+        self.add([{"candidate": c, "op": "ADD", "reason": "new", "keywords": "сборка собрать build SDK дотнет"}])
+        [rec] = self.mem.records(API)
+        self.assertEqual(rec["keywords"], "сборка собрать build SDK дотнет")
+        self.assertEqual([r["id"] for r in self.mem.recall("сборка сервера", API)], [rec["id"]])
+
+    def test_keywords_that_look_like_a_secret_are_dropped(self):
+        c = self.mem.propose("Deploys need the VPN", "semantic", "seen", API)["id"]
+        self.add([{"candidate": c, "op": "ADD", "reason": "new", "keywords": "vpn glpat-abcdefghijklmnopqrstu"}])
+        self.assertEqual(self.mem.records(API)[0]["keywords"], "")
+
+    def test_a_schema_1_index_is_rebuilt_over_text_and_keywords(self):
+        path = self.dir / "old.db"
+        db = sqlite3.connect(path)
+        db.executescript(memory.SCHEMA + "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
+                         "INSERT INTO meta VALUES ('schema_version', '1');")
+        db.execute("INSERT INTO records (kind, text, source, confidence, created_at) "
+                   "VALUES ('semantic', 'Kiosk tests need a stand', 'owner', 1.0, ?)", (T0.isoformat(),))
+        db.commit()
+        db.close()
+        mem = memory.Memory(path, clock=lambda: T0)
+        self.addCleanup(mem.close)
+        self.assertEqual(len(mem.recall("kiosk", memory.Scope("", ""))), 1)
+        with mem.tx():
+            mem.db.execute("UPDATE records SET keywords = 'киоск'")
+        self.assertEqual(len(mem.recall("киоск", memory.Scope("", ""))), 1)
+
+
+    def test_an_operation_journaled_before_keywords_can_still_be_undone(self):
+        rec = self.mem.add_owner("Kiosk tests need a stand", API)
+        old = {k: v for k, v in rec.items() if k != "keywords"}
+        with self.mem.tx():
+            self.mem.db.execute("UPDATE records SET status = 'archived' WHERE id = ?", (rec["id"],))
+            oid = self.mem.journal("FORGET", "owner", "old op", record_id=rec["id"], before={str(rec["id"]): old})
+        self.mem.undo(oid, "owner", owner=True)
+        self.assertEqual(self.mem.get(rec["id"])["status"], "active")
+
+
 if __name__ == "__main__":
     unittest.main()

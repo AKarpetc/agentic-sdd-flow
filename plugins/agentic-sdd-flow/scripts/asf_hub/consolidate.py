@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import redact
-from .memory import MAX_TEXT, Memory, Scope, _scope_sql, memory_dir, normalize
+from .memory import MAX_KEYWORDS, MAX_TEXT, Memory, Scope, _scope_sql, memory_dir, normalize
 
 LOG_LIMIT = 1_000_000
 OPS_SCHEMA: dict = {
@@ -24,7 +24,8 @@ OPS_SCHEMA: dict = {
     "properties": {"ops": {"type": "array", "items": {
         "type": "object", "required": ["candidate", "op", "reason"],
         "properties": {"candidate": {"type": "integer"}, "op": {"enum": ["ADD", "UPDATE", "INVALIDATE", "NOOP"]},
-                       "target": {"type": "integer"}, "text": {"type": "string"}, "reason": {"type": "string"}}}}}}
+                       "target": {"type": "integer"}, "text": {"type": "string"}, "keywords": {"type": "string"},
+                       "reason": {"type": "string"}}}}}}
 OPS = ("ADD", "UPDATE", "INVALIDATE", "NOOP")
 REARM = timedelta(days=14)
 CAP_SHARE = 0.25
@@ -38,6 +39,8 @@ For every candidate return exactly one operation:
 - INVALIDATE — it shows one shown record (`target`) is wrong or obsolete.
 - NOOP — one shown record (`target`) already says it.
 `target` must be one of the record ids shown under that candidate. Give a short `reason`.
+For ADD and UPDATE also give `keywords`: 3 to 10 space-separated search words in Russian and English that someone
+looking for this fact would type — synonyms and the other language's terms, not the words already in the text.
 
 """
 Runner = Callable[[list[str], Path, float, dict], str]
@@ -212,13 +215,15 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
     if kind != "ADD":
         used.add(target)
     source, conf = f"agent:{c['session'] or c['tool'] or 'unknown'}", c["confidence"]
+    keywords = " ".join(str(op.get("keywords") or "").split())[:MAX_KEYWORDS]
+    keywords = "" if redact.contains_secret(keywords) else keywords
     if kind == "ADD":
-        rid = mem.insert_record(text, c["kind"], scope, source, conf, c.get("role") or "")
+        rid = mem.insert_record(text, c["kind"], scope, source, conf, c.get("role") or "", keywords)
         oid = mem.journal("ADD", "consolidator", reason, batch=batch, candidate_id=c["id"], record_id=rid,
                           before={str(rid): None}, after=mem.get(rid))
     elif kind == "UPDATE":
         rid = mem.insert_record(text, c["kind"], Scope(old["repo"], old["repo_id"]), source, conf,
-                                c.get("role") or old["role"])
+                                c.get("role") or old["role"], keywords)
         mem.db.execute("UPDATE records SET status = 'superseded', superseded_by = ? WHERE id = ?", (rid, target))
         oid = mem.journal("UPDATE", "consolidator", reason, batch=batch, candidate_id=c["id"], record_id=rid,
                           target_id=target, before={str(target): old, str(rid): None}, after=mem.get(rid))
