@@ -38,10 +38,12 @@ def receipt(payload: dict, session: str, post: bool) -> dict | None:
         hub = Hub(busy_timeout=1.0)
         try:
             if post:
-                output = payload.get("error") or payload.get("tool_response") or ""
-                effects.record(hub, effect, session, not payload.get("error"),
+                response = payload.get("tool_response")
+                failed = bool(payload.get("error")) or (isinstance(response, dict) and response.get("isError") is True)
+                output = payload.get("error") or response or ""
+                effects.record(hub, effect, session, not failed,
                                output if isinstance(output, str) else json.dumps(output),
-                               confirmed=bool(payload.get("error")) or "tool_response" in payload)
+                               confirmed=failed or bool(response))
                 return None
             out = effects.check(hub, effect)
         finally:

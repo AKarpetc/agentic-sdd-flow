@@ -357,7 +357,7 @@ class AgyUnconfirmedTest(unittest.TestCase):
         self.assertIn("https://git.example.com/acme/api/-/merge_requests/7", out["reason"])
         self.assertEqual(self.state("mr-create:acme/api:f/y"), "done")
         self.assertEqual(self.cli_log.read_text(encoding="utf-8").split(),
-                         "mr list --source-branch f/y --output json -R acme/api".split())
+                         "mr list --source-branch f/y --all --output json -R acme/api".split())
 
     def test_a_repeat_whose_mr_is_missing_goes_to_the_gate_and_is_recorded_again(self):
         call = self.command("glab mr create -R acme/api -s f/y")
@@ -392,7 +392,7 @@ class AgyUnconfirmedTest(unittest.TestCase):
         self.assertEqual(out["decision"], "deny")
         self.assertIn("https://github.com/acme/api/pull/7", out["reason"])
         self.assertEqual(self.cli_log.read_text(encoding="utf-8").split(),
-                         "pr list --head f/q --json url -R acme/api".split())
+                         "pr list --head f/q --state all --json url,state -R acme/api".split())
 
     def test_a_repeated_comment_asks_the_owner_with_the_receipt(self):
         call = self.command("glab mr note 12 -R acme/api -m 'LGTM'")

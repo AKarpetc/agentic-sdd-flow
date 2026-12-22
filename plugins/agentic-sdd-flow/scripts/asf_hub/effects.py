@@ -13,6 +13,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 
 from . import gate
+from .redact import mask
 from .store import Hub, HubError, local_time
 
 MR_WORDS = {"mr", "merge", "pr", "pull"}
@@ -34,8 +35,8 @@ NO_BRANCH = "no-branch"
 UNCONFIRMED = "unconfirmed"
 NOT_REPORTED = "Antigravity does not report how the call ended"
 CHECK_TIMEOUT = 8.0
-MR_LIST = {"glab": ("mr", "list", "--source-branch", "{branch}", "--output", "json"),
-           "gh": ("pr", "list", "--head", "{branch}", "--json", "url")}
+MR_LIST = {"glab": ("mr", "list", "--source-branch", "{branch}", "--all", "--output", "json"),
+           "gh": ("pr", "list", "--head", "{branch}", "--state", "all", "--json", "url,state")}
 
 
 def _digest(value: object) -> str:
@@ -82,7 +83,7 @@ def _flag(tokens: list[str], names: tuple[str, ...]) -> str:
             if name.startswith("--") and token.startswith(name + "="):
                 return token.split("=", 1)[1]
             if len(name) == 2 and token.startswith(name) and len(token) > 2:
-                return token[2:]
+                return token[3:] if token[2] == "=" else token[2:]
     return ""
 
 
@@ -120,7 +121,7 @@ def _command(command: str, cwd: str) -> dict | None:
             repo_flag = _flag(tokens, REPO_FLAGS)
             branch = _flag(tokens, BRANCH_FLAGS) or current_branch(here)
             effect = _mr(repo_flag or repo_id(here), branch or NO_BRANCH, "cli")
-            if branch:
+            if branch and ":" not in branch:
                 effect["check"] = {"cli": tokens[0], "repo": repo_flag, "branch": branch, "cwd": here}
             return effect
         if head in COMMENTS:
@@ -196,8 +197,8 @@ def _blocking(h: Hub, row: dict | None) -> dict | None:
 
 
 def find_mr(check_: dict) -> tuple[bool | None, str]:
-    """An open MR or PR from the branch: (True, its link), (False, "") when there is none, (None, why) when the
-    check could not run."""
+    """An open or merged MR or PR from the branch: (True, its link), (False, "") when there is none or only closed
+    ones, (None, why) when the check could not run."""
     cli = check_["cli"]
     argv = [cli, *(a.format(branch=check_["branch"]) for a in MR_LIST[cli])]
     if check_.get("repo"):
@@ -206,19 +207,20 @@ def find_mr(check_: dict) -> tuple[bool | None, str]:
         out = subprocess.run(argv, cwd=check_.get("cwd") or None, capture_output=True, text=True,
                              timeout=CHECK_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"{cli}: {exc}"
+        return None, mask(f"{cli}: {exc}")
     if out.returncode != 0:
-        return None, f"{cli} exited {out.returncode}: " + " ".join((out.stderr or out.stdout).split())[:200]
+        return None, mask(f"{cli} exited {out.returncode}: " + " ".join((out.stderr or out.stdout).split()))
     try:
-        items = json.loads(out.stdout or "[]")
+        items = json.loads((out.stdout or "").strip() or "[]")
     except ValueError:
         return None, f"{cli}: output is not JSON"
-    if not isinstance(items, list):
+    if not isinstance(items, (list, type(None))):
         return None, f"{cli}: output is not a list"
-    for item in items:
+    live = [i for i in items or [] if not (isinstance(i, dict) and str(i.get("state") or "").lower() == "closed")]
+    for item in live:
         if isinstance(item, dict) and (item.get("web_url") or item.get("url")):
             return True, str(item.get("web_url") or item.get("url"))
-    return (None, f"{cli}: an MR without a link") if items else (False, "")
+    return (None, f"{cli}: an MR without a link") if live else (False, "")
 
 
 def check(h: Hub, effect: dict) -> dict | None:
@@ -227,6 +229,8 @@ def check(h: Hub, effect: dict) -> dict | None:
     row = get(h, effect["key"])
     if not row or row["state"] != UNCONFIRMED:
         return _blocking(h, row)
+    if row["kind"] == "call" and _age(h, row["finished_at"]) >= CALL_REPEAT_AFTER:
+        return None
     if row["kind"] != "mr-create" or not effect.get("check"):
         return {"decision": "ask", "effect": row, "why": ""}
     found, detail = find_mr(effect["check"])
@@ -236,7 +240,7 @@ def check(h: Hub, effect: dict) -> dict | None:
         return {"decision": "ask", "effect": row, "why": detail}
     h.db.execute("UPDATE effects SET state = 'done', result = ?, finished_at = ? WHERE key = ? AND state = ?",
                  (detail, h._now(), row["key"], UNCONFIRMED))
-    return {"decision": "duplicate", "effect": get(h, row["key"])}
+    return {"decision": "duplicate", "effect": get(h, row["key"]) or {**row, "state": "done", "result": detail}}
 
 
 def begin(h: Hub, effect: dict, session: str, call_id: str | None = None) -> dict:
@@ -293,14 +297,14 @@ def finish(h: Hub, key: str | None, ok: bool, output: str, call_id: str | None =
 
 def record(h: Hub, effect: dict, session: str, ok: bool, output: str, confirmed: bool = True) -> None:
     """A call that has already run, recorded at once (Antigravity reports a write only after the owner allowed it);
-    without a result it is `unconfirmed`."""
+    without a result it is `unconfirmed`, and a failure (a denied repeat among them) keeps an earlier receipt."""
     now = h._now()
     state = "failed" if not ok else "done" if confirmed else UNCONFIRMED
     result = _result(ok, output) if confirmed or not ok else NOT_REPORTED
     h.db.execute("INSERT INTO effects (key, kind, target, tool, state, result, session, started_at, finished_at) "
                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state, "
                  "result = excluded.result, session = excluded.session, started_at = excluded.started_at, "
-                 "finished_at = excluded.finished_at",
+                 "finished_at = excluded.finished_at WHERE excluded.state != 'failed' OR effects.state = 'failed'",
                  (effect["key"], effect["kind"], effect["target"][:200], effect["tool"], state, result, session,
                   now, now))
 
