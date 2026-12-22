@@ -118,10 +118,10 @@ mention anything stuck, re-arm.
 - `event` from `asf-hub` starting with `relay N → N+1` → nothing to do: the worker's context filled, it wrote
   a handoff and a successor under the same name goes on in the same folder. `blocked` with `relay stopped`
   (no progress between two handoffs, or `orchestration.relay.max` reached) → bring it to the user.
-- `event` without a `done` (the process exited, the worker is `blocked`) → `asf-hub team --as <orch>`, show
+- `alert` from `asf-hub` that a worker exited without done (it is `blocked`) → `asf-hub team --as <orch>`, show
   the user the tail of the run log it names, and offer `asf-hub tell` to resume it or a new
   `asf-hub dispatch`.
-- `alert` → show it to the user.
+- Any other `alert` → show it to the user.
 
 ## 7. While it runs
 

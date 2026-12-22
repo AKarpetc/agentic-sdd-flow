@@ -396,8 +396,39 @@ class SuperviseTest(Base):
         self.assertEqual(w["state"], "blocked")
         self.assertIn("code 3", w["status"])
         self.assertIn(".log", w["status"])
-        event = self.hub.read_personal(ORCH, ("event",))[-1]
-        self.assertIn("without done", event["text"])
+        alert = self.hub.read_personal(ORCH, ("alert",))[-1]
+        self.assertIn("without done", alert["text"])
+        self.assertEqual(alert["sender"], "asf-hub")
+
+    def test_exit_without_done_reaches_the_orchestrators_running_turn(self):
+        from asf_hub import deliver
+        run = self.start("import sys; sys.exit(3)")
+        dispatch.supervise(self.hub, run["id"])
+        out = deliver.hook_output("PostToolUse", {}, self.hub, ORCH)
+        self.assertIn("without done", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_exit_without_done_leaves_the_workers_last_message_its_own(self):
+        run = self.start("import sys; sys.exit(3)")
+        self.hub.post(WORKER, "tests green", to=ORCH)
+        dispatch.supervise(self.hub, run["id"])
+        [w] = dispatch.team(self.hub, ORCH)
+        self.assertEqual(w["last_message"]["text"], "tests green")
+
+    def test_a_worker_that_did_not_start_is_an_alert(self):
+        run = self.start("pass")
+
+        def popen(*a, **kw):
+            raise FileNotFoundError("no such tool")
+
+        self.assertEqual(dispatch.supervise(self.hub, run["id"], popen=popen), 1)
+        self.assertIn("did not start", self.hub.read_personal(ORCH, ("alert",))[-1]["text"])
+
+    def test_a_stopped_worker_is_still_an_event(self):
+        run = self.start("import sys; sys.exit(3)")
+        self.hub.db.execute("UPDATE runs SET state = 'stopped' WHERE id = ?", (run["id"],))
+        dispatch.supervise(self.hub, run["id"])
+        self.assertEqual(self.hub.read_personal(ORCH, ("alert",)), [])
+        self.assertIn("stopped", self.hub.read_personal(ORCH, ("event",))[-1]["text"])
 
     def test_conversation_id_is_read_from_the_log(self):
         run = self.start(f"print('{{\"type\":\"system\",\"session_id\":\"{CONV}\"}}')")

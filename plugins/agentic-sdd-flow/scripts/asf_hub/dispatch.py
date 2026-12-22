@@ -568,11 +568,16 @@ def record_usage(h: Hub, run_id: int) -> None:
 
 
 def _finish(h: Hub, run: dict, code: int, why: str | None) -> None:
-    """Tells the orchestrator the process ended; a worker that did not post done becomes blocked."""
+    """Tells the orchestrator the process ended; a worker that did not post done becomes blocked, and the
+    orchestrator gets that as an alert in its running turn."""
     done = (h.session(run["name"]) or {}).get("state") == "done"
     text = (f"process of {run['name']} exited with code {code}" + (f" ({why})" if why else "")
             + ("" if done else f"; it exited without done in the hub — log {run['log']}"))
-    h.post(run["name"], text, to=run["orchestrator"], project=run["project"], kind="event", ref=run["card"])
+    if done or (why or "").startswith("stopped"):
+        h.post(run["name"], text, to=run["orchestrator"], project=run["project"], kind="event", ref=run["card"])
+    else:
+        h.post(SYSTEM, text, to=run["orchestrator"], project=run["project"], kind="alert", ref=run["card"],
+               mode="steer", system=True)
     if not done:
         h.set_status(run["name"], "blocked", f"process exited with code {code} without done; log {run['log']}")
 
