@@ -64,7 +64,12 @@ def decide(h: Hub, perm_id: int, allow: bool, by: str) -> dict:
         done = get(h, perm_id)
         who = f" by {done['decided_by']}" if done["decided_by"] else ""
         raise HubError(f"#{perm_id} already {done['state']}{who} at {local_time(done['decided_at'], '%H:%M')}")
-    h.set_status(current["worker"], "working", f"permission #{perm_id} {state} by {by}")
+    left = h.db.execute("SELECT id, title FROM permissions WHERE worker = ? AND state = 'pending' ORDER BY id LIMIT 1",
+                        (current["worker"],)).fetchone()
+    if left:
+        h.set_status(current["worker"], "blocked", f"permission #{left['id']}: {left['title']}")
+    else:
+        h.set_status(current["worker"], "working", f"permission #{perm_id} {state} by {by}")
     h.post(by, f"#{perm_id} {state} by {by}: {current['title']}", to=current["orchestrator"],
            project=current["project"], kind="event", ref=f"perm:{perm_id}")
     return get(h, perm_id)

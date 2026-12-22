@@ -414,6 +414,20 @@ class SuperviseTest(Base):
         [w] = dispatch.team(self.hub, ORCH)
         self.assertEqual(w["last_message"]["text"], "tests green")
 
+    def test_the_worker_is_blocked_before_the_alert_goes_out(self):
+        run = self.start("import sys; sys.exit(3)")
+        seen: list[str] = []
+        real_post = self.hub.post
+
+        def post(name, text, **kw):
+            if kw.get("kind") == "alert":
+                seen.append(self.hub.session(WORKER)["state"])
+            return real_post(name, text, **kw)
+
+        with patch.object(self.hub, "post", side_effect=post):
+            dispatch.supervise(self.hub, run["id"])
+        self.assertEqual(seen, ["blocked"])
+
     def test_a_worker_that_did_not_start_is_an_alert(self):
         run = self.start("pass")
 

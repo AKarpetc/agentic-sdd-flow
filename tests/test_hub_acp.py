@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -263,6 +264,49 @@ class DriveTest(unittest.TestCase):
             session.call("session/prompt", {}, timeout=0.3)
         self.assertEqual([p["decided_by"] for p in permits.decided(self.hub)], ["turn timed out"] * 2)
         self.assertEqual(len([m for m in sent if m.get("id") in ("p1", "p2")]), 2)
+
+    def test_an_error_while_answering_closes_the_other_open_requests(self):
+        session, sent = self.open_session()
+
+        def pipe_closed(msg: dict) -> None:
+            if msg.get("id") == "p1":
+                raise acp.AcpError("the agent closed its input")
+            sent.append(msg)
+
+        session.send = pipe_closed
+        h = Hub(self.db, clock=self.clock)
+        self.addCleanup(h.close)
+
+        def decide_first() -> None:
+            for _ in range(200):
+                open_ = sorted(p["id"] for p in permits.pending(h))
+                if len(open_) == 2:
+                    permits.decide(h, open_[0], True, "owner")
+                    return
+                time.sleep(0.02)
+
+        t = threading.Thread(target=decide_first)
+        t.start()
+        self.addCleanup(t.join, 5)
+        with self.assertRaises(acp.AcpError):
+            session.call("session/prompt", {}, timeout=5)
+        self.assertEqual(permits.pending(self.hub), [])
+
+    def test_a_locked_hub_while_closing_still_closes_and_answers_the_rest(self):
+        session, sent = self.open_session()
+        session.inbox.put({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}})
+        real_close, calls = acp.permits.close, []
+
+        def locked_once(h, perm_id, why):
+            calls.append(perm_id)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            real_close(h, perm_id, why)
+
+        with patch.object(acp.permits, "close", side_effect=locked_once):
+            self.assertEqual(session.call("session/prompt", {}, timeout=None), {"stopReason": "end_turn"})
+        self.assertEqual(len(permits.pending(self.hub)), 1)
+        self.assertEqual(sorted(m["id"] for m in sent if m.get("id") in ("p1", "p2")), ["p1", "p2"])
 
     def replied_to(self, req_id: str) -> bool:
         return self.record.exists() and any(m.get("id") == req_id and "method" not in m for m in self.received())

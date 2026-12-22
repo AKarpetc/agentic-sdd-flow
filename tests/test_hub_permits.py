@@ -47,6 +47,15 @@ class PermitsTest(unittest.TestCase):
         self.addCleanup(self.hub.close)
         self.wrun = add_run(self.hub)
 
+    def test_a_decision_keeps_the_worker_blocked_on_its_next_open_request(self):
+        first = permits.ask(self.hub, self.wrun, "git push origin HEAD")
+        second = permits.ask(self.hub, self.wrun, "glab mr create")
+        permits.decide(self.hub, first["id"], True, "owner")
+        w = self.hub.session(WORKER)
+        self.assertEqual((w["state"], w["status"]), ("blocked", f"permission #{second['id']}: glab mr create"))
+        permits.decide(self.hub, second["id"], True, "owner")
+        self.assertEqual(self.hub.session(WORKER)["state"], "working")
+
     def test_ask_marks_worker_blocked_and_questions_the_orchestrator(self):
         p = permits.ask(self.hub, self.wrun, "git push origin HEAD", reason="push needs the owner")
         self.assertEqual(p["state"], "pending")

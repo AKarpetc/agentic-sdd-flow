@@ -188,7 +188,12 @@ class _Session:
         my_id = self.next_id
         self.send({"jsonrpc": "2.0", "id": my_id, "method": method, "params": params})
         deadline = time.monotonic() + timeout if timeout is not None else None
-        return self._wait_answer(method, my_id, deadline, timeout)
+        try:
+            return self._wait_answer(method, my_id, deadline, timeout)
+        except Exception:
+            # The call is abandoned and the agent stopped: nobody is left to answer what is still open.
+            self._close_pending("worker exited", answer=False)
+            raise
 
     def _wait_answer(self, method: str, my_id: int, deadline: float | None, timeout: float | None) -> dict:
         """The one waiting loop: the call's answer, the agent's messages, and each open permission request answered
@@ -282,7 +287,10 @@ class _Session:
     def _close_pending(self, why: str, answer: bool = True) -> None:
         """Closes every open request in the hub first, then tells the agent each one is cancelled."""
         for perm_id in self.pending:
-            permits.close(self.h, perm_id, why)
+            try:
+                permits.close(self.h, perm_id, why)
+            except (HubBusy, HubError, sqlite3.OperationalError) as exc:
+                self._write_log(f"[acp] #{perm_id} not closed in the hub ({why}): {exc}")
         for perm_id in list(self.pending):
             if answer:
                 with suppress(AcpError):
