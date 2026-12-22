@@ -16,7 +16,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import redact
-from .memory import MAX_KEYWORDS, MAX_TEXT, Memory, Scope, _scope_sql, looks_like_instruction, memory_dir, normalize
+from .memory import (MAX_KEYWORDS, MAX_TEXT, Memory, Scope, _scope_sql, looks_like_instruction, memory_dir,
+                     normalize, owned)
 
 LOG_LIMIT = 1_000_000
 OPS_SCHEMA: dict = {
@@ -198,8 +199,8 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
         return refuse(f"{kind} target #{target} is {old['status']} now", False)
     if kind != "ADD" and target in used:
         return refuse(f"#{target} was already changed in this pass", False)
-    if old and old["source"] == "owner" and kind != "NOOP":
-        return refuse(f"{kind} would change owner record #{target}", True)
+    if old and owned(old) and kind != "NOOP":
+        return refuse(f"{kind} would change the owner's record #{target}", True)
     text = " ".join(str(op.get("text") or c["text"]).split())
     if kind in ("ADD", "UPDATE"):
         if redact.contains_secret(text) or len(text) > MAX_TEXT or looks_like_instruction(text):

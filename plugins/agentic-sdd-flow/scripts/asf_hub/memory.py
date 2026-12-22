@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import fnmatch
 import functools
+import hashlib
 import json
 import os
 import re
@@ -105,9 +106,18 @@ def parse_note(path: Path) -> dict | None:
     if len(description) > MAX_TEXT:
         description = description[:MAX_TEXT - 1] + "…"
     name = fields.get("name") or path.stem
-    words = " ".join(re.split(r"[_\-\s]+", name) + " ".join(lines).split()[:20])
+    names = [w for w in re.split(r"[_\-\s]+", name) if w]
+    body = [w for w in " ".join(lines).split()[:20] if not redact.contains_secret(w)]
+    words = " ".join(names + body)
+    if redact.contains_secret(words) or looks_like_instruction(words):
+        words = " ".join(names)
     return {"text": description, "kind": NOTE_KINDS.get(fields.get("type", ""), "semantic"),
-            "keywords": " ".join(words.split())[:MAX_KEYWORDS], "path": str(path)}
+            "keywords": words[:MAX_KEYWORDS], "path": str(path)}
+
+
+def owned(record: dict) -> bool:
+    """The owner's own record or a note imported from the owner's auto-memory: agents and the consolidator keep off."""
+    return record.get("source") == "owner" or str(record.get("source") or "").startswith("import:")
 
 
 def looks_like_instruction(text: str) -> bool:
@@ -640,10 +650,11 @@ class Memory:
                 continue
             found.append(note)
         user = Scope("", "")
+        tag = hashlib.sha1(str(folder.resolve()).encode()).hexdigest()[:8]
         imported, before = 0, {}
         with self.tx() as db:
             for note in found:
-                origin = f"claude:{Path(note['path']).name}"
+                origin = f"claude:{tag}/{Path(note['path']).name}"
                 old = db.execute("SELECT * FROM records WHERE source = ? AND origin = ? AND status = 'active'",
                                  (IMPORT_SOURCE, origin)).fetchone()
                 if old and old["text"] == note["text"]:
@@ -652,13 +663,14 @@ class Memory:
                 imported += 1
                 if dry_run:
                     continue
-                if old:
-                    before[str(old["id"])] = dict(old)
-                    db.execute("UPDATE records SET status = 'superseded' WHERE id = ?", (old["id"],))
                 rid = self.insert_record(note["text"], note["kind"], user, IMPORT_SOURCE, 0.9,
                                          keywords=note["keywords"], verified_by="owner",
                                          write_reason="imported from the Claude Code auto-memory")
                 db.execute("UPDATE records SET origin = ? WHERE id = ?", (origin, rid))
+                if old:
+                    before[str(old["id"])] = dict(old)
+                    db.execute("UPDATE records SET status = 'superseded', superseded_by = ? WHERE id = ?",
+                               (rid, old["id"]))
                 before[str(rid)] = None
             op = self.journal("IMPORT", "owner", f"{imported} notes from {folder}", before=before) \
                 if before and not dry_run else None
@@ -672,7 +684,8 @@ class Memory:
             if not isinstance(item, dict) or not isinstance(item.get("expect"), list):
                 continue
             found = self.recall(str(item.get("q") or ""), scope, k, bump=False)
-            keys = {r["origin"] for r in found if r["origin"]} | {f"m:{r['id']}" for r in found}
+            keys = ({r["origin"] for r in found if r["origin"]} | {f"m:{r['id']}" for r in found}
+                    | {re.sub(r"^claude:[0-9a-f]{8}/", "claude:", r["origin"]) for r in found if r["origin"]})
             if keys & set(item["expect"]):
                 hits += 1
             else:
@@ -717,8 +730,8 @@ class Memory:
         return self.get(record_id) or {}
 
     def _guard_owner(self, record: dict | None, owner: bool) -> None:
-        if record and record["source"] == "owner" and not owner:
-            raise MemoryStoreError("owner records are changed only with --as owner")
+        if record and owned(record) and not owner:
+            raise MemoryStoreError("owner records and imported notes are changed only with --as owner")
 
     def forget(self, record_id: int, reason: str, by: str, owner: bool = False, scope: Scope | None = None) -> dict:
         """Archives an active record; the owner's only with owner=True; with a scope, only a record of it or of

@@ -462,7 +462,7 @@ class ImportClaudeTest(MemoryCase):
         rec = rows["A code comment is one or two lines carrying the idea — the rest goes in the Jira ticket."]
         self.assertEqual((rec["source"], rec["verified_by"], rec["kind"], rec["repo"]),
                          ("import:claude", "owner", "semantic", ""))
-        self.assertEqual(rec["origin"], "claude:feedback_comments-are-short.md")
+        self.assertRegex(rec["origin"], r"^claude:[0-9a-f]{8}/feedback_comments-are-short\.md$")
         self.assertIn("comments", rec["keywords"])
         self.assertEqual(rows["Synonym search for the acme catalogue is planned in three tiers"]["kind"], "episodic")
         self.assertEqual([r["text"] for r in self.mem.recall("jira comment", API)][:1], [rec["text"]])
@@ -500,6 +500,55 @@ class ImportClaudeTest(MemoryCase):
             self.assertEqual(cli.main(["memory", "import-claude", str(folder)]), 1)
         self.assertIn("--as owner", err.getvalue())
 
+
+
+class ImportProtectionTest(MemoryCase):
+    def imported(self) -> dict:
+        self.mem.import_claude(ImportClaudeTest.notes(self))
+        return next(r for r in self.mem.records(memory.Scope("", "")) if r["origin"].endswith("project_acme-search.md"))
+
+    def test_the_consolidator_cannot_change_an_imported_note(self):
+        note = self.imported()
+        for op in ("UPDATE", "INVALIDATE"):
+            c = self.mem.propose("Synonym search ships in two tiers now", "semantic", "seen", API)["id"]
+            self.mem.db.execute("UPDATE candidates SET repo = '', repo_id = '' WHERE id = ?", (c,))
+            consolidate.run(self.mem, runner=FakeRunner([{"candidate": c, "op": op, "target": note["id"],
+                                                          "text": "Synonym search ships in two tiers", "reason": "x"}]))
+            self.assertEqual(self.mem.get(note["id"])["status"], "active", op)
+
+    def test_an_agent_cannot_forget_an_imported_note(self):
+        note = self.imported()
+        with self.assertRaises(memory.MemoryStoreError):
+            self.mem.forget(note["id"], "stale", "w1")
+        self.assertEqual(self.mem.forget(note["id"], "stale", "owner", owner=True)["status"], "archived")
+
+    def test_a_secret_in_a_note_body_stays_out_of_its_keywords(self):
+        folder = self.dir / "secret-notes"
+        folder.mkdir()
+        (folder / "reference_db.md").write_text(
+            "---\nname: reference_db\ndescription: The staging database lives on the shared host\n---\n\n"
+            "Connect with postgres://admin:Secret99@db.example/app glpat-abcdefghijklmnopqrstu\n", encoding="utf-8")
+        self.mem.import_claude(folder)
+        [rec] = self.mem.records(memory.Scope("", ""))
+        self.assertNotIn("Secret99", rec["keywords"])
+        self.assertNotIn("glpat", rec["keywords"])
+
+    def test_notes_of_two_folders_with_the_same_file_name_both_stay(self):
+        a, b = self.dir / "a" / "memory", self.dir / "b" / "memory"
+        for folder, text in ((a, "Folder A fact about kiosks"), (b, "Folder B fact about banners")):
+            folder.mkdir(parents=True)
+            (folder / "note.md").write_text(f"---\nname: note\ndescription: {text}\n---\nbody\n", encoding="utf-8")
+            self.mem.import_claude(folder)
+        self.assertEqual(len(self.mem.records(memory.Scope("", ""))), 2)
+
+    def test_a_replaced_note_points_at_its_successor(self):
+        folder = ImportClaudeTest.notes(self)
+        self.mem.import_claude(folder)
+        old = next(r for r in self.mem.records(memory.Scope("", "")) if "three tiers" in r["text"])
+        (folder / "project_acme-search.md").write_text(PROJECT.replace("three tiers", "four tiers"), encoding="utf-8")
+        self.mem.import_claude(folder)
+        new = next(r for r in self.mem.records(memory.Scope("", "")) if "four tiers" in r["text"])
+        self.assertEqual(self.mem.get(old["id"])["superseded_by"], new["id"])
 
 
 class RecallEvalTest(MemoryCase):
