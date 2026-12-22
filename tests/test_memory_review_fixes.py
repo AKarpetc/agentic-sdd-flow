@@ -35,7 +35,7 @@ class Case(unittest.TestCase):
 
     def record(self, text: str, scope: memory.Scope = SHOP) -> int:
         with self.mem.tx():
-            return self.mem.insert_record(text, "semantic", scope, "agent:w0", 0.7)
+            return self.mem.insert_record(text, "semantic", scope, "agent:w0", 0.7, verified_by="w1")
 
     def propose(self, text: str, scope: memory.Scope = SHOP) -> int:
         return self.mem.propose(text, "semantic", "learned", scope, session="w1")["id"]

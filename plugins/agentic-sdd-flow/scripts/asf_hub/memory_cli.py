@@ -23,13 +23,13 @@ def _scope(args: argparse.Namespace) -> memory.Scope:
 
 def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> None:
     """The memory subcommands under `asf-hub memory`."""
-    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context, ingest-run"
+    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context, ingest-run, verify"
     msub = sub.add_parser("memory", help=help_, description=help_).add_subparsers(dest="memory_action",
                                                                                 metavar="ACTION", required=True)
 
     def recall(args: argparse.Namespace) -> int:
         mem = memory.Memory.open_existing()
-        found = mem.recall(args.query, _scope(args), args.k) if mem else []
+        found = mem.recall(args.query, _scope(args), args.k, all_records=args.all) if mem else []
         if mem:
             mem.close()
         emit(args, found, [memory.render(r) for r in found], "no matching memory")
@@ -137,6 +137,17 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
         emit(args, out, [f"queued {out['queued']}, skipped {out['skipped']}"], "")
         return 0
 
+    def verify(args: argparse.Namespace) -> int:
+        mem = memory.Memory()
+        try:
+            rec = mem.verify(args.id, getattr(args, "as_", None) or "cli", owner=_owner(args))
+        finally:
+            mem.close()
+        emit(args, rec, [f"[m:{rec['id']}] verified"], "")
+        return 0
+
+    c = command(msub, "verify", "verify ID --as owner: vouch for a record so sessions see it", verify)
+    c.add_argument("id", type=int)
     c = command(msub, "ingest-run", "ingest-run <run-state.json> [--repo R]: the run's verifier verdicts become "
                 "candidates", ingest_run)
     c.add_argument("file")
@@ -145,6 +156,7 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
     c.add_argument("query")
     c.add_argument("--repo")
     c.add_argument("--k", type=int, default=8)
+    c.add_argument("--all", action="store_true", help="unverified records too")
     c = command(msub, "add", "add \"<fact>\" [--repo R] [--kind semantic|episodic]; --as owner stores it at once, "
                 "otherwise it is queued", add)
     c.add_argument("text")

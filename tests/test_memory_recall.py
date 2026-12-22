@@ -35,7 +35,7 @@ class RecallCase(unittest.TestCase):
     def add(self, text: str, scope: memory.Scope = SHOP, source: str = "agent:w1", confidence: float = 0.7,
             kind: str = "semantic") -> int:
         with self.mem.tx():
-            rid = self.mem.insert_record(text, kind, scope, source, confidence)
+            rid = self.mem.insert_record(text, kind, scope, source, confidence, verified_by="w2")
         return rid
 
 
@@ -135,7 +135,7 @@ class ForgetUndoTest(RecallCase):
         old = self.add("Server needs .NET 10")
         with self.mem.tx():
             before = {str(old): self.mem.get(old)}
-            new = self.mem.insert_record("Server needs .NET 11", "semantic", SHOP, "agent:w1", 0.7)
+            new = self.mem.insert_record("Server needs .NET 11", "semantic", SHOP, "agent:w1", 0.7, verified_by="w2")
             self.mem.db.execute("UPDATE records SET status = 'superseded', superseded_by = ? WHERE id = ?",
                                 (new, old))
             before[str(new)] = None

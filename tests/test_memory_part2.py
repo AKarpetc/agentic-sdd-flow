@@ -117,7 +117,7 @@ class KeywordsTest(MemoryCase):
         self.add([{"candidate": c, "op": "ADD", "reason": "new", "keywords": "сборка собрать build SDK дотнет"}])
         [rec] = self.mem.records(API)
         self.assertEqual(rec["keywords"], "сборка собрать build SDK дотнет")
-        self.assertEqual([r["id"] for r in self.mem.recall("сборка сервера", API)], [rec["id"]])
+        self.assertEqual([r["id"] for r in self.mem.recall("сборка сервера", API, all_records=True)], [rec["id"]])
 
     def test_keywords_that_look_like_a_secret_are_dropped(self):
         c = self.mem.propose("Deploys need the VPN", "semantic", "seen", API)["id"]
@@ -149,6 +149,83 @@ class KeywordsTest(MemoryCase):
             oid = self.mem.journal("FORGET", "owner", "old op", record_id=rec["id"], before={str(rec["id"]): old})
         self.mem.undo(oid, "owner", owner=True)
         self.assertEqual(self.mem.get(rec["id"])["status"], "active")
+
+
+
+class VerifiedTest(MemoryCase):
+    def agent_record(self, text: str, session: str = "w1", tool: str = "claude") -> int:
+        c = self.mem.propose(text, "semantic", "seen", API, session=session, tool=tool)["id"]
+        consolidate.run(self.mem, runner=FakeRunner([{"candidate": c, "op": "ADD", "reason": "new"}]))
+        return self.mem.records(API)[-1]["id"]
+
+    def test_an_owner_record_is_verified_and_an_agent_one_is_not(self):
+        owner = self.mem.add_owner("Kiosk tests need a stand", API)
+        rid = self.agent_record("Kiosk builds take ten minutes")
+        self.assertEqual(owner["verified_by"], "owner")
+        self.assertEqual(self.mem.get(rid)["verified_by"], "")
+
+    def test_recall_and_the_session_block_show_only_verified_records_by_default(self):
+        self.mem.add_owner("Kiosk tests need a stand", API)
+        rid = self.agent_record("Kiosk builds take ten minutes")
+        self.assertNotIn(rid, [r["id"] for r in self.mem.recall("kiosk", API)])
+        self.assertNotIn(f"[m:{rid}]", self.mem.context(API))
+        everything = self.mem.recall("kiosk", API, all_records=True)
+        self.assertIn(rid, [r["id"] for r in everything])
+        self.assertIn("unverified", memory.render(self.mem.get(rid)))
+
+    def test_a_verifier_verdict_is_verified_by_the_verifier(self):
+        self.mem.ingest_run({"verified": [NOISE]}, API)
+        [c] = self.mem.pending()
+        consolidate.run(self.mem, runner=FakeRunner([{"candidate": c["id"], "op": "ADD", "reason": "new"}]))
+        self.assertEqual(self.mem.records(API)[0]["verified_by"], "verifier")
+
+    def test_a_second_session_confirming_a_record_verifies_it_and_the_same_session_does_not(self):
+        rid = self.agent_record("Kiosk builds take ten minutes", session="w1")
+        for session, expected in (("w1", ""), ("w2", "w2")):
+            c = self.mem.propose("Kiosk build: ten minutes", "semantic", "seen", API, session=session)["id"]
+            consolidate.run(self.mem, runner=FakeRunner([{"candidate": c, "op": "NOOP", "target": rid,
+                                                          "reason": "same"}]))
+            self.assertEqual(self.mem.get(rid)["verified_by"], expected, session)
+
+    def test_the_owner_verifies_a_record_and_can_undo_it(self):
+        rid = self.agent_record("Kiosk builds take ten minutes")
+        with self.assertRaises(memory.MemoryStoreError):
+            self.mem.verify(rid, "w1")
+        out = self.mem.verify(rid, "owner", owner=True)
+        self.assertEqual(out["verified_by"], "owner")
+        self.mem.undo(self.mem.ops()[0]["id"], "owner", owner=True)
+        self.assertEqual(self.mem.get(rid)["verified_by"], "")
+
+    def test_records_active_before_the_migration_stay_visible(self):
+        path = self.dir / "old.db"
+        db = sqlite3.connect(path)
+        db.executescript(memory.SCHEMA + "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
+                         "INSERT INTO meta VALUES ('schema_version', '1');")
+        db.execute("INSERT INTO records (repo, kind, text, source, confidence, created_at) "
+                   "VALUES ('acme-api', 'semantic', 'Kiosk tests need a stand', 'agent:w1', 0.7, ?)", (T0.isoformat(),))
+        db.commit()
+        db.close()
+        mem = memory.Memory(path, clock=lambda: T0)
+        self.addCleanup(mem.close)
+        self.assertEqual(mem.records()[0]["verified_by"], "migrated")
+        self.assertEqual(len(mem.recall("kiosk", memory.Scope("acme-api", ""))), 1)
+
+    def test_the_consolidator_compares_with_unverified_records_too(self):
+        rid = self.agent_record("Kiosk builds take ten minutes")
+        self.mem.propose("Kiosk build lasts ten minutes", "semantic", "seen", API, session="w3")
+        runner = FakeRunner([])
+        consolidate.run(self.mem, runner=runner)
+        self.assertIn(f"[m:{rid}]", runner.prompts[-1])
+
+    def test_the_cli_and_mcp_recall_take_all(self):
+        from asf_hub import mcp
+        self.agent_record("Kiosk builds take ten minutes")
+        out = io.StringIO()
+        with patch.dict("os.environ", {"ASF_MEMORY_DIR": str(self.dir)}), redirect_stdout(out):
+            cli.main(["memory", "recall", "kiosk", "--repo", "acme-api", "--all"])
+        self.assertIn("unverified", out.getvalue())
+        prop = next(t for t in mcp.TOOLS if t["name"] == "memory_recall")["props"]
+        self.assertEqual(prop["all"]["type"], "boolean")
 
 
 if __name__ == "__main__":

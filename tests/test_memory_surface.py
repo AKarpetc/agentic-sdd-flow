@@ -66,8 +66,9 @@ class McpTest(SurfaceCase):
         self.assertFalse(out["isError"])
         self.assertTrue(out["content"][0]["text"].startswith("queued #"))
         self.consolidate_all_as_add()
-        text = self.call(srv, "memory_recall", query="docker")["content"][0]["text"]
-        self.assertRegex(text, r"\[m:\d+\] Tests need Docker running \(agent, \d{4}-\d{2}-\d{2}\)")
+        self.assertEqual(self.call(srv, "memory_recall", query="docker")["content"][0]["text"], "no matching memory")
+        text = self.call(srv, "memory_recall", query="docker", all=True)["content"][0]["text"]
+        self.assertRegex(text, r"\[m:\d+\] Tests need Docker running \(agent, \d{4}-\d{2}-\d{2}, unverified\)")
 
     def test_mcp_forget_refuses_an_owner_record(self):
         mem = memory.Memory()
