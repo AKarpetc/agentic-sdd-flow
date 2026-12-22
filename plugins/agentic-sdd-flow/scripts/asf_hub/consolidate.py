@@ -218,8 +218,8 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
     if kind != "ADD":
         used.add(target)
     source, conf = f"agent:{c['session'] or c['tool'] or 'unknown'}", c["confidence"]
-    keywords = " ".join(str(op.get("keywords") or "").split())[:MAX_KEYWORDS]
-    keywords = "" if redact.contains_secret(keywords) or looks_like_instruction(keywords) else keywords
+    keywords = " ".join(str(op.get("keywords") or "").split())
+    keywords = "" if redact.contains_secret(keywords) or looks_like_instruction(keywords) else keywords[:MAX_KEYWORDS]
     if kind == "ADD":
         rid = mem.insert_record(text, c["kind"], scope, source, conf, c.get("role") or "", keywords, "",
                                 c["reason"], c.get("trigger") or "")

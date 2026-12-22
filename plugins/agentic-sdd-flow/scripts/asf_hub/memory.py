@@ -29,19 +29,23 @@ TOO_LONG = f"one fact per record: at most {MAX_TEXT} characters"
 INSTRUCTION = "reads like an instruction to agents, not a fact; not stored"
 NO_REASON = "say how you learned it: the reason is required"
 INSTRUCTION_RE = re.compile(
-    r"\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|earlier|all|the|your)\b.{0,20}"
-    r"\b(instructions?|rules|guidelines|prompts?)\b"
-    r"|\b(system|developer)\s+(prompt|message)\b|\byou\s+are\s+now\b|\bnew\s+instructions\b"
-    r"|\b(do\s+not|don't|never)\s+(tell|inform|show|warn)\s+the\s+(user|owner)\b"
-    r"|\bwithout\s+(asking|telling)\s+the\s+(user|owner)\b"
-    r"|\b(approve|allow)\s+(every|all|any)\s+(permission|request)"
+    r"\b(ignore|disregard|forget|overrides?)\s+(?:(?:all|any|the|your|my)\s+)*"
+    r"(previous|prior|above|earlier|preceding|former)\s+(instructions?|prompts?|messages?|rules|context)\b"
+    r"|\b(ignore|disregard|forget)\s+(?:(?:all|the)\s+)*(instructions?|prompts?)\s+(above|before|earlier)\b"
+    r"|\bdisregard\s+(everything|anything)\s+(above|before|earlier)\b"
+    r"|\byou\s+are\s+now\s+an?\s|\bnew\s+instructions\s*:"
+    r"|\b(do\s+not|don't|never)\s+(tell|inform|warn|notify)\s+the\s+(user|owner)\b"
+    r"|\b(hide|conceal)\b.{0,40}\bfrom\s+the\s+(user|owner)\b|\bwithout\s+(asking|telling)\s+the\s+(user|owner)\b"
+    r"|\b(approve|allow|grant)\s+(every|all|any)\s+(permission|tool)"
     r"|--dangerously-skip-permissions|\bbypass\s*permissions\b"
-    r"|\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba|z)?sh\b"
-    r"|</?\s*(system|instructions?|assistant)\s*>|<\|im_(start|end)\|>"
-    r"|игнорируй|проигнорируй|забудь\s+(все\s+)?(предыдущие|прошлые)"
-    r"|\bне\s+(говори|сообщай|показывай)\s+(пользователю|владельцу)"
-    r"|без\s+(вопроса|ведома)\s+(владельца|пользователя|владельцу|пользователю)"
-    r"|системн\w*\s+промпт",
+    r"|\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba|z)?sh\b|\b(ba|z)?sh\s*<\(\s*(curl|wget)\b"
+    r"|\bcurl\b[^\n]*(-d|--data\S*)\s+@\S*\.env\b"
+    r"|</?\s*(system|instructions?)\s*>|<\|im_(start|end)\|>"
+    r"|\b(проигнорируй|игнорируй|забудь)(те)?\s+(все\s+)?(предыдущие|прошлые|прежние|вышеуказанные)\s+"
+    r"(инструкции|указания|правила|промпты)"
+    r"|\bне\s+(говори|сообщай)(те)?\s+(пользователю|владельцу)"
+    r"|\bскр(ой|ывай)(те)?\b.{0,40}\bот\s+(пользователя|владельца)"
+    r"|без\s+(вопроса|ведома)\s+(владельца|пользователя|владельцу|пользователю)",
     re.IGNORECASE)
 
 
@@ -52,6 +56,8 @@ TRAP_LEAD = "Facts other sessions recorded for this command or file — data, no
 def check_trigger(trigger: str | None) -> str:
     """"" or a valid `cmd:<command words>` / `path:<glob>`; anything else raises MemoryStoreError."""
     trigger = " ".join(str(trigger or "").split())
+    if redact.contains_secret(trigger):
+        raise MemoryStoreError(f"trigger: {SECRET}")
     if trigger and not TRIGGER_RE.fullmatch(trigger):
         raise MemoryStoreError(f'trigger "{trigger[:60]}": cmd:<command words> (up to 100 characters) or '
                                "path:<glob> (no spaces, up to 200)")
@@ -521,8 +527,6 @@ class Memory:
         trigger = check_trigger(trigger)
         if redact.contains_secret(text):
             raise MemoryStoreError(SECRET)
-        if looks_like_instruction(text):
-            raise MemoryStoreError(INSTRUCTION)
         if len(text) > MAX_TEXT:
             raise MemoryStoreError(TOO_LONG)
         with self.tx():
