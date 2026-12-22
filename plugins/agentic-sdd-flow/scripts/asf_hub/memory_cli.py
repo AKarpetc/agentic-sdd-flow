@@ -29,7 +29,7 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
 
     def recall(args: argparse.Namespace) -> int:
         mem = memory.Memory.open_existing()
-        found = mem.recall(args.query, _scope(args), args.k, all_records=args.all) if mem else []
+        found = mem.recall(args.query, _scope(args), args.k, verified_only=args.verified) if mem else []
         if mem:
             mem.close()
         emit(args, found, [memory.render(r) for r in found], "no matching memory")
@@ -42,8 +42,8 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
                 rec = mem.add_owner(args.text, _scope(args), args.kind, args.trigger)
                 emit(args, rec, [memory.render(rec)], "")
                 return 0
-            out = mem.propose(args.text, args.kind, "added from the CLI", _scope(args), session="cli", tool="human",
-                              trigger=args.trigger)
+            out = mem.propose(args.text, args.kind, "added from the CLI", _scope(args),
+                              session=os.environ.get("ASF_HUB_SESSION") or "cli", tool="human", trigger=args.trigger)
         finally:
             mem.close()
         emit(args, out, [out["message"]], "")
@@ -209,7 +209,7 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
     c.add_argument("query")
     c.add_argument("--repo")
     c.add_argument("--k", type=int, default=8)
-    c.add_argument("--all", action="store_true", help="unverified records too")
+    c.add_argument("--verified", action="store_true", help="only records with the owner's word on them")
     c = command(msub, "add", "add \"<fact>\" [--repo R] [--kind semantic|episodic] [--trigger cmd:<words>|path:<glob>]; "
                 "--as owner stores it at once, otherwise it is queued", add)
     c.add_argument("text")

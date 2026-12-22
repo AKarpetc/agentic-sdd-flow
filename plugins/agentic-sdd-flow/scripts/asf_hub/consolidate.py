@@ -112,8 +112,7 @@ def run(mem: Memory, runner: Runner = run_claude, batch_size: int = 20, neighbou
         candidates = mem.pending(batch_size)
         if not candidates:
             return {"applied": 0, "rejected": 0, "pending": 0, "skipped": None, "expired": expired}
-        shown = {c["id"]: mem.recall(c["text"], Scope(c["repo"], c["repo_id"]), neighbours, bump=False,
-                                     all_records=True)
+        shown = {c["id"]: mem.recall(c["text"], Scope(c["repo"], c["repo_id"]), neighbours, bump=False)
                  for c in candidates}
         env = {k: v for k, v in os.environ.items() if k != "ASF_HUB_SESSION"}
         env["ASF_MEMORY_CONSOLIDATING"] = "1"
@@ -220,15 +219,14 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
     source, conf = f"agent:{c['session'] or c['tool'] or 'unknown'}", c["confidence"]
     keywords = " ".join(str(op.get("keywords") or "").split())[:MAX_KEYWORDS]
     keywords = "" if redact.contains_secret(keywords) or looks_like_instruction(keywords) else keywords
-    vouched = "verifier" if c["tool"] == "verifier" else ""
     if kind == "ADD":
-        rid = mem.insert_record(text, c["kind"], scope, source, conf, c.get("role") or "", keywords, vouched,
+        rid = mem.insert_record(text, c["kind"], scope, source, conf, c.get("role") or "", keywords, "",
                                 c["reason"], c.get("trigger") or "")
         oid = mem.journal("ADD", "consolidator", reason, batch=batch, candidate_id=c["id"], record_id=rid,
                           before={str(rid): None}, after=mem.get(rid))
     elif kind == "UPDATE":
         rid = mem.insert_record(text, c["kind"], Scope(old["repo"], old["repo_id"]), source, conf,
-                                c.get("role") or old["role"], keywords, vouched, c["reason"],
+                                c.get("role") or old["role"], keywords, "", c["reason"],
                                 c.get("trigger") or old["trigger"])
         mem.db.execute("UPDATE records SET status = 'superseded', superseded_by = ? WHERE id = ?", (rid, target))
         oid = mem.journal("UPDATE", "consolidator", reason, batch=batch, candidate_id=c["id"], record_id=rid,
@@ -238,11 +236,8 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
         oid = mem.journal("INVALIDATE", "consolidator", reason, batch=batch, candidate_id=c["id"],
                           target_id=target, before={str(target): old}, after=mem.get(target))
     else:
-        # A second, different session that finds the same fact vouches for it.
-        confirms = bool(c["session"]) and not old["verified_by"] and old["source"] != f"agent:{c['session']}"
-        mem.db.execute("UPDATE records SET access_count = access_count + 1, last_used_at = ?, "
-                       "verified_by = CASE WHEN ? THEN ? ELSE verified_by END WHERE id = ?",
-                       (mem.clock().isoformat(), confirms, c["session"], target))
+        mem.db.execute("UPDATE records SET access_count = access_count + 1, last_used_at = ? WHERE id = ?",
+                       (mem.clock().isoformat(), target))
         oid = mem.journal("NOOP", "consolidator", reason, batch=batch, candidate_id=c["id"], target_id=target,
                           before={str(target): old})
     _finish(mem, c, oid)

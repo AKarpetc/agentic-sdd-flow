@@ -538,10 +538,10 @@ class Memory:
         path = Path(path) if path else memory_dir() / "memory.db"
         return cls(path) if path.exists() else None
 
-    def _visible(self, scope: Scope, all_records: bool = False) -> tuple[str, tuple]:
-        """Active, unexpired records of the scope and of the user; verified ones only unless all_records."""
+    def _visible(self, scope: Scope, verified_only: bool = False) -> tuple[str, tuple]:
+        """Active, unexpired records of the scope and of the user; with verified_only, the owner's word on them."""
         own, args = _scope_sql(scope) if scope.repo else ("0", ())
-        checked = "" if all_records else " AND verified_by != ''"
+        checked = " AND verified_by != ''" if verified_only else ""
         return (f"status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND ({own} OR repo = ''){checked}",
                 (self._now(), *args))
 
@@ -552,10 +552,10 @@ class Memory:
         except sqlite3.OperationalError:
             return []
 
-    def recall(self, query: str, scope: Scope, k: int = 8, bump: bool = True, all_records: bool = False) -> list[dict]:
-        """The k best active, verified records of the scope and the user (all_records adds unverified ones): best
-        position in the word or word-part index, times freshness, times confidence. A use is counted at most once
-        an hour."""
+    def recall(self, query: str, scope: Scope, k: int = 8, bump: bool = True,
+               verified_only: bool = False) -> list[dict]:
+        """The k best active records of the scope and the user, unverified ones marked when rendered: best position
+        in the word or word-part index, times freshness, times confidence. A use is counted at most once an hour."""
         words = WORD_RE.findall(str(query or ""))
         if not words:
             return []
@@ -566,7 +566,7 @@ class Memory:
         ids = {i for order in orders for i in order}
         if not ids:
             return []
-        where, args = self._visible(scope, all_records)
+        where, args = self._visible(scope, verified_only)
         marks = ",".join("?" * len(ids))
         rows = {r["id"]: dict(r) for r in self.db.execute(f"SELECT * FROM records WHERE id IN ({marks}) AND {where}",
                                                           (*ids, *args))}
@@ -601,9 +601,9 @@ class Memory:
                            [(self._now(), rid, cutoff) for rid in ids])
 
     def context(self, scope: Scope, k: int = 8, max_chars: int = 6000) -> str:
-        """The block a session starts with: owner records of the repository, then the owner's own, then the rest
-        by confidence and last use; "" when there is nothing."""
-        where, args = self._visible(scope)
+        """The block a session starts with, verified records only: owner records of the repository, then the owner's
+        own, then the rest by confidence and last use; "" when there is nothing."""
+        where, args = self._visible(scope, verified_only=True)
         # Claude Code loads its own auto-memory, so the notes imported from it stay out of this block.
         rows = self.db.execute(
             f"SELECT * FROM records WHERE {where} AND source != '{IMPORT_SOURCE}' ORDER BY "
@@ -671,7 +671,7 @@ class Memory:
         for item in queries:
             if not isinstance(item, dict) or not isinstance(item.get("expect"), list):
                 continue
-            found = self.recall(str(item.get("q") or ""), scope, k, bump=False, all_records=True)
+            found = self.recall(str(item.get("q") or ""), scope, k, bump=False)
             keys = {r["origin"] for r in found if r["origin"]} | {f"m:{r['id']}" for r in found}
             if keys & set(item["expect"]):
                 hits += 1
@@ -682,7 +682,7 @@ class Memory:
 
     def traps(self, scope: Scope) -> list[dict]:
         """Verified active records of the scope and the user that carry a trigger."""
-        where, args = self._visible(scope)
+        where, args = self._visible(scope, verified_only=True)
         return [dict(r) for r in self.db.execute(f"SELECT * FROM records WHERE {where} AND trigger != '' ORDER BY id",
                                                  args)]
 

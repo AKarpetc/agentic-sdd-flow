@@ -117,7 +117,7 @@ class KeywordsTest(MemoryCase):
         self.add([{"candidate": c, "op": "ADD", "reason": "new", "keywords": "сборка собрать build SDK дотнет"}])
         [rec] = self.mem.records(API)
         self.assertEqual(rec["keywords"], "сборка собрать build SDK дотнет")
-        self.assertEqual([r["id"] for r in self.mem.recall("сборка сервера", API, all_records=True)], [rec["id"]])
+        self.assertEqual([r["id"] for r in self.mem.recall("сборка сервера", API)], [rec["id"]])
 
     def test_keywords_that_look_like_a_secret_are_dropped(self):
         c = self.mem.propose("Deploys need the VPN", "semantic", "seen", API)["id"]
@@ -164,28 +164,25 @@ class VerifiedTest(MemoryCase):
         self.assertEqual(owner["verified_by"], "owner")
         self.assertEqual(self.mem.get(rid)["verified_by"], "")
 
-    def test_recall_and_the_session_block_show_only_verified_records_by_default(self):
+    def test_recall_shows_unverified_records_marked_and_the_session_block_leaves_them_out(self):
         self.mem.add_owner("Kiosk tests need a stand", API)
         rid = self.agent_record("Kiosk builds take ten minutes")
-        self.assertNotIn(rid, [r["id"] for r in self.mem.recall("kiosk", API)])
+        self.assertIn(rid, [r["id"] for r in self.mem.recall("kiosk", API)])
+        self.assertNotIn(rid, [r["id"] for r in self.mem.recall("kiosk", API, verified_only=True)])
         self.assertNotIn(f"[m:{rid}]", self.mem.context(API))
-        everything = self.mem.recall("kiosk", API, all_records=True)
-        self.assertIn(rid, [r["id"] for r in everything])
         self.assertIn("unverified", memory.render(self.mem.get(rid)))
 
-    def test_a_verifier_verdict_is_verified_by_the_verifier(self):
+    def test_neither_a_verifier_verdict_nor_a_second_session_verifies_a_record(self):
         self.mem.ingest_run({"verified": [NOISE]}, API)
         [c] = self.mem.pending()
         consolidate.run(self.mem, runner=FakeRunner([{"candidate": c["id"], "op": "ADD", "reason": "new"}]))
-        self.assertEqual(self.mem.records(API)[0]["verified_by"], "verifier")
-
-    def test_a_second_session_confirming_a_record_verifies_it_and_the_same_session_does_not(self):
-        rid = self.agent_record("Kiosk builds take ten minutes", session="w1")
-        for session, expected in (("w1", ""), ("w2", "w2")):
-            c = self.mem.propose("Kiosk build: ten minutes", "semantic", "seen", API, session=session)["id"]
-            consolidate.run(self.mem, runner=FakeRunner([{"candidate": c, "op": "NOOP", "target": rid,
-                                                          "reason": "same"}]))
-            self.assertEqual(self.mem.get(rid)["verified_by"], expected, session)
+        verdict = self.mem.records(API)[0]
+        self.assertEqual(verdict["verified_by"], "")
+        c = self.mem.propose("BrandsMap.SysList hides disabled brands", "episodic", "seen", API, session="w9")["id"]
+        consolidate.run(self.mem, runner=FakeRunner([{"candidate": c, "op": "NOOP", "target": verdict["id"],
+                                                      "reason": "same"}]))
+        after = self.mem.get(verdict["id"])
+        self.assertEqual((after["verified_by"], after["access_count"]), ("", 1))
 
     def test_the_owner_verifies_a_record_and_can_undo_it(self):
         rid = self.agent_record("Kiosk builds take ten minutes")
@@ -208,7 +205,7 @@ class VerifiedTest(MemoryCase):
         mem = memory.Memory(path, clock=lambda: T0)
         self.addCleanup(mem.close)
         self.assertEqual(mem.records()[0]["verified_by"], "migrated")
-        self.assertEqual(len(mem.recall("kiosk", memory.Scope("acme-api", ""))), 1)
+        self.assertIn("Kiosk tests need a stand", mem.context(memory.Scope("acme-api", "")))
 
     def test_the_consolidator_compares_with_unverified_records_too(self):
         rid = self.agent_record("Kiosk builds take ten minutes")
@@ -217,16 +214,24 @@ class VerifiedTest(MemoryCase):
         consolidate.run(self.mem, runner=runner)
         self.assertIn(f"[m:{rid}]", runner.prompts[-1])
 
-    def test_the_cli_and_mcp_recall_take_all(self):
+    def test_mcp_propose_takes_the_session_from_the_server_never_from_the_caller(self):
+        import os
         from asf_hub import mcp
+        srv = mcp.Server(None)
+        self.addCleanup(srv.close)
+        with patch.dict(os.environ, {"ASF_MEMORY_DIR": str(self.dir), "ASF_HUB_SESSION": "",
+                                     "ASF_MEMORY_REPO": "acme-api"}):
+            srv.call_memory("memory_propose", {"text": "Kiosk tests need a stand", "kind": "semantic",
+                                               "reason": "seen", "name": "someone-else"})
+        self.assertEqual(self.mem.pending()[0]["session"], "")
+        self.assertNotIn("all", next(t for t in mcp.TOOLS if t["name"] == "memory_recall")["props"])
+
+    def test_the_cli_marks_unverified_records(self):
         self.agent_record("Kiosk builds take ten minutes")
         out = io.StringIO()
         with patch.dict("os.environ", {"ASF_MEMORY_DIR": str(self.dir)}), redirect_stdout(out):
-            cli.main(["memory", "recall", "kiosk", "--repo", "acme-api", "--all"])
+            cli.main(["memory", "recall", "kiosk", "--repo", "acme-api"])
         self.assertIn("unverified", out.getvalue())
-        prop = next(t for t in mcp.TOOLS if t["name"] == "memory_recall")["props"]
-        self.assertEqual(prop["all"]["type"], "boolean")
-
 
 
 class InjectionTest(MemoryCase):
