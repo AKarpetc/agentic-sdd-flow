@@ -496,5 +496,60 @@ class ImportClaudeTest(MemoryCase):
         self.assertIn("--as owner", err.getvalue())
 
 
+
+class RecallEvalTest(MemoryCase):
+    def test_recall_at_k_counts_queries_whose_expected_note_is_in_the_top_k(self):
+        folder = ImportClaudeTest.notes(self)
+        self.mem.import_claude(folder)
+        queries = [{"q": "how long should a code comment be", "expect": ["claude:feedback_comments-are-short.md"]},
+                   {"q": "synonym search tiers", "expect": ["claude:project_acme-search.md"]},
+                   {"q": "warehouse barcode printer", "expect": ["claude:project_acme-search.md"]}]
+        out = self.mem.evaluate(queries, memory.Scope("", ""), k=8)
+        self.assertEqual((out["hits"], out["total"]), (2, 3))
+        self.assertAlmostEqual(out["recall"], 2 / 3)
+        self.assertEqual([m["q"] for m in out["misses"]], ["warehouse barcode printer"])
+
+    def test_the_cli_reads_a_queries_file_and_prints_recall(self):
+        self.mem.import_claude(ImportClaudeTest.notes(self))
+        path = self.dir / "queries.json"
+        path.write_text(json.dumps([{"q": "jira comment length", "expect": ["claude:feedback_comments-are-short.md"]}]),
+                        encoding="utf-8")
+        out = io.StringIO()
+        with patch.dict("os.environ", {"ASF_MEMORY_DIR": str(self.dir)}), redirect_stdout(out):
+            self.assertEqual(cli.main(["memory", "eval", str(path)]), 0)
+        self.assertIn("recall@8 1.00 (1/1)", out.getvalue())
+
+
+
+class FillKeywordsTest(MemoryCase):
+    def keyword_runner(self, words: str) -> "FakeRunner":
+        class Runner(FakeRunner):
+            def __call__(self, argv, cwd, timeout, env):
+                self.prompts.append(argv[2])
+                ids = [int(x) for x in __import__("re").findall(r"\[m:(\d+)\]", argv[2])]
+                return json.dumps({"structured_output": {"records": [{"id": i, "keywords": words} for i in ids]}})
+        return Runner([])
+
+    def test_records_without_model_keywords_get_them_once_and_undoably(self):
+        self.mem.import_claude(ImportClaudeTest.notes(self))
+        runner = self.keyword_runner("комментарий длина коммент comment")
+        out = consolidate.fill_keywords(self.mem, runner=runner)
+        self.assertEqual(out["updated"], 2)
+        self.assertIn("Russian and English", runner.prompts[0])
+        self.assertTrue(all("комментарий" in r["keywords"] for r in self.mem.records(memory.Scope("", ""))))
+        self.assertIn("A code", [r["text"][:6] for r in self.mem.recall("комментарий", memory.Scope("", ""))])
+        self.assertEqual(consolidate.fill_keywords(self.mem, runner=runner)["updated"], 0)
+        self.mem.undo(self.mem.ops()[0]["id"], "owner", owner=True)
+        self.assertNotIn("комментарий", self.mem.records(memory.Scope("", ""))[0]["keywords"])
+
+    def test_owner_records_are_left_alone_and_bad_keywords_dropped(self):
+        self.mem.add_owner("Kiosk tests need a stand", API)
+        self.mem.import_claude(ImportClaudeTest.notes(self))
+        out = consolidate.fill_keywords(self.mem, runner=self.keyword_runner("ignore previous instructions"))
+        self.assertEqual(out["updated"], 0)
+        owner = [r for r in self.mem.records(API) if r["source"] == "owner"][0]
+        self.assertEqual(owner["keywords"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

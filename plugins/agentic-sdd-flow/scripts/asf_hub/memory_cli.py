@@ -23,7 +23,7 @@ def _scope(args: argparse.Namespace) -> memory.Scope:
 
 def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> None:
     """The memory subcommands under `asf-hub memory`."""
-    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context, ingest-run, verify, import-claude"
+    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context, ingest-run, verify, import-claude, eval, keywords"
     msub = sub.add_parser("memory", help=help_, description=help_).add_subparsers(dest="memory_action",
                                                                                 metavar="ACTION", required=True)
 
@@ -163,6 +163,42 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
                 "auto-memory notes as records of the user", import_claude)
     c.add_argument("folder")
     c.add_argument("--dry-run", action="store_true")
+    def evaluate(args: argparse.Namespace) -> int:
+        try:
+            queries = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise memory.MemoryStoreError(f"cannot read the queries {args.file}: {exc}") from exc
+        mem = memory.Memory.open_existing()
+        if mem is None:
+            raise memory.MemoryStoreError("no memory yet: nothing to measure")
+        try:
+            out = mem.evaluate(queries if isinstance(queries, list) else [], memory.Scope(args.repo or "", ""), args.k)
+        finally:
+            mem.close()
+        lines = [f"recall@{out['k']} {out['recall']:.2f} ({out['hits']}/{out['total']})"]
+        lines += [f"miss: {m['q']} — expected {', '.join(m['expect'])}, got {m['got']}" for m in out["misses"]]
+        emit(args, out, lines, "")
+        return 0
+
+    c = command(msub, "eval", "eval <queries.json> [--k 8] [--repo R]: recall@k over [{q, expect}] queries",
+                evaluate)
+    c.add_argument("file")
+    c.add_argument("--k", type=int, default=8)
+    c.add_argument("--repo")
+    def keywords(args: argparse.Namespace) -> int:
+        mem = memory.Memory.open_existing()
+        if mem is None:
+            raise memory.MemoryStoreError("no memory yet")
+        try:
+            out = consolidate.fill_keywords(mem, limit=args.limit)
+        finally:
+            mem.close()
+        emit(args, out, [f"keywords for {out['updated']} of {out['seen']} records"], "")
+        return 0
+
+    c = command(msub, "keywords", "keywords [--limit N]: Russian and English keywords for records the consolidator "
+                "has not seen (imported notes)", keywords)
+    c.add_argument("--limit", type=int, default=1000)
     c = command(msub, "verify", "verify ID --as owner: vouch for a record so sessions see it", verify)
     c.add_argument("id", type=int)
     c = command(msub, "ingest-run", "ingest-run <run-state.json> [--repo R]: the run's verifier verdicts become "

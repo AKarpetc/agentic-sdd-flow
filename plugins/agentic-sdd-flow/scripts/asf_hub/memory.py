@@ -664,6 +664,22 @@ class Memory:
                 if before and not dry_run else None
         return {"imported": imported, "skipped": skipped, "op": op}
 
+    def evaluate(self, queries: list[dict], scope: Scope, k: int = 8) -> dict:
+        """recall@k: the share of queries with an expected record (`claude:<note>` origin or `m:<id>`) among the
+        first k, every record counted, nothing bumped."""
+        hits, misses = 0, []
+        for item in queries:
+            if not isinstance(item, dict) or not isinstance(item.get("expect"), list):
+                continue
+            found = self.recall(str(item.get("q") or ""), scope, k, bump=False, all_records=True)
+            keys = {r["origin"] for r in found if r["origin"]} | {f"m:{r['id']}" for r in found}
+            if keys & set(item["expect"]):
+                hits += 1
+            else:
+                misses.append({"q": item.get("q"), "expect": item["expect"], "got": [r["id"] for r in found]})
+        total = hits + len(misses)
+        return {"hits": hits, "total": total, "recall": hits / total if total else 0.0, "k": k, "misses": misses}
+
     def traps(self, scope: Scope) -> list[dict]:
         """Verified active records of the scope and the user that carry a trigger."""
         where, args = self._visible(scope)
