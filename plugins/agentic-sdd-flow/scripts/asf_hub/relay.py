@@ -300,7 +300,7 @@ def finish(h: Hub, link: Link, orch: dict, spawner: Callable[..., int], fill_sha
                           brief=brief, orch=orch, project_root=ticket_dir(run), name=run["name"], no_worktree=True,
                           model=_argv_value(run, "--model"))
         p = dataclasses.replace(p, project=run["project"], report=Path(run["report"]), branch=run.get("branch") or "")
-        new = dispatch.dispatch(h, p, spawner=spawner)
+        new = dispatch.dispatch(h, p, spawner=spawner, replaces=run["id"])
     except (HubError, OSError) as exc:
         return _block(h, run, f"successor did not start: {exc}")
     h.post(SYSTEM, f"relay {link.n} → {link.n + 1}: context {round(fill_share * 100)}%; {run['name']} continues "

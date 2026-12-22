@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from typing import IO
@@ -20,7 +21,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import acp, consolidate, events, permits, relay, tools
+from . import acp, consolidate, events, permits, relay, resources, tools
 from .store import CLAIM_TTL, OWNER, SYSTEM, Hub, HubError, age_text, check_name, hub_dir, local_time, parse_ttl
 
 TOOLS = ("claude", "antigravity")
@@ -85,6 +86,7 @@ class Plan:
     command: str
     worktree: bool
     ask: dict | None = None
+    limits: dict | None = None
 
 
 def _under(value: str | Path, root: Path) -> Path:
@@ -142,7 +144,7 @@ def plan(orchestrator: str, tool: str, repo: Path | str, key: str, brief: Path |
                 project=project, name=name, branch=branch, base=base, cwd=cwd,
                 lock=f"{orch.get('lockKind') or 'ticket'}:{key}", model=model or tool_cfg.get("model") or None,
                 command=tool_command(tool, str(tool_cfg.get("command") or ("claude" if tool == "claude" else "agy"))),
-                worktree=not no_worktree, ask=tool_cfg.get("ask"))
+                worktree=not no_worktree, ask=tool_cfg.get("ask"), limits=resources.settings(orch))
 
 
 def hub_command() -> str:
@@ -269,7 +271,150 @@ def worker_env(name: str) -> dict:
     """The parent environment without the bot's settings, plus the worker's hub session, data directory and the mark
     that a supervisor watches it."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASF_BOT_")}
+    env.setdefault("MSBUILDDISABLENODEREUSE", "1")
     return dict(env, ASF_HUB_SESSION=name, ASF_HUB_DIR=str(hub_dir()), ASF_HUB_WORKER="1")
+
+
+def paused_dir() -> Path:
+    """One file per paused run, holding the pids the guard stopped; `.last` marks the last guard action."""
+    return hub_dir() / "paused"
+
+
+def paused_pids(run_id: int) -> list[int]:
+    """The pids the guard stopped for this run; empty when it is not paused."""
+    try:
+        return [int(p) for p in (paused_dir() / str(run_id)).read_text(encoding="utf-8").split()]
+    except (OSError, ValueError):
+        return []
+
+
+def _ps() -> str:
+    out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                         check=False)
+    return out.stdout if out.returncode == 0 else ""
+
+
+def process_tree(pid: int, ps: Callable[[], str] = _ps) -> list[int]:
+    """The process and every descendant, parents first: a worker's tool commands may leave its process group."""
+    children: dict[int, list[int]] = {}
+    for line in ps().splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    out, todo = [], [pid]
+    while todo:
+        current = todo.pop(0)
+        if current not in out:
+            out.append(current)
+            todo.extend(children.get(current, []))
+    return out
+
+
+def _signal_all(pids: list[int], sig: int, send: Callable[[int, int], None]) -> None:
+    for pid in pids:
+        with suppress(ProcessLookupError, PermissionError):
+            send(pid, sig)
+
+
+def release_pause(run_id: int, send: Callable[[int, int], None] | None = None) -> bool:
+    """Continues every process the guard stopped for this run and forgets the pause; False when it was not paused."""
+    pids = paused_pids(run_id)
+    _signal_all(pids, signal.SIGCONT, send or os.kill)
+    with suppress(FileNotFoundError):
+        (paused_dir() / str(run_id)).unlink()
+    return bool(pids)
+
+
+def _since_last_guard() -> float | None:
+    try:
+        return time.time() - (paused_dir() / ".last").stat().st_mtime
+    except OSError:
+        return None
+
+
+def _started(run: dict) -> datetime | None:
+    try:
+        started = datetime.fromisoformat(run["started_at"])
+    except (TypeError, ValueError):
+        return None
+    return started if started.tzinfo else started.replace(tzinfo=timezone.utc)
+
+
+def _since_boot(run: dict, boot: datetime | None) -> bool:
+    """False for a run started before the machine booted: its pid may now belong to another process."""
+    started = _started(run)
+    return boot is None or (started is not None and started >= boot)
+
+
+def guard_tick(h: Hub, run_id: int, limits: dict, probe: Callable[[], resources.Snapshot] | None = None,
+               tree: Callable[[int], list[int]] = process_tree,
+               send: Callable[[int, int], None] = os.kill) -> str | None:
+    """One look at memory for this run: pause its worker tree when it is the youngest running worker and memory is
+    short, resume it when memory is back or nobody else runs; tells the orchestrator either way."""
+    run = run_row(h, run_id)
+    if not run["pid"] or run["state"] not in ALIVE_STATES:
+        return None
+    snap = (probe or resources.probe)()
+    live = sorted((r for r in (dict(x) for x in h.db.execute(
+        "SELECT * FROM runs WHERE state IN ('starting', 'running') AND pid IS NOT NULL").fetchall())
+        if _alive(r) and _since_boot(r, snap.boot)), key=lambda r: (r["started_at"] or "", r["id"]))
+    paused = [r["id"] for r in live if paused_pids(r["id"])]
+    running = [r["id"] for r in live if r["id"] not in paused]
+    share = snap.available / snap.total if snap.total and snap.available is not None else None
+    move = resources.decide(share, run_id, running, paused, limits, _since_last_guard())
+    if move is None:
+        return None
+    paused_dir().mkdir(parents=True, exist_ok=True)
+    free = f"{round(share * 100)}% free" if share is not None else "free memory unknown"
+    if move == "pause":
+        pids = tree(int(run["pid"]))
+        (paused_dir() / str(run_id)).write_text(" ".join(map(str, pids)), encoding="utf-8")
+        _signal_all(pids, signal.SIGSTOP, send)
+        text = (f"paused {run['name']}: memory {free}, below {round(float(limits['pauseBelow']) * 100)}%; it "
+                f"resumes at {round(float(limits['resumeAbove']) * 100)}% free or when no other worker runs")
+        kind = "alert"
+    else:
+        release_pause(run_id, send)
+        text, kind = f"resumed {run['name']}: memory {free}", "event"
+    (paused_dir() / ".last").touch()
+    h.post(SYSTEM, text, to=run["orchestrator"], project=run["project"], kind=kind, ref=run["card"], system=True)
+    return move
+
+
+def start_guard(run_id: int, limits: dict, tick: Callable[[Hub, int, dict], object] = guard_tick,
+                hub_factory: Callable[[], Hub] = Hub, release: Callable[[int], object] = release_pause,
+                close: bool = True) -> Callable[[], None]:
+    """Runs `tick` every `guardInterval` seconds on its own hub connection; the returned call stops it and continues
+    whatever it paused."""
+    h, done = hub_factory(), threading.Event()
+    interval = max(float(limits.get("guardInterval") or 5), 0.01)
+
+    def loop() -> None:
+        while not done.wait(interval):
+            try:
+                tick(h, run_id, limits)
+            except Exception as exc:  # noqa: BLE001 — a failed look at memory must not end the supervisor
+                print(f"resource guard of run {run_id}: {exc}", file=sys.stderr)
+
+    thread = threading.Thread(target=loop, name=f"guard-{run_id}", daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        done.set()
+        thread.join(timeout=interval + 5)
+        release(run_id)
+        if close:
+            h.close()
+
+    return stop
+
+
+def lower_priority(limits: dict, renice: Callable[[int], object] = os.nice) -> None:
+    """Lowers this process's priority by `nice`; the worker it starts inherits it."""
+    step = int(limits.get("nice") or 0)
+    if step > 0:
+        with suppress(OSError):
+            renice(step)
 
 
 def supervisor_argv(run_id: int) -> list[str]:
@@ -320,11 +465,39 @@ def preview(p: Plan) -> dict:
     return {"plan": plan_dict(p), "argv": worker_argv(p, prompt), "prompt": prompt}
 
 
+def live_starts(h: Hub, exclude: int | None = None) -> list[datetime]:
+    """Start times of the runs whose worker or supervisor is alive; `exclude` is a run being replaced."""
+    out = []
+    for row in h.db.execute("SELECT * FROM runs WHERE state IN ('starting', 'running')").fetchall():
+        run = dict(row)
+        started = _started(run)
+        if run["id"] != exclude and started is not None and _alive(run):
+            out.append(started)
+    return out
+
+
+def room(h: Hub, limits: dict, exclude: int | None = None,
+         probe: Callable[[], resources.Snapshot] | None = None) -> resources.Capacity:
+    """How many workers fit on the machine now, next to the live ones."""
+    return resources.capacity((probe or resources.probe)(), live_starts(h, exclude), limits, h.clock())
+
+
+def check_room(h: Hub, limits: dict | None, exclude: int | None = None,
+               probe: Callable[[], resources.Snapshot] | None = None, ignore: bool = False) -> None:
+    """Raises NoRoom when no worker fits, unless the gate is off or `ignore` is set."""
+    if ignore or not resources.enabled():
+        return
+    resources.admit(room(h, limits or resources.settings(None), exclude, probe))
+
+
 def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawner = detached_spawner,
-             dry_run: bool = False) -> dict:
-    """Launches a worker: lock, worktree, hub session, run row, supervisor; `dry_run` only returns the plan."""
+             dry_run: bool = False, probe: Callable[[], resources.Snapshot] | None = None,
+             ignore_resources: bool = False, replaces: int | None = None) -> dict:
+    """Launches a worker when it fits on the machine: lock, worktree, hub session, run row, supervisor; `dry_run`
+    only returns the plan; `replaces` is the run a relay successor takes over from."""
     if dry_run:
         return preview(p)
+    check_room(h, p.limits, replaces, probe, ignore_resources)
     argv = preview(p)["argv"]
     h.claim(p.name, p.lock, CLAIM_TTL, f"worker of {p.orchestrator}")
     try:
@@ -469,9 +642,10 @@ def _end_group(proc: subprocess.Popen) -> None:
 def supervise(h: Hub, run_id: int, argv: list | None = None,
               popen: Callable[..., subprocess.Popen] = subprocess.Popen, orch: dict | None = None,
               spawner: Spawner | None = None,
-              relay_argv: Callable[[dict, str, str], list[str]] | None = None, poll: float = 2.0) -> int:
+              relay_argv: Callable[[dict, str, str], list[str]] | None = None, poll: float = 2.0,
+              guard: Callable[[int, dict], Callable[[], None]] | None = None) -> int:
     """Runs the worker to its exit: log, pid, exit code, conversation id, an event to the orchestrator; a worker
-    whose context fills hands its work to a successor."""
+    whose context fills hands its work to a successor; `guard` watches memory while it runs."""
     run = run_row(h, run_id)
     argv = _guarded(list(argv or json.loads(run["argv"])))
     log = Path(run["log"])
@@ -510,6 +684,7 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
             else None
         link = relay.begin(h, run) if settings else None
         share = None
+        stop_guard = guard(run_id, resources.settings(orch)) if guard and resources.enabled() else None
         try:
             if launch:
                 plan_relay = {"at": settings["at"], "prompt": relay.HANDOFF_PROMPT.format(path=link.handoff),
@@ -531,6 +706,8 @@ def supervise(h: Hub, run_id: int, argv: list | None = None,
                 _handoff_turn(h, run_row(h, run_id), link, log, out, settings, relay_argv or claude_handoff_argv,
                               popen)
         finally:
+            if stop_guard:
+                stop_guard()
             for p in permits.pending(h):
                 if p["run_id"] == run_id:
                     permits.close(h, p["id"], "worker exited")
@@ -692,9 +869,10 @@ def team_line(t: dict) -> str:
 
 
 def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = detached_spawner,
-         now: bool = False) -> dict:
+         now: bool = False, probe: Callable[[], resources.Snapshot] | None = None,
+         ignore_resources: bool = False) -> dict:
     """An instruction to a worker: a running one gets it at its next tool call (`now`: its turn ends — a human
-    sender only), a finished one resumes its conversation."""
+    sender only), a finished one resumes its conversation when it fits on the machine."""
     text = str(text or "").strip()
     if not text:
         raise HubError("the instruction is empty")
@@ -710,6 +888,7 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
         run["conversation"] = conversation_id(Path(run["log"]))
         if run["conversation"]:
             h.db.execute("UPDATE runs SET conversation = ? WHERE id = ?", (run["conversation"], run["id"]))
+    check_room(h, resources.settings(orchestration_for(run)), probe=probe, ignore=ignore_resources)
     prompt = (f"Instruction from orchestrator {orchestrator} (through the hub): {text}\n"
               f"Carry it out within the brief's constraints, then update the report {run['report']} and again: "
               f"hub_post kind=done to={orchestrator} ref={run['report']}, hub_release key={run['key']}, "
@@ -756,6 +935,7 @@ def stop(h: Hub, name: str, by: str, force: bool = False,
     except OSError as exc:
         h.db.execute("UPDATE runs SET state = ? WHERE id = ?", (run["state"], run["id"]))
         raise HubError(f"could not stop {run['name']} (pid {run['pid']}): {exc.strerror or exc}") from exc
+    release_pause(run["id"])
     h.post(by, f"stopped {run['name']}{note}", to=run["name"], project=run["project"], kind="event", ref=run["card"])
     return run_row(h, run["id"])
 

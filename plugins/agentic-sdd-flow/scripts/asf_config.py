@@ -218,8 +218,11 @@ ORCHESTRATION_DEFAULTS = {
     "dir": "temp/plans/orchestrate",
     "trackSessions": False,
     "relay": {"at": 0.7, "max": 5, "handoffTimeout": "10m", "window": {"default": 1000000, "haiku": 200000}},
+    "resources": {},
 }
 RELAY_KEYS = ("at", "max", "handoffTimeout", "window")
+RESOURCE_KEYS = ("workerMemoryGB", "workerCpus", "reserveMemory", "reserveCpu", "maxWorkers", "warmup", "pauseBelow",
+                 "resumeAbove", "guardInterval", "guardCooldown", "nice")
 
 
 def orchestration_config(cfg: dict) -> dict | None:
@@ -239,6 +242,8 @@ def orchestration_config(cfg: dict) -> dict | None:
             merged["relay"][key] = relay[key]
     if isinstance(relay.get("window"), dict):
         merged["relay"]["window"].update(relay["window"])
+    if isinstance(raw.get("resources"), dict):
+        merged["resources"] = dict(raw["resources"])
     tools = raw.get("tools") if isinstance(raw.get("tools"), dict) else {}
     for tool in ORCHESTRATION_TOOLS:
         if isinstance(tools.get(tool), dict):

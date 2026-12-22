@@ -245,6 +245,7 @@ class OrchestrationConfig(TempRoot):
             "dir": "temp/plans/orchestrate",
             "trackSessions": False,
             "relay": {"at": 0.7, "max": 5, "handoffTimeout": "10m", "window": {"default": 1000000, "haiku": 200000}},
+            "resources": {},
         })
         self.assertEqual(asf_config.ORCHESTRATION_TOOLS, ("claude", "antigravity"))
 

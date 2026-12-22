@@ -23,6 +23,9 @@ DOTNET_RULES = os.path.join(DOTNET_ROOT, "rules")
 if CORE_SCRIPTS not in sys.path:
     sys.path.insert(0, CORE_SCRIPTS)
 
+# The suite must not depend on the load of the machine it runs on; the resource tests turn the gate on.
+os.environ.setdefault("ASF_HUB_RESOURCES", "off")
+
 
 def load_module(name, path):
     """Imports a script whose filename is not a valid module name (e.g. check-rules.py)."""

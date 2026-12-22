@@ -396,6 +396,38 @@ def check_orchestration(raw):
         errors.append("orchestration.trackSessions must be true or false.")
     if "relay" in raw:
         errors.extend(_check_relay(raw["relay"]))
+    if "resources" in raw:
+        errors.extend(_check_resources(raw["resources"]))
+    return errors
+
+
+def _number(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float))
+
+
+def _check_resources(block):
+    """Validate `orchestration.resources`: per-worker estimates, reserves, the worker limit and the guard."""
+    if not isinstance(block, dict):
+        return ["orchestration.resources must be a JSON object."]
+    name = "orchestration.resources"
+    errors = [_unknown_key_error(name, k, asf_config.RESOURCE_KEYS) for k in block if k not in asf_config.RESOURCE_KEYS]
+    for key in ("workerMemoryGB", "workerCpus", "guardInterval", "guardCooldown"):
+        if key in block and not (_number(block[key]) and block[key] > 0):
+            errors.append(f"{name}.{key} must be a number above 0")
+    for key in ("reserveMemory", "reserveCpu", "pauseBelow", "resumeAbove"):
+        if key in block and not (_number(block[key]) and 0 <= block[key] <= 0.9):
+            errors.append(f"{name}.{key} must be a number from 0 to 0.9")
+    most = block.get("maxWorkers")
+    if most is not None and (isinstance(most, bool) or not isinstance(most, int) or most < 1):
+        errors.append(f"{name}.maxWorkers must be a whole number from 1 or null")
+    if "warmup" in block and not re.fullmatch(r"[1-9]\d*\s*[smh]", str(block["warmup"]).strip().lower()):
+        errors.append(f"{name}.warmup must look like 10m")
+    nice = block.get("nice", 10)
+    if isinstance(nice, bool) or not isinstance(nice, int) or not 0 <= nice <= 19:
+        errors.append(f"{name}.nice must be a whole number from 0 to 19")
+    low, high = block.get("pauseBelow", 0.10), block.get("resumeAbove", 0.20)
+    if _number(low) and _number(high) and low >= high:
+        errors.append(f"{name}.pauseBelow must be below resumeAbove")
     return errors
 
 

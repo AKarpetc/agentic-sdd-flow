@@ -15,10 +15,10 @@ from functools import wraps
 from pathlib import Path
 
 from . import (bot, brief, dispatch, effects, events, importer, mcp, memory, memory_cli, orchestrator, permits,
-               store, ui)
+               resources, store, ui)
 from .store import Hub, HubBusy, HubError, local_time
 
-EXIT_ERROR, EXIT_BUSY = 1, 3
+EXIT_ERROR, EXIT_BUSY, EXIT_NO_ROOM = 1, 3, 4
 Handler = Callable[[argparse.Namespace], int]
 
 
@@ -228,16 +228,36 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     hub = Hub()
     try:
-        out = dispatch.dispatch(hub, p)
+        out = dispatch.dispatch(hub, p, ignore_resources=args.ignore_resources)
     finally:
         hub.close()
     emit(args, out, [dispatch.run_line({**out, "alive": True})])
     return 0
 
 
+def _project_orchestration(project_dir: str | None) -> dict | None:
+    import asf_config
+
+    root = Path(project_dir).expanduser().resolve() if project_dir else Path(asf_config.find_project_root())
+    return asf_config.orchestration_config(asf_config.load_config(str(root)))
+
+
+@uses_hub
+def _capacity(hub: Hub, args: argparse.Namespace) -> int:
+    cap = dispatch.room(hub, resources.settings(_project_orchestration(args.project_dir)))
+    off = "" if resources.enabled() else " (the gate is off: ASF_HUB_RESOURCES=off)"
+    emit(args, {"slots": cap.slots, "byMemory": cap.by_memory, "byCpu": cap.by_cpu, "byLimit": cap.by_limit,
+                "live": cap.live, "starting": cap.warming, "limit": cap.limit, "enabled": resources.enabled()},
+         [f"workers that can start now: {cap.slots}{off}", cap.reason()])
+    return 0
+
+
 @uses_hub
 def _supervise(hub: Hub, args: argparse.Namespace) -> int:
-    return 0 if dispatch.supervise(hub, args.run_id) == 0 else EXIT_ERROR
+    orch = dispatch.orchestration_for(dispatch.run_row(hub, args.run_id))
+    if resources.enabled():
+        dispatch.lower_priority(resources.settings(orch))
+    return 0 if dispatch.supervise(hub, args.run_id, orch=orch, guard=dispatch.start_guard) == 0 else EXIT_ERROR
 
 
 @uses_hub
@@ -268,7 +288,8 @@ def _team(hub: Hub, args: argparse.Namespace) -> int:
 
 @uses_hub
 def _tell(hub: Hub, args: argparse.Namespace) -> int:
-    out = dispatch.tell(hub, args.worker, need_name(args, "tell"), " ".join(args.text), now=args.now)
+    out = dispatch.tell(hub, args.worker, need_name(args, "tell"), " ".join(args.text), now=args.now,
+                        ignore_resources=args.ignore_resources)
     line = (f"{args.worker}: request #{out['message']['id']} posted ({out['message']['mode']})" if out["how"] == "message"
             else f"{args.worker}: resuming its conversation — " + dispatch.run_line({**out["run"], "alive": True}))
     emit(args, out, [line])
@@ -302,7 +323,7 @@ def register_dispatch(sub: argparse._SubParsersAction) -> None:
     """The orchestrator's commands: launch, supervise, wait for, list, steer and stop workers."""
     c = command(sub, "dispatch", "launch a worker: dispatch --as ORCH --tool claude|antigravity --key KEY --brief FILE "
                 "[--repo DIR] [--project-dir DIR] [--name N] [--branch B] [--base REF] [--worktree DIR | --no-worktree] [--model M] "
-                "[--dry-run]", _dispatch)
+                "[--dry-run] [--ignore-resources]", _dispatch)
     c.add_argument("--tool", required=True, choices=dispatch.TOOLS)
     c.add_argument("--repo", help="the repository to work in (default: the current git top-level)")
     c.add_argument("--project-dir",
@@ -316,6 +337,10 @@ def register_dispatch(sub: argparse._SubParsersAction) -> None:
     c.add_argument("--no-worktree", action="store_true", help="work in the repository itself")
     c.add_argument("--model", help="model for the worker (default: from the config)")
     c.add_argument("--dry-run", action="store_true", help="print the plan, command and prompt; start nothing")
+    c.add_argument("--ignore-resources", action="store_true",
+                   help="start even when the machine has no room for another worker (see capacity)")
+    c = command(sub, "capacity", "how many workers fit on this machine now: capacity [--project-dir DIR]", _capacity)
+    c.add_argument("--project-dir", help="the project whose orchestration.resources to use (default: found from here)")
     c = command(sub, "supervise", "run one dispatched worker to its exit (started by dispatch)", _supervise)
     c.add_argument("run_id", type=int)
     c = command(sub, "wait", "wait for personal questions, requests, done, alerts and events: wait --as NAME "
@@ -330,6 +355,8 @@ def register_dispatch(sub: argparse._SubParsersAction) -> None:
     c.add_argument("worker")
     c.add_argument("text", nargs="+")
     c.add_argument("--now", action="store_true", help="end the running worker's turn with it (human senders only)")
+    c.add_argument("--ignore-resources", action="store_true",
+                   help="resume a finished worker even when the machine has no room for it")
     c = command(sub, "permits", "open permission requests of workers: permits [--project P]", _permits)
     c.add_argument("--project")
     c = command(sub, "permit", "answer a worker's permission request: permit ID allow|deny --as NAME", _permit)
@@ -496,7 +523,8 @@ def _check_identity(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Runs one command: 0 on success, 1 on an error, 3 when another session holds the lock."""
+    """Runs one command: 0 on success, 1 on an error, 3 when another session holds the lock, 4 when no worker
+    fits on the machine."""
     args = build_parser().parse_args(argv)
     try:
         _check_identity(args)
@@ -504,6 +532,9 @@ def main(argv: list[str] | None = None) -> int:
     except HubBusy as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_BUSY
+    except resources.NoRoom as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_NO_ROOM
     except (HubError, memory.MemoryStoreError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR

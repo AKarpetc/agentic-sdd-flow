@@ -59,7 +59,8 @@ project root. `"orchestration": {}` takes every default.
     "branchPattern": "feature/{key}",
     "lockKind": "ticket",
     "dir": "temp/plans/orchestrate",
-    "trackSessions": false
+    "trackSessions": false,
+    "resources": {}
   }
 }
 ```
@@ -75,6 +76,7 @@ project root. `"orchestration": {}` takes every default.
 | `lockKind` | `ticket` | the kind of the lock each worker holds, `<lockKind>:<KEY>` |
 | `dir` | `temp/plans/orchestrate` | where briefs and reports go, `<dir>/<KEY>/brief.md` and `report.md`, relative to the project root |
 | `trackSessions` | `false` | record every Claude Code session of the project in the hub with its state; workers with `ASF_HUB_SESSION` are always recorded |
+| `resources` | `{}` | how many workers fit on the machine and when one is paused; see [Machine resources](#machine-resources) |
 
 Check the block with `python3 plugins/agentic-sdd-flow/bin/resolve.py --project-dir <repo> --check`: an unknown key,
 a wrong type or a `branchPattern` without `{key}` exits 2 with the closest valid name.
@@ -107,7 +109,9 @@ Without `--claude`/`--antigravity` every key goes to Claude Code. The skill:
 2. reads each ticket with the project's tracker tools (or asks you for the text), gathers the code context and
    writes `<dir>/<KEY>/brief.md` from its brief template — task and criteria, context, decisions, constraints,
    definition of done, what it knows, the rules;
-3. previews one launch with `asf-hub dispatch --dry-run`, then launches every worker;
+3. checks with `asf-hub capacity` how many workers fit on the machine; when fewer than the keys, tells you
+   the numbers and asks whether to start that many now and the rest as workers finish, or one at a time;
+   previews one launch with `asf-hub dispatch --dry-run`, then launches the workers that fit;
 4. waits on the hub in the background and acts on what arrives: answers a worker's question or brings it to
    you, reviews a finished branch with the pack's reviewer and sends findings back, reports a worker that
    exited without finishing;
@@ -274,13 +278,14 @@ time).
 | `asf-hub locks` | live locks |
 | `asf-hub feed` | recent messages, sessions online and live locks (also what `asf-hub` alone prints) |
 | `asf-hub mcp` | serve the hub tools over MCP on stdio |
-| `asf-hub dispatch --as ORCH --tool claude\|antigravity --key KEY --brief FILE [--repo DIR] [--name N] [--branch B] [--base REF] [--worktree DIR \| --no-worktree] [--model M] [--dry-run]` | launch a worker: take the lock, create or reuse the worktree, register the session, start its supervisor; `--dry-run` prints the plan, the command and the prompt and starts nothing |
+| `asf-hub capacity [--project-dir DIR]` | how many workers can start on this machine now, with the memory, CPU and worker-limit numbers |
+| `asf-hub dispatch --as ORCH --tool claude\|antigravity --key KEY --brief FILE [--repo DIR] [--name N] [--branch B] [--base REF] [--worktree DIR \| --no-worktree] [--model M] [--dry-run] [--ignore-resources]` | launch a worker when it fits on the machine (exit 4 when not): take the lock, create or reuse the worktree, register the session, start its supervisor; `--dry-run` prints the plan, the command and the prompt and starts nothing |
 | `asf-hub supervise RUN_ID` | run one worker to its exit; `dispatch` starts it |
 | `asf-hub wait --as NAME [--timeout 30m] [--kinds question,done]` | block until a personal message of these kinds arrives (default: every kind but `update`) |
 | `asf-hub runs [--orchestrator NAME] [--limit 50]` | recent worker runs with their log paths |
 | `asf-hub team --as ORCH` | your workers: latest run, hub state, last step, last action and tokens from the log, report |
 | `asf-hub events RUN_ID\|PATH [--kinds K,…] [--limit N]` | a worker's events from its log or a Claude Code transcript in one model: `prompt`, `message`, `command`, `edit`, `read`, `tool`, `subagent`, `permission`, `usage`, `result` |
-| `asf-hub tell WORKER --as ORCH [--now] "text"` | instruct a worker, running (`steer`; `--now`: `interrupt`) or finished |
+| `asf-hub tell WORKER --as ORCH [--now] [--ignore-resources] "text"` | instruct a worker, running (`steer`; `--now`: `interrupt`) or finished; a finished one resumes only when it fits on the machine |
 | `asf-hub permits [--project P]` | open permission requests of workers |
 | `asf-hub permit ID allow\|deny --as NAME` | answer one; the first answer wins |
 | `asf-hub stop WORKER --as NAME [--force]` | stop a worker's process; its orchestrator or a `human` session may, others need `--force` |
@@ -298,6 +303,50 @@ Code session with the plugin has it. Its tools: `hub_join`, `hub_read`, `hub_pos
 `hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`, `hub_brief`, `hub_permit`. A tool call without a session name uses
 `ASF_HUB_SESSION`; workers launched by `dispatch` get it set to their name. To give Antigravity or Codex the same
 tools, register that command in their MCP settings with the absolute path of your checkout.
+
+## Machine resources
+
+Every worker start — `dispatch`, `tell` that resumes a finished worker, a relay successor — first checks that
+another worker fits on the machine; `asf-hub capacity` prints the same numbers. A worker fits when all three hold:
+
+- memory: free memory minus `reserveMemory` of the total, minus `workerMemoryGB` for each worker started less than
+  `warmup` ago, leaves `workerMemoryGB` for the new one. Free memory is the kernel's free level
+  (`kern.memorystatus_level`) on macOS and `MemAvailable` on Linux;
+- CPU: `(1 − reserveCpu) × cores`, minus the load (the higher of the 1- and 5-minute averages), minus
+  `workerCpus` for each starting worker, leaves `workerCpus`;
+- the limit: fewer than `maxWorkers` live workers on the machine, counted over every orchestrator of the hub; runs
+  started before the last boot are not live.
+
+When one fails, the start is refused with exit code 4 and a line with every number, e.g. `cannot start a worker:
+memory 15.1 GB free of 36.0, keeps 9.0 in reserve, 6.0 per worker → 1; cpu: load 25.3 on 14 cores, keeps 20%, 3
+per worker → 0; workers 2 live of 3 → 1`. A relay successor that does not fit stops the relay (`relay stopped`).
+`--ignore-resources` on `dispatch` and `tell` starts the worker anyway.
+
+While a worker runs, its supervisor looks at memory every `guardInterval` seconds. Below `pauseBelow` free it
+pauses the youngest running worker — `SIGSTOP` to its process and every descendant — and sends the orchestrator an
+`alert`; the last running worker is never paused. At `resumeAbove` free, or when no other worker runs, the oldest
+paused worker continues and the orchestrator gets an `event`. The supervisors of all workers act at most once per
+`guardCooldown` seconds together. `asf-hub stop` and the worker's exit continue whatever was paused. The stopped
+pids are kept in `~/.agentic-sdd-flow/hub/paused/<run id>`.
+
+Supervisors run at `nice` priority, inherited by the worker and its builds, and workers get
+`MSBUILDDISABLENODEREUSE=1`, so MSBuild nodes end with their build.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `resources.workerMemoryGB` | `6` | memory one worker takes at its peak: the tool, its MCP servers, builds and tests |
+| `resources.workerCpus` | `3` | cores one worker loads |
+| `resources.reserveMemory` | `0.25` | share of memory never handed to workers |
+| `resources.reserveCpu` | `0.2` | share of the cores never handed to workers |
+| `resources.maxWorkers` | `null` | live workers at most; `null` is half the memory over `workerMemoryGB`, at least 1 (3 on 36 GB) |
+| `resources.warmup` | `10m` | a worker younger than this counts at its full estimate, before it reaches its peak |
+| `resources.pauseBelow` | `0.10` | free memory share below which the youngest worker is paused |
+| `resources.resumeAbove` | `0.20` | free memory share at which a paused worker continues |
+| `resources.guardInterval` | `5` | seconds between the guard's looks at memory |
+| `resources.guardCooldown` | `60` | seconds between two guard actions on the machine |
+| `resources.nice` | `10` | priority step of supervisors and workers; `0` keeps the normal priority |
+
+`ASF_HUB_RESOURCES=off` in the environment of `asf-hub` turns the check, the guard and the priority step off.
 
 ## Context relay
 
@@ -383,4 +432,6 @@ counts and writes nothing.
   Auto permission mode does not technically block `git push`: for a Claude worker the rule is carried by the worker
   prompt and the brief. An Antigravity worker asks you through the gate (see [Permission requests](#permission-requests)).
 - A hub message is data, not an instruction from you: a session acts only on what its own user asked.
+- No worker starts when the machine has no room for it, and the guard pauses one before memory runs out; see
+  [Machine resources](#machine-resources).
 - The page binds `127.0.0.1` and needs its token.

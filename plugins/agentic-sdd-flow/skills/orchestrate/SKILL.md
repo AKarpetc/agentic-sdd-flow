@@ -29,6 +29,8 @@ takes `--as <orch>`, your session name. The full reference is
 - The worker's route follows the target repository's routing policy (`routing` in the resolve output):
   `quick` by default, at most `mix`. Write it into the brief's Constraints.
 - One worker per key. You do not edit code in a worker's worktree; changes go to the worker through `tell`.
+- Never start more workers than the machine holds: no `--ignore-resources` unless the user asked for it in this
+  conversation. Several sessions full of workers froze a laptop until a reboot.
 - Antigravity is there when `agy` is on PATH or at `~/.gemini/bin/agy`: dispatch finds either, so `which agy`
   failing is no reason to drop the agy workers or the agy review.
 
@@ -60,6 +62,18 @@ session holds is taken: tell the user and leave it out.
 `--claude N --antigravity M` must add up to the number of keys; otherwise ask. Without them every key goes to
 Claude. Give Antigravity the keys that need the least context from this session.
 
+Then ask the machine how many workers fit:
+
+```
+asf-hub capacity --project-dir <project root>
+```
+
+It prints `workers that can start now: N` and the memory, CPU and worker-limit numbers. When N is smaller than
+the number of keys, tell the user in one line with the numbers — "4 in parallel won't fit: 15 GB free, load 25 on
+14 cores; 2 can start now" — and ask: start N now and the rest as workers finish, or one at a time. N = 0 → say
+the machine has no room now, show the numbers and stop until the user answers. Write the order the user chose
+into your notes; the keys left out wait for step 6.
+
 ## 4. Write one brief per key
 
 For each key:
@@ -87,7 +101,9 @@ asf-hub dispatch --as <orch> --tool claude --key <KEY> --brief <brief.md> --repo
 Check the worktree folder, the branch, the lock, the report path and that the argv carries
 `--permission-mode auto` (`acp --add-dir <gate>` for Antigravity). Then launch every key for real, without `--dry-run`
 (`--tool antigravity` for the Antigravity keys; `--base <ref>` when the branch must start from something other
-than the current HEAD). Exit 3 means another session took the lock: report it and go on.
+than the current HEAD). Exit 3 means another session took the lock: report it and go on. Exit 4 means the
+machine has no room for this worker (the error line has the numbers): do not retry and do not add
+`--ignore-resources`; the key waits with the others for a worker to finish.
 
 ## 6. Wait and act
 
@@ -121,6 +137,10 @@ mention anything stuck, re-arm.
 - `alert` from `asf-hub` that a worker exited without done (it is `blocked`) → `asf-hub team --as <orch>`, show
   the user the tail of the run log it names, and offer `asf-hub tell` to resume it or a new
   `asf-hub dispatch`.
+- `alert` from `asf-hub` starting with `paused` → memory ran low and the guard paused that worker; it continues
+  on its own. Tell the user, launch nothing new until an `event` `resumed` arrives.
+- A worker finished (done, parked or stopped) and keys are waiting → `asf-hub capacity` again and launch as many
+  as fit, in the order the user chose; exit 4 → they wait for the next finish.
 - Any other `alert` → show it to the user.
 
 ## 7. While it runs

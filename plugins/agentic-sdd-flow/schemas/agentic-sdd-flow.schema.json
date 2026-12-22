@@ -153,6 +153,24 @@
             }
           }
         },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How many workers fit on the machine and the guard that pauses one when memory runs out.",
+          "properties": {
+            "workerMemoryGB": {"type": "number", "exclusiveMinimum": 0, "description": "Memory one worker is expected to take at its peak (default 6)."},
+            "workerCpus": {"type": "number", "exclusiveMinimum": 0, "description": "Cores one worker is expected to load (default 3)."},
+            "reserveMemory": {"type": "number", "minimum": 0, "maximum": 0.9, "description": "Share of memory always kept free (default 0.25)."},
+            "reserveCpu": {"type": "number", "minimum": 0, "maximum": 0.9, "description": "Share of the cores always kept free (default 0.2)."},
+            "maxWorkers": {"type": ["integer", "null"], "minimum": 1, "description": "Live workers on the machine at most; null is half the memory over workerMemoryGB."},
+            "warmup": {"type": "string", "description": "A worker younger than this counts at its full estimate (default 10m)."},
+            "pauseBelow": {"type": "number", "minimum": 0, "maximum": 0.9, "description": "Free memory share below which the youngest worker is paused (default 0.10)."},
+            "resumeAbove": {"type": "number", "minimum": 0, "maximum": 0.9, "description": "Free memory share above which a paused worker resumes (default 0.20)."},
+            "guardInterval": {"type": "number", "exclusiveMinimum": 0, "description": "Seconds between the guard's looks at memory (default 5)."},
+            "guardCooldown": {"type": "number", "exclusiveMinimum": 0, "description": "Seconds between two guard actions on the machine (default 60)."},
+            "nice": {"type": "integer", "minimum": 0, "maximum": 19, "description": "Priority step workers run at (default 10)."}
+          }
+        },
         "trackSessions": {
           "type": "boolean",
           "description": "Record every Claude Code session of this project in the hub with its state (default false); workers with ASF_HUB_SESSION are always recorded."
