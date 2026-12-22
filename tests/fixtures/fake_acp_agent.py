@@ -82,10 +82,20 @@ def prompt(msg, sid):
             send({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": params})
             send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "cancelled"}})
             return
-        if scenario.get("exit_on_permission"):
+        if scenario.get("two_permissions"):
+            second = dict(params, toolCall=dict(params["toolCall"], toolCallId="c10", title="glab mr create"))
+            send({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": params})
+            send({"jsonrpc": "2.0", "id": "p2", "method": "session/request_permission", "params": second})
+            answered = set()
+            while len(answered) < 2:
+                got = receive()
+                if got.get("id") in ("p1", "p2") and "method" not in got:
+                    answered.add(got["id"])
+        elif scenario.get("exit_on_permission"):
             send({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": params})
             sys.exit(3)
-        ask("p1", "session/request_permission", params)
+        else:
+            ask("p1", "session/request_permission", params)
     send({"jsonrpc": "2.0", "id": msg["id"], "result": {
         "stopReason": scenario.get("stop", "end_turn"),
         "usage": {"inputTokens": 120, "outputTokens": 30, "cachedReadTokens": 50, "thoughtTokens": 10,

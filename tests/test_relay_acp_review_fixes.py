@@ -96,6 +96,8 @@ class AcpCase(unittest.TestCase):
 
 class LockedHubPermissionTest(AcpCase):
     def test_a_locked_hub_while_a_permission_waits_does_not_end_the_supervisor(self):
+        self.session.inbox.put({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+                                "params": {"toolCall": {"title": "git push"}}})
         self.session.inbox.put(None)
         real_get, calls = acp.permits.get, []
 
@@ -105,9 +107,8 @@ class LockedHubPermissionTest(AcpCase):
                 raise sqlite3.OperationalError("database is locked")
             return real_get(h, perm_id)
 
-        with patch.object(acp.permits, "get", side_effect=locked_after_ask):
-            self.session.handle({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
-                                 "params": {"toolCall": {"title": "git push"}}})
+        with patch.object(acp.permits, "get", side_effect=locked_after_ask), self.assertRaises(acp.AcpError):
+            self.session.call("session/prompt", {}, timeout=None)
         self.assertEqual([p["state"] for p in acp.permits.decided(self.hub)], ["gone"])
 
 

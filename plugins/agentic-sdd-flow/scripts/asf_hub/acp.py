@@ -148,12 +148,11 @@ class _Session:
         self.inbox: queue.Queue = queue.Queue()
         self.lock = threading.Lock()
         self.next_id = 0
-        self.replies: list[dict] = []
+        self.pending: dict[int, dict] = {}
         self.status_at: datetime | None = None
         self.relay: dict | None = None
         self.cancelled = False
         self.sid = ""
-        self.deadline: float | None = None
         threading.Thread(target=self._read, daemon=True).start()
 
     def _write_log(self, line: str) -> None:
@@ -189,29 +188,36 @@ class _Session:
         my_id = self.next_id
         self.send({"jsonrpc": "2.0", "id": my_id, "method": method, "params": params})
         deadline = time.monotonic() + timeout if timeout is not None else None
-        outer = self.deadline
-        if deadline is not None:
-            self.deadline = deadline if outer is None else min(outer, deadline)
-        try:
-            return self._wait_answer(method, my_id, deadline, timeout)
-        finally:
-            self.deadline = outer
+        return self._wait_answer(method, my_id, deadline, timeout)
 
     def _wait_answer(self, method: str, my_id: int, deadline: float | None, timeout: float | None) -> dict:
+        """The one waiting loop: the call's answer, the agent's messages, and each open permission request answered
+        as soon as the owner decides it."""
+        late = f"no answer to {method} in {int(timeout or 0)} s"
         while True:
+            self._answer_decided()
+            left = None if deadline is None else max(deadline - time.monotonic(), 0.0)
+            if self.pending:
+                left = self.poll if left is None else min(left, self.poll)
             try:
-                left = None if deadline is None else max(deadline - time.monotonic(), 0.0)
-                msg = self.replies.pop(0) if self.replies else self.inbox.get(timeout=left)
+                msg = self.inbox.get(timeout=left)
             except queue.Empty:
-                raise AcpError(f"no answer to {method} in {int(timeout or 0)} s") from None
+                if deadline is not None and time.monotonic() >= deadline:
+                    self._close_pending("turn timed out")
+                    raise AcpError(late) from None
+                continue
             if msg is None:
+                self._close_pending("worker exited", answer=False)
                 raise AcpError(f"the agent exited before answering {method}")
             if msg.get("id") == my_id and "method" not in msg:
+                # The turn ended while asking: the open questions no longer stand.
+                self._close_pending("turn ended")
                 if "error" in msg:
                     raise AcpError(f"{method}: {(msg['error'] or {}).get('message') or msg['error']}")
                 return msg.get("result") or {}
             if deadline is not None and time.monotonic() >= deadline:
-                raise AcpError(f"no answer to {method} in {int(timeout or 0)} s")
+                self._close_pending("turn timed out")
+                raise AcpError(late)
             self.handle(msg)
 
     def handle(self, msg: dict) -> None:
@@ -219,7 +225,7 @@ class _Session:
         if method == "session/update":
             self._update(_obj(_obj(msg.get("params")).get("update")))
         elif method == "session/request_permission" and "id" in msg:
-            self._permission(msg)
+            self._ask(msg)
         elif method and "id" in msg:
             self.send({"jsonrpc": "2.0", "id": msg["id"],
                        "error": {"code": NOT_SUPPORTED, "message": f"{method} is not supported by this client"}})
@@ -254,42 +260,41 @@ class _Session:
     def store_usage(self, usage: dict) -> None:
         self.h.db.execute("UPDATE runs SET usage = ? WHERE id = ?", (json.dumps(usage), self.run["id"]))
 
-    def _permission(self, msg: dict) -> None:
+    def _ask(self, msg: dict) -> None:
+        """Puts the agent's request to the owner and keeps it open; the waiting loop answers it."""
         params = _obj(msg.get("params"))
         call = _obj(params.get("toolCall"))
         trigger = _obj(_obj(_obj(_obj(params.get("_meta")).get("antigravity")).get("autoReview")).get("trigger"))
         perm = permits.ask(self.h, self.run, str(call.get("title") or call.get("name") or ""),
                            reason=str(trigger.get("detail") or ""),
                            detail=json.dumps(call.get("rawInput") or {}, ensure_ascii=False))
-        while True:
+        self.pending[perm["id"]] = msg
+
+    def _answer_decided(self) -> None:
+        for perm_id in list(self.pending):
             try:
-                state = permits.get(self.h, perm["id"])["state"]
+                state = permits.get(self.h, perm_id)["state"]
             except (HubBusy, HubError, sqlite3.OperationalError):
-                state = "pending"
-            if state != "pending":
-                break
-            if self.deadline is not None and time.monotonic() >= self.deadline:
-                permits.close(self.h, perm["id"], "turn timed out")
-                state = "gone"
-                break
-            try:
-                waiting = self.inbox.get(timeout=self.poll)
-            except queue.Empty:
                 continue
-            if waiting is None:
-                permits.close(self.h, perm["id"], "worker exited")
-                self.inbox.put(None)
-                return
-            if "method" not in waiting:
-                # The agent answered our call (the turn ended) while asking: the question no longer stands.
-                self.replies.append(waiting)
-                permits.close(self.h, perm["id"], "turn ended")
-                state = "gone"
-                break
-            self.handle(waiting)
-        pick = permission_option(params.get("options") or [], state)
+            if state != "pending":
+                self._reply(perm_id, state)
+
+    def _close_pending(self, why: str, answer: bool = True) -> None:
+        """Closes every open request in the hub first, then tells the agent each one is cancelled."""
+        for perm_id in self.pending:
+            permits.close(self.h, perm_id, why)
+        for perm_id in list(self.pending):
+            if answer:
+                with suppress(AcpError):
+                    self._reply(perm_id, "gone")
+            else:
+                self.pending.pop(perm_id)
+
+    def _reply(self, perm_id: int, state: str) -> None:
+        msg = self.pending.pop(perm_id)
+        pick = permission_option(_obj(msg.get("params")).get("options") or [], state)
         if state in ANSWERS and not pick:
-            self._write_log(f"[acp] no {ANSWERS[state]} option offered for #{perm['id']}: answering cancelled")
+            self._write_log(f"[acp] no {ANSWERS[state]} option offered for #{perm_id}: answering cancelled")
         outcome = {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}
         self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": outcome}})
 

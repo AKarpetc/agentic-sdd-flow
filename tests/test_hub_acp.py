@@ -143,8 +143,10 @@ class DriveTest(unittest.TestCase):
         session.send = sent.append
         session.handle({"jsonrpc": "2.0", "method": "session/update", "params": "not an object"})
         session.handle({"jsonrpc": "2.0", "method": "session/update", "params": {"update": ["x"]}})
+        session.inbox.put({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission", "params": "x"})
         session.inbox.put(None)
-        session.handle({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission", "params": "x"})
+        with self.assertRaises(acp.AcpError):
+            session.call("session/prompt", {}, timeout=None)
         self.assertEqual(permits.pending(self.hub), [])
 
     def test_a_worker_that_exits_while_the_hub_is_busy_closes_its_request(self):
@@ -153,6 +155,8 @@ class DriveTest(unittest.TestCase):
         session = acp._Session(self.hub, self.wrun, None, open(os.devnull, "w", encoding="utf-8"), poll=0.01)
         self.addCleanup(session.log.close)
         session.send = lambda msg: None
+        session.inbox.put({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+                           "params": {"toolCall": {"title": "git push"}}})
         session.inbox.put(None)
         real_get, calls = acp.permits.get, []
 
@@ -162,9 +166,8 @@ class DriveTest(unittest.TestCase):
                 raise HubBusy("busy")
             return real_get(h, perm_id)
 
-        with patch.object(acp.permits, "get", side_effect=busy_after_ask):
-            session.handle({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
-                            "params": {"toolCall": {"title": "git push"}}})
+        with patch.object(acp.permits, "get", side_effect=busy_after_ask), self.assertRaises(acp.AcpError):
+            session.call("session/prompt", {}, timeout=None)
         self.assertEqual([p["state"] for p in acp.permits.decided(self.hub)], ["gone"])
 
     def test_tool_call_updates_status_at_most_once_a_minute(self):
@@ -207,6 +210,69 @@ class DriveTest(unittest.TestCase):
         t.join(10)
         self.assertEqual(done, [1])
         self.assertEqual(self.hub.db.execute("SELECT state FROM permissions").fetchone()[0], "gone")
+
+    def test_parallel_requests_are_answered_as_each_is_decided(self):
+        done: list[int] = []
+        t = threading.Thread(target=lambda: done.append(self.drive({"permission": True, "two_permissions": True})),
+                             daemon=True)
+        t.start()
+        h = Hub(self.db, clock=self.clock)
+        self.addCleanup(h.close)
+        first, second = self.wait_for(lambda: len(permits.pending(h)) == 2 and sorted(
+            p["id"] for p in permits.pending(h)))
+        permits.decide(h, first, True, "owner")
+        self.wait_for(lambda: self.replied_to("p1"))
+        self.assertFalse(self.replied_to("p2"))
+        permits.decide(h, second, False, "owner")
+        t.join(10)
+        self.assertEqual(done, [0])
+        replies = [m for m in self.received() if m.get("id") in ("p1", "p2") and "method" not in m]
+        self.assertEqual([(m["id"], m["result"]["outcome"]["optionId"]) for m in replies],
+                         [("p1", "allow"), ("p2", "deny")])
+
+    def open_session(self) -> tuple[acp._Session, list[dict]]:
+        sent: list[dict] = []
+        session = acp._Session(self.hub, self.wrun, None, open(os.devnull, "w", encoding="utf-8"), poll=0.01)
+        self.addCleanup(session.log.close)
+        session.send = sent.append
+        for req_id in ("p1", "p2"):
+            session.inbox.put({"jsonrpc": "2.0", "id": req_id, "method": "session/request_permission",
+                               "params": {"toolCall": {"title": f"glab mr create {req_id}"}}})
+        return session, sent
+
+    def test_every_open_request_closes_when_the_turn_ends(self):
+        session, sent = self.open_session()
+        session.inbox.put({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "cancelled"}})
+        self.assertEqual(session.call("session/prompt", {}, timeout=None), {"stopReason": "cancelled"})
+        self.assertEqual([p["decided_by"] for p in permits.decided(self.hub)], ["turn ended"] * 2)
+        answers = {m["id"]: m["result"]["outcome"] for m in sent if m.get("id") in ("p1", "p2")}
+        self.assertEqual(answers, {"p1": {"outcome": "cancelled"}, "p2": {"outcome": "cancelled"}})
+
+    def test_every_open_request_closes_when_the_worker_exits(self):
+        session, sent = self.open_session()
+        session.inbox.put(None)
+        with self.assertRaises(acp.AcpError):
+            session.call("session/prompt", {}, timeout=None)
+        self.assertEqual([p["decided_by"] for p in permits.decided(self.hub)], ["worker exited"] * 2)
+
+    def test_every_open_request_closes_at_the_turn_deadline(self):
+        session, sent = self.open_session()
+        with self.assertRaises(acp.AcpError):
+            session.call("session/prompt", {}, timeout=0.3)
+        self.assertEqual([p["decided_by"] for p in permits.decided(self.hub)], ["turn timed out"] * 2)
+        self.assertEqual(len([m for m in sent if m.get("id") in ("p1", "p2")]), 2)
+
+    def replied_to(self, req_id: str) -> bool:
+        return self.record.exists() and any(m.get("id") == req_id and "method" not in m for m in self.received())
+
+    def wait_for(self, check, timeout: float = 5.0):
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            got = check()
+            if got:
+                return got
+            time.sleep(0.02)
+        self.fail("timed out waiting")
 
     def test_request_closed_elsewhere_answers_cancelled(self):
         def close_when_asked() -> None:
