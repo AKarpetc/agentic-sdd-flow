@@ -275,6 +275,18 @@ class PlanMode(unittest.TestCase):
             {"file": "src/C.cs", "summary": "lost update", "kind": "defect", "severity": "important",
              "verdict": "real", "role": "pack:rev", "evidence": "seen"}])
 
+    def test_analyze_reuses_the_cached_repository_map_and_saves_it(self):
+        _, calls = self.run_workflow(SDD, self.args(mode="light", coreRoot="/core"), {
+            "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
+        prompt = [c["prompt"] for c in calls if c["label"] == "analyze"][0]
+        self.assertIn("/core/bin/map-cache.py find --project-dir /tmp/p", prompt)
+        self.assertIn("/core/bin/map-cache.py save --project-dir /tmp/p", prompt)
+        self.assertIn("<!-- repo-map:begin -->", prompt)
+        self.assertIn('"fresh"', prompt)
+        _, calls = self.run_workflow(SDD, self.args(mode="light"), {
+            "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
+        self.assertNotIn("map-cache", [c["prompt"] for c in calls if c["label"] == "analyze"][0])
+
     def test_analyze_puts_the_repository_memory_into_the_context_pack(self):
         _, calls = self.run_workflow(SDD, self.args(mode="light", coreRoot="/core"), {
             "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
