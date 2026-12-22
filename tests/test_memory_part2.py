@@ -395,6 +395,13 @@ class AgeingTest(unittest.TestCase):
         self.mem.undo(expired[0]["id"], "owner", owner=True)
         self.assertEqual(self.mem.get(expired[0]["record_id"])["status"], "active")
 
+    def test_a_record_shown_only_in_the_session_block_counts_as_used(self):
+        shown = self.add("Shown at every session start", days_ago=400)
+        self.mem.db.execute("UPDATE records SET verified_by = 'migrated' WHERE id = ?", (shown,))
+        self.assertIn(f"[m:{shown}]", self.mem.context(API))
+        consolidate.run(self.mem, runner=FakeRunner([]))
+        self.assertEqual(self.mem.get(shown)["status"], "active")
+
     def test_imported_notes_never_age(self):
         note = self.add("Imported note", source="import:claude", days_ago=900)
         consolidate.run(self.mem, runner=FakeRunner([]))
@@ -484,6 +491,55 @@ class TrapTest(MemoryCase):
         other.execute("BEGIN IMMEDIATE")
         self.addCleanup(lambda: other.execute("ROLLBACK"))
         self.assertIn(f"[m:{rec['id']}]", self.hook({"tool_name": "Bash", "tool_input": {"command": "dotnet test"}}))
+
+    def fake_git(self) -> tuple[str, Path]:
+        import os
+        bin_dir = self.dir / "fakebin"
+        bin_dir.mkdir(exist_ok=True)
+        marker = self.dir / "git-called"
+        (bin_dir / "git").write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n", encoding="utf-8")
+        (bin_dir / "git").chmod(0o755)
+        return f"{bin_dir}{os.pathsep}/usr/bin:/bin", marker
+
+    def test_without_any_trap_the_hook_runs_no_git(self):
+        import os
+        import subprocess
+        import sys
+        self.mem.add_owner("Kiosk tests need a stand", API)
+        path, marker = self.fake_git()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ASF_")}
+        env.update(ASF_MEMORY_DIR=str(self.dir), PATH=path)
+        payload = {"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": str(self.dir), "tool_name": "Bash",
+                   "tool_input": {"command": "dotnet test"}}
+        subprocess.run([sys.executable, str(TRAP_HOOK)], input=json.dumps(payload), capture_output=True, text=True,
+                       env=env, timeout=30)
+        self.assertFalse(marker.exists())
+
+    def test_without_a_session_id_the_trap_is_shown_every_time(self):
+        self.mem.add_owner("dotnet test prints Russian under ru locale", API, trigger="cmd:dotnet test")
+        bash = {"tool_name": "Bash", "tool_input": {"command": "dotnet test"}}
+        self.assertNotEqual(self.hook(bash, session=""), "")
+        self.assertNotEqual(self.hook(bash, session=""), "")
+
+    def test_a_relative_path_is_taken_from_the_working_folder(self):
+        import os
+        import subprocess
+        import sys
+        subprocess.run(["git", "-C", str(self.dir), "init", "-q"], check=True, timeout=10)
+        (self.dir / "sub").mkdir()
+        rec = self.mem.add_owner("Sub migrations are generated", API, trigger="path:sub/Migrations/*.cs")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ASF_")}
+        env.update(ASF_MEMORY_DIR=str(self.dir), ASF_MEMORY_REPO="acme-api")
+        payload = {"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": str(self.dir / "sub"),
+                   "tool_name": "Edit", "tool_input": {"file_path": "Migrations/Init.cs"}}
+        out = subprocess.run([sys.executable, str(TRAP_HOOK)], input=json.dumps(payload), capture_output=True,
+                             text=True, env=env, timeout=30)
+        self.assertIn(f"[m:{rec['id']}]", out.stdout)
+
+    def test_a_shown_trap_counts_as_used(self):
+        rec = self.mem.add_owner("dotnet test prints Russian under ru locale", API, trigger="cmd:dotnet test")
+        self.hook({"tool_name": "Bash", "tool_input": {"command": "dotnet test"}})
+        self.assertIsNotNone(self.mem.get(rec["id"])["last_used_at"])
 
     def test_hooks_json_binds_the_trap_hook_before_bash_and_edits(self):
         hooks = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
