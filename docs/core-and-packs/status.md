@@ -123,6 +123,12 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-22) — core 0.11.3
+
+- A worker starts only when the machine has room for it: `dispatch`, `tell` that resumes a finished worker and the relay successor check free memory, load and the live-worker limit over the whole hub, counting workers younger than `warmup` at their full estimate; a refusal exits 4 with every number, `--ignore-resources` overrides it. `asf-hub capacity` prints the same numbers, and the orchestrate skill asks the owner when fewer workers fit than keys.
+- The supervisor's guard pauses the youngest running worker (`SIGSTOP` to its process tree) when free memory falls below `pauseBelow` and continues it at `resumeAbove` or when no other worker runs, one action per `guardCooldown` on the machine; the orchestrator gets an `alert` and an `event`. Supervisors run at `nice` 10 and workers get `MSBUILDDISABLENODEREUSE=1`. Settings: `orchestration.resources`; `ASF_HUB_RESOURCES=off` turns it all off. Live: the guard stopped and continued a real process tree; `capacity` on a 36 GB / 14-core laptop with three workers and load 40 answers 0.
+- **Upgrade note:** hub schema stays 4, memory schema 1; restart running orchestrators so their supervisors and `dispatch` come from 0.11.3.
+
 ## Done (2026-12-22) — core 0.11.2
 
 - A worker that exits without `done` (or never starts) reaches its orchestrator at once: an `alert` from `asf-hub` in `steer` mode, delivered at its next tool call; the worker is `blocked` before it goes out. A stop, a handoff, a stopped relay and an exit after `done` stay `event`s for the wake after the turn. The bot reports session states, not message kinds, so Telegram gets nothing new.
