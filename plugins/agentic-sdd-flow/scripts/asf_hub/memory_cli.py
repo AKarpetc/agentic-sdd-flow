@@ -3,8 +3,10 @@ context."""
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from collections.abc import Callable
+from pathlib import Path
 
 from . import consolidate, memory
 
@@ -21,7 +23,7 @@ def _scope(args: argparse.Namespace) -> memory.Scope:
 
 def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> None:
     """The memory subcommands under `asf-hub memory`."""
-    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context"
+    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context, ingest-run"
     msub = sub.add_parser("memory", help=help_, description=help_).add_subparsers(dest="memory_action",
                                                                                 metavar="ACTION", required=True)
 
@@ -119,6 +121,26 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
         emit(args, {"context": block}, block.splitlines(), "no memory for this repository")
         return 0
 
+    def ingest_run(args: argparse.Namespace) -> int:
+        path = Path(args.file)
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise memory.MemoryStoreError(f"cannot read the run state {path}: {exc}") from exc
+        project = path.parents[2] if path.parent.name == "sdd" and path.parent.parent.name == ".superpowers" \
+            else path.parent
+        mem = memory.Memory()
+        try:
+            out = mem.ingest_run(state, memory.scope_for(str(project), args.repo))
+        finally:
+            mem.close()
+        emit(args, out, [f"queued {out['queued']}, skipped {out['skipped']}"], "")
+        return 0
+
+    c = command(msub, "ingest-run", "ingest-run <run-state.json> [--repo R]: the run's verifier verdicts become "
+                "candidates", ingest_run)
+    c.add_argument("file")
+    c.add_argument("--repo")
     c = command(msub, "recall", "recall \"<words>\" [--repo R] [--k 8]", recall)
     c.add_argument("query")
     c.add_argument("--repo")

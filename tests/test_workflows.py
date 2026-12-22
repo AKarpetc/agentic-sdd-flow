@@ -257,6 +257,34 @@ class PlanMode(unittest.TestCase):
                 self.assertIn("[F8]", fix)
                 self.assertEqual(result["status"], "done", result["rulings"])
 
+    def test_every_verifier_verdict_is_in_the_result_with_the_reviewer_that_raised_it(self):
+        final = {"approved": False, "addressed": [], "findings": [finding("F9", file="src/B.cs"),
+                                                                  finding("F8", file="src/C.cs", issue="lost update")]}
+        result, _ = self.run_workflow(SDD, self.args(mode="light"), {
+            "default": [self.analysis(task(1))],
+            "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "pack:rev": [APPROVED],
+            "agentic-sdd-flow:findings-verifier": [{"real": False, "confidence": "high", "evidence": "guarded"},
+                                                   {"real": True, "confidence": "high", "evidence": "seen"}],
+        }, by_label={"final-review": [final],
+                     "final-rereview": [{"approved": True, "findings": [], "addressed": [{"id": "F8", "addressed": True}]}],
+                     "final-fix": [report("h2", "/tmp/p/r1.md")]})
+        self.assertEqual(result["verified"], [
+            {"file": "src/B.cs", "summary": "null dereference", "kind": "defect", "severity": "important",
+             "verdict": "noise", "role": "pack:rev", "evidence": "guarded"},
+            {"file": "src/C.cs", "summary": "lost update", "kind": "defect", "severity": "important",
+             "verdict": "real", "role": "pack:rev", "evidence": "seen"}])
+
+    def test_analyze_puts_the_repository_memory_into_the_context_pack(self):
+        _, calls = self.run_workflow(SDD, self.args(mode="light", coreRoot="/core"), {
+            "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
+        prompt = [c["prompt"] for c in calls if c["label"] == "analyze"][0]
+        self.assertIn("/core/bin/asf-hub memory recall", prompt)
+        self.assertIn("**Memory**", prompt)
+        _, calls = self.run_workflow(SDD, self.args(mode="light"), {
+            "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
+        self.assertNotIn("memory recall", [c["prompt"] for c in calls if c["label"] == "analyze"][0])
+
     def test_every_final_defect_and_serious_convention_finding_is_verified_and_only_minor_style_skips_it(self):
         final = {"approved": False, "addressed": [], "findings": [
             finding("F1", file="src/A.cs"),

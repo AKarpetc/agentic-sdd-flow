@@ -17,8 +17,9 @@ from pathlib import Path
 
 from . import redact
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 KINDS = ("semantic", "episodic")
+VERDICTS = ("real", "noise")
 MAX_TEXT = 500
 GIT_TIMEOUT = 2
 TOO_LONG = f"one fact per record: at most {MAX_TEXT} characters"
@@ -109,6 +110,9 @@ CREATE TRIGGER IF NOT EXISTS records_tri_au AFTER UPDATE OF text ON records BEGI
 END;
 """
 REBUILD_TRIGRAM = "INSERT INTO records_tri(records_tri) VALUES ('rebuild');"
+MIGRATIONS = {
+    2: "ALTER TABLE candidates ADD COLUMN role TEXT NOT NULL DEFAULT '';",
+}
 
 DROP_TRIGRAM_TRIGGERS = """
 DROP TRIGGER IF EXISTS records_tri_ai;
@@ -248,7 +252,9 @@ class Memory:
             raise MemoryStoreError(f"memory database schema {version} is newer than this plugin ({SCHEMA_VERSION}); "
                               "update the plugin")
         if version < SCHEMA_VERSION:
-            self.db.executescript("BEGIN;" + SCHEMA + "INSERT OR REPLACE INTO meta VALUES ('schema_version', "
+            steps = ("" if version else SCHEMA) + "".join(MIGRATIONS[v] for v in range(max(version, 1) + 1,
+                                                                                         SCHEMA_VERSION + 1))
+            self.db.executescript("BEGIN;" + steps + "INSERT OR REPLACE INTO meta VALUES ('schema_version', "
                                   f"'{SCHEMA_VERSION}'); COMMIT;")
         indexed = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'records_tri_ai'"
                                   ).fetchone() is not None
@@ -296,7 +302,7 @@ class Memory:
         return text
 
     def propose(self, text: str, kind: str, reason: str, scope: Scope, session: str = "", tool: str = "",
-                confidence: float = 0.7) -> dict:
+                confidence: float = 0.7, role: str = "") -> dict:
         """Queues a candidate for the consolidator; a secret or an over-long text is rejected and not stored."""
         text = self._check(text, kind)
         why = SECRET if redact.contains_secret(text) or redact.contains_secret(reason or "") else \
@@ -313,17 +319,40 @@ class Memory:
             if same:
                 return {"state": "duplicate", "id": same[0], "message": f"already queued #{same[0]}"}
             cur = db.execute("INSERT INTO candidates (repo, repo_id, session, tool, kind, text, norm, reason, "
-                             "confidence, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                             "confidence, at, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                              (scope.repo, scope.repo_id, session, tool, kind, text, norm, str(reason or "")[:300],
-                              min(max(float(confidence), 0.0), 1.0), self._now()))
+                              min(max(float(confidence), 0.0), 1.0), self._now(), str(role or "")[:100]))
         cid = int(cur.lastrowid or 0)
         return {"state": "queued", "id": cid, "message": f"queued #{cid}; the consolidator decides after the session"}
 
-    def insert_record(self, text: str, kind: str, scope: Scope, source: str, confidence: float) -> int:
+    def ingest_run(self, state: dict, scope: Scope, session: str = "sdd") -> dict:
+        """Each verifier verdict of a run state becomes an episodic candidate with the reviewer's role; one already
+        queued in this scope, in any state, is skipped."""
+        verdicts = state.get("verified") if isinstance(state, dict) else None
+        queued = skipped = 0
+        where, args = _scope_sql(scope)
+        for v in verdicts if isinstance(verdicts, list) else []:
+            if not (isinstance(v, dict) and v.get("file") and v.get("summary") and v.get("verdict") in VERDICTS):
+                continue
+            evidence = " ".join(str(v.get("evidence") or "").split())
+            text = (f"Review finding at {v['file']} judged {v['verdict']} by the verifier: "
+                    f"{' '.join(str(v['summary']).split())}" + (f" — {evidence}" if evidence else ""))[:MAX_TEXT]
+            if self.db.execute(f"SELECT 1 FROM candidates WHERE norm = ? AND {where} LIMIT 1",
+                               (normalize(text), *args)).fetchone():
+                skipped += 1
+                continue
+            out = self.propose(text, "episodic", f"verifier verdict, run {state.get('runId') or 'unknown'}", scope,
+                               session=session, tool="verifier", confidence=0.8, role=str(v.get("role") or ""))
+            queued += out["state"] == "queued"
+            skipped += out["state"] != "queued"
+        return {"queued": queued, "skipped": skipped}
+
+    def insert_record(self, text: str, kind: str, scope: Scope, source: str, confidence: float,
+                      role: str = "") -> int:
         """A new active record inside the caller's transaction."""
-        cur = self.db.execute("INSERT INTO records (repo, repo_id, kind, text, source, confidence, created_at) "
-                              "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                              (scope.repo, scope.repo_id, kind, text, source, confidence, self._now()))
+        cur = self.db.execute("INSERT INTO records (repo, repo_id, role, kind, text, source, confidence, created_at) "
+                              "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                              (scope.repo, scope.repo_id, role, kind, text, source, confidence, self._now()))
         return int(cur.lastrowid or 0)
 
     def add_owner(self, text: str, scope: Scope, kind: str = "semantic") -> dict:

@@ -81,5 +81,25 @@
     "survivors": [],
     "uncovered": [],
     "findings": []
-  }
+  },
+  "verified": [
+    {
+      "file": "src/Orders/T2.cs",
+      "summary": "a cancelled order can be cancelled again",
+      "kind": "defect",
+      "severity": "important",
+      "verdict": "real",
+      "role": "pack:rev",
+      "evidence": "CancelOrder has no state check"
+    },
+    {
+      "file": "src/Orders/T2.cs",
+      "summary": "a cancelled order can be cancelled again",
+      "kind": "defect",
+      "severity": "important",
+      "verdict": "real",
+      "role": "pack:rev",
+      "evidence": "CancelOrder has no state check"
+    }
+  ]
 }

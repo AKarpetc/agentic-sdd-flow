@@ -14,15 +14,20 @@ After **every** workflow return, whatever the `status`, write `<projectDir>/.sup
   "head": "<result.head>", "range": "<result.range>", "base": "<range.split('..')[0]; the previous file's base when range is empty>",
   "openFindings": "<result.openFindings>",
   "openQuestions": "<result.openQuestions>", "waves": "<result.waves>", "gates": "<result.gates>",
+  "verified": "<result.verified>",
   "call": { "name": "<the pack's workflow, e.g. asf-<lang>:<lang>-sdd>", "args": "<the args of this call without resume, answers and truth>" },
   "runId": "<the active-pack mark's run id>"
 }
 ```
 
-`status`, `route`, `tasks`, `head`, `range`, `openFindings`, `openQuestions`, `waves` and `gates` are the result's,
+`status`, `route`, `tasks`, `head`, `range`, `openFindings`, `openQuestions`, `waves`, `gates` and `verified` are the result's,
 unchanged; `base` = `range.split('..')[0]`, or the previous file's `base` when `range` is empty (a run that stops
 before it knows its range returns an empty `range`). `call` lets `--resume` rebuild the run in a later session.
 `runId` is the run id of the active-pack mark; `--resume` reuses it, so the resumed run refreshes its own mark.
+
+Then run `<coreRoot>/bin/asf-hub memory ingest-run <projectDir>/.superpowers/sdd/run-state.json`: every verifier
+verdict of the run becomes a candidate of the repository's memory, once, and the consolidator decides on it after
+the session.
 
 ## Resume
 

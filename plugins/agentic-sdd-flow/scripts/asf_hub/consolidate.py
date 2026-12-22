@@ -213,11 +213,12 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
         used.add(target)
     source, conf = f"agent:{c['session'] or c['tool'] or 'unknown'}", c["confidence"]
     if kind == "ADD":
-        rid = mem.insert_record(text, c["kind"], scope, source, conf)
+        rid = mem.insert_record(text, c["kind"], scope, source, conf, c.get("role") or "")
         oid = mem.journal("ADD", "consolidator", reason, batch=batch, candidate_id=c["id"], record_id=rid,
                           before={str(rid): None}, after=mem.get(rid))
     elif kind == "UPDATE":
-        rid = mem.insert_record(text, c["kind"], Scope(old["repo"], old["repo_id"]), source, conf)
+        rid = mem.insert_record(text, c["kind"], Scope(old["repo"], old["repo_id"]), source, conf,
+                                c.get("role") or old["role"])
         mem.db.execute("UPDATE records SET status = 'superseded', superseded_by = ? WHERE id = ?", (rid, target))
         oid = mem.journal("UPDATE", "consolidator", reason, batch=batch, candidate_id=c["id"], record_id=rid,
                           target_id=target, before={str(target): old, str(rid): None}, after=mem.get(rid))
