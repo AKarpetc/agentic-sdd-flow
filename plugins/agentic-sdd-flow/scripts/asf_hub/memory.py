@@ -3,6 +3,7 @@
 Agents only propose; the owner adds records directly; every change is an operation in the journal."""
 from __future__ import annotations
 
+import fcntl
 import fnmatch
 import functools
 import hashlib
@@ -378,26 +379,44 @@ class Memory:
         self.db.close()
 
     def _migrate(self) -> None:
-        """Creates or upgrades the schema; the trigram index follows what this SQLite supports."""
+        """Creates or upgrades the schema under a file lock, so two processes opening an old database at once do not
+        both migrate it; the trigram index follows what this SQLite supports."""
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        if self._version() == SCHEMA_VERSION and self._trigram_ready():
+            self.has_trigram = trigram_supported()
+            return
+        with open(self.path.parent / "migrate.lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            version = self._version()
+            if version > SCHEMA_VERSION:
+                raise MemoryStoreError(f"memory database schema {version} is newer than this plugin "
+                                       f"({SCHEMA_VERSION}); update the plugin")
+            if version < SCHEMA_VERSION:
+                steps = ("" if version else SCHEMA) + "".join(MIGRATIONS[v] for v in range(max(version, 1) + 1,
+                                                                                             SCHEMA_VERSION + 1))
+                self.db.executescript("BEGIN;" + steps + "INSERT OR REPLACE INTO meta VALUES ('schema_version', "
+                                      f"'{SCHEMA_VERSION}'); COMMIT;")
+            if not trigram_supported():
+                self.db.executescript(DROP_TRIGRAM_TRIGGERS)
+                self.has_trigram = False
+                return
+            if not self._trigram_ready():
+                self.db.executescript("BEGIN;" + TRIGRAM + REBUILD_TRIGRAM + "COMMIT;")
+            self.has_trigram = True
+
+    def _version(self) -> int:
         row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         version = int(row[0]) if row else 0
         if version > SCHEMA_VERSION:
             raise MemoryStoreError(f"memory database schema {version} is newer than this plugin ({SCHEMA_VERSION}); "
-                              "update the plugin")
-        if version < SCHEMA_VERSION:
-            steps = ("" if version else SCHEMA) + "".join(MIGRATIONS[v] for v in range(max(version, 1) + 1,
-                                                                                         SCHEMA_VERSION + 1))
-            self.db.executescript("BEGIN;" + steps + "INSERT OR REPLACE INTO meta VALUES ('schema_version', "
-                                  f"'{SCHEMA_VERSION}'); COMMIT;")
+                                   "update the plugin")
+        return version
+
+    def _trigram_ready(self) -> bool:
+        """The trigram index is in place, or this SQLite cannot have one and its triggers are gone."""
         indexed = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'records_tri_ai'"
                                   ).fetchone() is not None
-        if not trigram_supported():
-            self.db.executescript(DROP_TRIGRAM_TRIGGERS)
-            self.has_trigram = False
-            return
-        self.db.executescript("BEGIN;" + TRIGRAM + ("" if indexed else REBUILD_TRIGRAM) + "COMMIT;")
-        self.has_trigram = True
+        return indexed if trigram_supported() else not indexed
 
     def _now(self) -> str:
         return self.clock().isoformat()

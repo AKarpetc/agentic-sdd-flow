@@ -57,6 +57,57 @@ class SchemaTest(MemoryCase):
         self.assertEqual(mem.pending()[0]["role"], "")
 
 
+V1_TRIGRAM = """
+CREATE VIRTUAL TABLE IF NOT EXISTS records_tri USING fts5(text, content='records', content_rowid='id', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS records_tri_ai AFTER INSERT ON records BEGIN
+    INSERT INTO records_tri(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS records_tri_ad AFTER DELETE ON records BEGIN
+    INSERT INTO records_tri(records_tri, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS records_tri_au AFTER UPDATE OF text ON records BEGIN
+    INSERT INTO records_tri(records_tri, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO records_tri(rowid, text) VALUES (new.id, new.text);
+END;
+"""
+
+
+def schema_1_database(path: Path) -> None:
+    """A memory.db as the released plugin left it: schema 1 tables, FTS and the one-column trigram index."""
+    db = sqlite3.connect(path)
+    db.executescript(memory.SCHEMA + V1_TRIGRAM + "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
+                     "INSERT INTO meta VALUES ('schema_version', '1');")
+    db.execute("INSERT INTO records (repo, kind, text, source, confidence, created_at) "
+               "VALUES ('', 'semantic', 'Kiosk tests need a stand', 'owner', 1.0, ?)", (T0.isoformat(),))
+    db.commit()
+    db.close()
+
+
+class LegacyDatabaseTest(MemoryCase):
+    @unittest.skipUnless(memory.trigram_supported(), "this SQLite has no trigram tokenizer")
+    def test_the_trigram_index_of_a_released_database_covers_keywords_after_the_migration(self):
+        path = self.dir / "v1.db"
+        schema_1_database(path)
+        mem = memory.Memory(path, clock=lambda: T0)
+        self.addCleanup(mem.close)
+        with mem.tx():
+            mem.db.execute("UPDATE records SET keywords = 'киосками'")
+        self.assertEqual(len(mem.recall("киоски", memory.Scope("", ""))), 1)
+        mem.db.execute("INSERT INTO records_tri(records_tri) VALUES ('integrity-check')")
+
+    def test_processes_opening_a_released_database_at_once_all_succeed(self):
+        import subprocess
+        import sys
+        path = self.dir / "v1.db"
+        schema_1_database(path)
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from asf_hub import memory; "
+                "memory.Memory(Path(sys.argv[2])).close()")
+        procs = [subprocess.Popen([sys.executable, "-c", code, _paths.CORE_SCRIPTS, str(path)],
+                                  stderr=subprocess.PIPE, text=True) for _ in range(6)]
+        errors = [p.communicate(timeout=60)[1] for p in procs]
+        self.assertEqual([p.returncode for p in procs], [0] * 6, errors)
+
+
 class IngestRunTest(MemoryCase):
     def test_each_verdict_becomes_an_episodic_candidate_with_the_reviewers_role(self):
         out = self.mem.ingest_run({"runId": "ABC-1-202612221000", "verified": [NOISE, REAL]}, API)
