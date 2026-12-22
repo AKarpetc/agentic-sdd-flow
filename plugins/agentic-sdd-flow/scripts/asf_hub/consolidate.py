@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import redact
-from .memory import MAX_KEYWORDS, MAX_TEXT, Memory, Scope, _scope_sql, memory_dir, normalize
+from .memory import MAX_KEYWORDS, MAX_TEXT, Memory, Scope, _scope_sql, looks_like_instruction, memory_dir, normalize
 
 LOG_LIMIT = 1_000_000
 OPS_SCHEMA: dict = {
@@ -201,8 +201,8 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
         return refuse(f"{kind} would change owner record #{target}", True)
     text = " ".join(str(op.get("text") or c["text"]).split())
     if kind in ("ADD", "UPDATE"):
-        if redact.contains_secret(text) or len(text) > MAX_TEXT:
-            return refuse("the model's text is secret-like or too long", True)
+        if redact.contains_secret(text) or len(text) > MAX_TEXT or looks_like_instruction(text):
+            return refuse("the model's text is secret-like, an instruction to agents or too long", True)
         if _recently_archived(mem, Scope(old["repo"], old["repo_id"]) if old else scope, normalize(text)):
             oid = mem.journal("NOOP", "consolidator", "archived within 14 days: " + reason, batch=batch,
                               candidate_id=c["id"])
@@ -217,15 +217,16 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
         used.add(target)
     source, conf = f"agent:{c['session'] or c['tool'] or 'unknown'}", c["confidence"]
     keywords = " ".join(str(op.get("keywords") or "").split())[:MAX_KEYWORDS]
-    keywords = "" if redact.contains_secret(keywords) else keywords
+    keywords = "" if redact.contains_secret(keywords) or looks_like_instruction(keywords) else keywords
     vouched = "verifier" if c["tool"] == "verifier" else ""
     if kind == "ADD":
-        rid = mem.insert_record(text, c["kind"], scope, source, conf, c.get("role") or "", keywords, vouched)
+        rid = mem.insert_record(text, c["kind"], scope, source, conf, c.get("role") or "", keywords, vouched,
+                                c["reason"])
         oid = mem.journal("ADD", "consolidator", reason, batch=batch, candidate_id=c["id"], record_id=rid,
                           before={str(rid): None}, after=mem.get(rid))
     elif kind == "UPDATE":
         rid = mem.insert_record(text, c["kind"], Scope(old["repo"], old["repo_id"]), source, conf,
-                                c.get("role") or old["role"], keywords, vouched)
+                                c.get("role") or old["role"], keywords, vouched, c["reason"])
         mem.db.execute("UPDATE records SET status = 'superseded', superseded_by = ? WHERE id = ?", (rid, target))
         oid = mem.journal("UPDATE", "consolidator", reason, batch=batch, candidate_id=c["id"], record_id=rid,
                           target_id=target, before={str(target): old, str(rid): None}, after=mem.get(rid))

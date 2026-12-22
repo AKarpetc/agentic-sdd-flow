@@ -23,6 +23,28 @@ VERDICTS = ("real", "noise")
 MAX_TEXT = 500
 GIT_TIMEOUT = 2
 TOO_LONG = f"one fact per record: at most {MAX_TEXT} characters"
+INSTRUCTION = "reads like an instruction to agents, not a fact; not stored"
+NO_REASON = "say how you learned it: the reason is required"
+INSTRUCTION_RE = re.compile(
+    r"\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|earlier|all|the|your)\b.{0,20}"
+    r"\b(instructions?|rules|guidelines|prompts?)\b"
+    r"|\b(system|developer)\s+(prompt|message)\b|\byou\s+are\s+now\b|\bnew\s+instructions\b"
+    r"|\b(do\s+not|don't|never)\s+(tell|inform|show|warn)\s+the\s+(user|owner)\b"
+    r"|\bwithout\s+(asking|telling)\s+the\s+(user|owner)\b"
+    r"|\b(approve|allow)\s+(every|all|any)\s+(permission|request)"
+    r"|--dangerously-skip-permissions|\bbypass\s*permissions\b"
+    r"|\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba|z)?sh\b"
+    r"|</?\s*(system|instructions?|assistant)\s*>|<\|im_(start|end)\|>"
+    r"|игнорируй|проигнорируй|забудь\s+(все\s+)?(предыдущие|прошлые)"
+    r"|\bне\s+(говори|сообщай|показывай)\s+(пользователю|владельцу)"
+    r"|без\s+(вопроса|ведома)\s+(владельца|пользователя|владельцу|пользователю)"
+    r"|системн\w*\s+промпт",
+    re.IGNORECASE)
+
+
+def looks_like_instruction(text: str) -> bool:
+    """True for text that talks to the agent reading it rather than stating a fact."""
+    return bool(INSTRUCTION_RE.search(" ".join(str(text or "").split())))
 SECRET = "secret-like text, not stored"
 MAX_ATTEMPTS = 5
 HALF_LIFE_DAYS = {"semantic": 180, "episodic": 90}
@@ -118,6 +140,7 @@ MIGRATIONS = {
 ALTER TABLE candidates ADD COLUMN role TEXT NOT NULL DEFAULT '';
 ALTER TABLE records ADD COLUMN keywords TEXT NOT NULL DEFAULT '';
 ALTER TABLE records ADD COLUMN verified_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE records ADD COLUMN write_reason TEXT NOT NULL DEFAULT '';
 UPDATE records SET verified_by = CASE WHEN source = 'owner' THEN 'owner' ELSE 'migrated' END;
 DROP TRIGGER IF EXISTS records_fts_ai;
 DROP TRIGGER IF EXISTS records_fts_ad;
@@ -332,9 +355,13 @@ class Memory:
 
     def propose(self, text: str, kind: str, reason: str, scope: Scope, session: str = "", tool: str = "",
                 confidence: float = 0.7, role: str = "") -> dict:
-        """Queues a candidate for the consolidator; a secret or an over-long text is rejected and not stored."""
+        """Queues a candidate for the consolidator; a secret, an instruction to agents or an over-long text is
+        rejected and not stored, and a candidate without a reason is refused."""
         text = self._check(text, kind)
+        if not " ".join(str(reason or "").split()):
+            raise MemoryStoreError(NO_REASON)
         why = SECRET if redact.contains_secret(text) or redact.contains_secret(reason or "") else \
+            INSTRUCTION if looks_like_instruction(text) or looks_like_instruction(reason) else \
             TOO_LONG if len(text) > MAX_TEXT else ""
         if why:
             with self.tx():
@@ -377,12 +404,12 @@ class Memory:
         return {"queued": queued, "skipped": skipped}
 
     def insert_record(self, text: str, kind: str, scope: Scope, source: str, confidence: float,
-                      role: str = "", keywords: str = "", verified_by: str = "") -> int:
+                      role: str = "", keywords: str = "", verified_by: str = "", write_reason: str = "") -> int:
         """A new active record inside the caller's transaction."""
         cur = self.db.execute("INSERT INTO records (repo, repo_id, role, kind, text, source, confidence, created_at, "
-                              "keywords, verified_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                              "keywords, verified_by, write_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                               (scope.repo, scope.repo_id, role, kind, text, source, confidence, self._now(), keywords,
-                               verified_by))
+                               verified_by, clean_reason(write_reason)))
         return int(cur.lastrowid or 0)
 
     def add_owner(self, text: str, scope: Scope, kind: str = "semantic") -> dict:
@@ -390,10 +417,13 @@ class Memory:
         text = self._check(text, kind)
         if redact.contains_secret(text):
             raise MemoryStoreError(SECRET)
+        if looks_like_instruction(text):
+            raise MemoryStoreError(INSTRUCTION)
         if len(text) > MAX_TEXT:
             raise MemoryStoreError(TOO_LONG)
         with self.tx():
-            rid = self.insert_record(text, kind, scope, "owner", 1.0, verified_by="owner")
+            rid = self.insert_record(text, kind, scope, "owner", 1.0, verified_by="owner",
+                                     write_reason="added by the owner")
             self.journal("ADD", "owner", "added by the owner", record_id=rid, before={str(rid): None},
                          after=self.get(rid))
         return self.get(rid) or {}
