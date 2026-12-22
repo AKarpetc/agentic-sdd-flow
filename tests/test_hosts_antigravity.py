@@ -247,6 +247,18 @@ class GlobalTest(HostCase):
         self.assertNotIn("debugger", " ".join(o.shown for o in plan.outputs))
         self.assertIn("'gone'", " ".join(plan.warnings))
 
+    def test_antigravity_sessions_get_the_hub_and_memory_server(self):
+        self.plugin("agentic-sdd-flow")
+        self.select([], [])
+        plan = agy.plan_global(self.core)
+        config = json.loads(plan.file("~/.gemini/config/plugins/agentic-sdd-flow/mcp_config.json").content)
+        server = config["mcpServers"]["asf-hub"]
+        self.assertEqual(server["command"], "python3")
+        self.assertEqual(server["args"][-1], "mcp")
+        self.assertTrue(server["args"][0].endswith("/scripts/asf-hub.py"))
+        self.assertEqual(server["env"], {"ASF_HUB_TOOL": "antigravity"})
+        self.assertIsNotNone(plan.file("~/.gemini/config/plugins/agentic-sdd-flow/plugin.json"))
+
     def test_personal_skills_and_rules_are_shown_without_copies(self):
         self.plugin("agentic-sdd-flow")
         personal = self.home / ".claude" / "skills" / "qr-code"
