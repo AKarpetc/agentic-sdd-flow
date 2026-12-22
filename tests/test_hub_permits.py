@@ -56,6 +56,12 @@ class PermitsTest(unittest.TestCase):
         permits.decide(self.hub, second["id"], True, "owner")
         self.assertEqual(self.hub.session(WORKER)["state"], "working")
 
+    def test_a_request_left_by_an_earlier_run_does_not_keep_the_worker_blocked(self):
+        permits.ask(self.hub, dict(self.wrun, id=self.wrun["id"] + 100), "git push from the old run")
+        current = permits.ask(self.hub, self.wrun, "glab mr create")
+        permits.decide(self.hub, current["id"], True, "owner")
+        self.assertEqual(self.hub.session(WORKER)["state"], "working")
+
     def test_ask_marks_worker_blocked_and_questions_the_orchestrator(self):
         p = permits.ask(self.hub, self.wrun, "git push origin HEAD", reason="push needs the owner")
         self.assertEqual(p["state"], "pending")

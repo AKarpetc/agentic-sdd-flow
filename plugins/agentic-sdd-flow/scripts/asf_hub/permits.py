@@ -4,7 +4,7 @@ A request waits as long as it takes; only the worker's end makes it `gone`."""
 from __future__ import annotations
 
 from .redact import mask
-from .store import OWNER, Hub, HubError, check_name, local_time
+from .store import MAX_STATUS, OWNER, Hub, HubError, check_name, local_time
 
 MAX_TITLE = 200
 
@@ -58,18 +58,22 @@ def decide(h: Hub, perm_id: int, allow: bool, by: str) -> dict:
     if not (by == OWNER or by == current["orchestrator"] or (h.session(by) or {}).get("tool") == "human"):
         raise HubError(f"#{perm_id} is answered by the owner or the orchestrator {current['orchestrator']}, not {by}")
     state = "allowed" if allow else "denied"
-    changed = h.db.execute("UPDATE permissions SET state = ?, decided_by = ?, decided_at = ? "
-                           "WHERE id = ? AND state = 'pending'", (state, by, h._now(), current["id"])).rowcount
+    with h._tx() as db:
+        changed = db.execute("UPDATE permissions SET state = ?, decided_by = ?, decided_at = ? "
+                             "WHERE id = ? AND state = 'pending'", (state, by, h._now(), current["id"])).rowcount
+        if changed:
+            # In the same transaction, so two answers given at once cannot leave the worker on a stale state.
+            left = db.execute("SELECT id, title FROM permissions WHERE run_id = ? AND state = 'pending' "
+                              "ORDER BY id LIMIT 1", (current["run_id"],)).fetchone()
+            worker_state, status = (("blocked", f"permission #{left['id']}: {left['title']}") if left
+                                    else ("working", f"permission #{perm_id} {state} by {by}"))
+            h._ensure(db, current["worker"])
+            db.execute("UPDATE sessions SET state = ?, status = ?, status_at = ? WHERE name = ?",
+                       (worker_state, status[:MAX_STATUS], h._now(), current["worker"]))
     if not changed:
         done = get(h, perm_id)
         who = f" by {done['decided_by']}" if done["decided_by"] else ""
         raise HubError(f"#{perm_id} already {done['state']}{who} at {local_time(done['decided_at'], '%H:%M')}")
-    left = h.db.execute("SELECT id, title FROM permissions WHERE worker = ? AND state = 'pending' ORDER BY id LIMIT 1",
-                        (current["worker"],)).fetchone()
-    if left:
-        h.set_status(current["worker"], "blocked", f"permission #{left['id']}: {left['title']}")
-    else:
-        h.set_status(current["worker"], "working", f"permission #{perm_id} {state} by {by}")
     h.post(by, f"#{perm_id} {state} by {by}: {current['title']}", to=current["orchestrator"],
            project=current["project"], kind="event", ref=f"perm:{perm_id}")
     return get(h, perm_id)

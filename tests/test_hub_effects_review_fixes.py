@@ -81,20 +81,29 @@ class GateCase(unittest.TestCase):
 
 
 class ForgeAnswerTest(GateCase):
-    def test_a_merged_mr_counts_as_done(self):
+    def test_an_open_mr_counts_as_done(self):
+        call = self.command("glab mr create -R acme/api -s f/y")
+        self.ran(call)
+        self.mode = "open"
+        self.assertEqual(self.repeat(call)["decision"], "deny")
+        self.assertEqual(self.calls(), ["mr list --source-branch f/y --all --output json -R acme/api"])
+
+    def test_only_a_merged_mr_asks_the_owner_with_its_link(self):
         call = self.command("glab mr create -R acme/api -s f/y")
         self.ran(call)
         self.mode = "merged"
         out = self.repeat(call)
-        self.assertEqual(out["decision"], "deny")
+        self.assertEqual(out["decision"], "force_ask")
         self.assertIn(GLAB_LINK, out["reason"])
-        self.assertEqual(self.calls(), ["mr list --source-branch f/y --all --output json -R acme/api"])
+        self.assertEqual(self.row("mr-create:acme/api:f/y")["state"], "unconfirmed")
 
-    def test_a_merged_pull_request_counts_as_done(self):
-        call = self.command("gh pr create -R acme/api --head f/q")
+    def test_only_a_merged_pull_request_asks_the_owner(self):
+        call = self.command("gh pr create -R=acme/api --head=f/q")
         self.ran(call)
         self.mode = "merged"
-        self.assertEqual(self.repeat(call)["decision"], "deny")
+        out = self.repeat(call)
+        self.assertEqual(out["decision"], "force_ask")
+        self.assertIn(GH_LINK, out["reason"])
         self.assertEqual(self.calls(), ["pr list --head f/q --state all --json url,state -R acme/api"])
 
     def test_only_a_closed_mr_lets_the_call_run(self):
@@ -112,7 +121,9 @@ class ForgeAnswerTest(GateCase):
                 call = self.command(f"glab mr create -R acme/api -s f/{mode}")
                 self.ran(call)
                 self.mode = mode
-                self.assertNotIn("not confirmed", self.repeat(call)["reason"])
+                out = self.repeat(call)
+                self.assertEqual(out["decision"], "force_ask")
+                self.assertNotIn("not confirmed", out["reason"])
 
     def test_a_failed_check_masks_credentials(self):
         call = self.command("glab mr create -R acme/api -s f/y")
@@ -176,12 +187,18 @@ class PostPayloadTest(GateCase):
         self.assertEqual(json.loads(self.gate(call).stdout)["decision"], "deny")
 
     def test_an_empty_tool_response_is_unconfirmed(self):
-        for value in ("", None, {}):
+        for value in ("", None, {}, "  \n"):
             with self.subTest(value=value):
                 call = self.command(f"glab mr note 5 -R acme/api -m '{value!r}'")
                 self.ran(call, tool_response=value)
                 key = effects.classify_agy(call["toolCall"], str(self.work))["key"]
                 self.assertEqual(self.row(key)["state"], "unconfirmed")
+
+    def test_an_unconfirmed_post_keeps_a_done_mr(self):
+        call = self.command("glab mr create -R acme/api -s f/y")
+        self.ran(call, tool_response=GLAB_LINK)
+        self.ran(call)
+        self.assertEqual(self.row("mr-create:acme/api:f/y")["state"], "done")
 
     def test_a_tool_response_marked_as_an_error_fails(self):
         call = self.command("glab mr note 6 -R acme/api -m x")
@@ -211,15 +228,29 @@ class CheckUnitTest(unittest.TestCase):
 
         def resolved_meanwhile(_check):
             self.hub.db.execute("DELETE FROM effects WHERE key = ?", (mr["key"],))
-            return True, GLAB_LINK
+            return "open", GLAB_LINK
 
         with patch.object(effects, "find_mr", side_effect=resolved_meanwhile):
             out = effects.check(self.hub, mr)
         self.assertEqual(out["decision"], "duplicate")
         self.assertIn(GLAB_LINK, effects.reason(out))
 
+    def test_a_receipt_changed_during_the_check_still_shows_the_link(self):
+        mr = effects.classify("Bash", {"command": "glab mr create -R acme/api -s f/y"}, "/w")
+        effects.record(self.hub, mr, "w1", True, "", confirmed=False)
+
+        def changed_meanwhile(_check):
+            self.hub.db.execute("UPDATE effects SET state = 'started', result = '' WHERE key = ?", (mr["key"],))
+            return "open", GLAB_LINK
+
+        with patch.object(effects, "find_mr", side_effect=changed_meanwhile):
+            out = effects.check(self.hub, mr)
+        self.assertIn(GLAB_LINK, effects.reason(out))
+
     def test_the_gate_hook_outlasts_the_check_and_two_git_calls(self):
-        root = acp.write_gate(None, Path(tempfile.mkdtemp()) / "g")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = acp.write_gate(None, Path(tmp.name) / "g")
         hooks = json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8"))[acp.GATE_HOOK]
         self.assertGreaterEqual(hooks["PreToolUse"][0]["hooks"][0]["timeout"],
                                 effects.CHECK_TIMEOUT + 2 * effects.GIT_TIMEOUT + 5)

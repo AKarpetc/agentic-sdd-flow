@@ -196,9 +196,9 @@ def _blocking(h: Hub, row: dict | None) -> dict | None:
     return None
 
 
-def find_mr(check_: dict) -> tuple[bool | None, str]:
-    """An open or merged MR or PR from the branch: (True, its link), (False, "") when there is none or only closed
-    ones, (None, why) when the check could not run."""
+def find_mr(check_: dict) -> tuple[str, str]:
+    """The MRs or PRs from the branch: ("open", link), ("merged", link) when only merged ones are left, ("none", "")
+    when there are none or only closed ones, ("failed", why) when the check could not run."""
     cli = check_["cli"]
     argv = [cli, *(a.format(branch=check_["branch"]) for a in MR_LIST[cli])]
     if check_.get("repo"):
@@ -207,25 +207,33 @@ def find_mr(check_: dict) -> tuple[bool | None, str]:
         out = subprocess.run(argv, cwd=check_.get("cwd") or None, capture_output=True, text=True,
                              timeout=CHECK_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, mask(f"{cli}: {exc}")
+        return "failed", mask(f"{cli}: {exc}")
     if out.returncode != 0:
-        return None, mask(f"{cli} exited {out.returncode}: " + " ".join((out.stderr or out.stdout).split()))
+        return "failed", mask(f"{cli} exited {out.returncode}: " + " ".join((out.stderr or out.stdout).split()))
     try:
         items = json.loads((out.stdout or "").strip() or "[]")
     except ValueError:
-        return None, f"{cli}: output is not JSON"
+        return "failed", f"{cli}: output is not JSON"
     if not isinstance(items, (list, type(None))):
-        return None, f"{cli}: output is not a list"
-    live = [i for i in items or [] if not (isinstance(i, dict) and str(i.get("state") or "").lower() == "closed")]
-    for item in live:
-        if isinstance(item, dict) and (item.get("web_url") or item.get("url")):
-            return True, str(item.get("web_url") or item.get("url"))
-    return (None, f"{cli}: an MR without a link") if live else (False, "")
+        return "failed", f"{cli}: output is not a list"
+    found = {"open": "", "merged": ""}
+    for item in items or []:
+        state = str(item.get("state") or "").lower() if isinstance(item, dict) else ""
+        if state == "closed":
+            continue
+        link = str(item.get("web_url") or item.get("url") or "") if isinstance(item, dict) else ""
+        if not link:
+            return "failed", f"{cli}: an MR without a link"
+        kind = "merged" if state == "merged" else "open"
+        found[kind] = found[kind] or link
+    if found["open"]:
+        return "open", found["open"]
+    return ("merged", found["merged"]) if found["merged"] else ("none", "")
 
 
 def check(h: Hub, effect: dict) -> dict | None:
     """The refusal for this call, or None when it may run. A receipt Antigravity left unconfirmed is checked: a CLI
-    MR against the forge (found: recorded done and refused; none: may run), anything else goes to the owner."""
+    MR against the forge (open: recorded done and refused; none: may run), anything else goes to the owner."""
     row = get(h, effect["key"])
     if not row or row["state"] != UNCONFIRMED:
         return _blocking(h, row)
@@ -234,13 +242,17 @@ def check(h: Hub, effect: dict) -> dict | None:
     if row["kind"] != "mr-create" or not effect.get("check"):
         return {"decision": "ask", "effect": row, "why": ""}
     found, detail = find_mr(effect["check"])
-    if found is False:
+    if found == "none":
         return None
-    if found is None:
-        return {"decision": "ask", "effect": row, "why": detail}
-    h.db.execute("UPDATE effects SET state = 'done', result = ?, finished_at = ? WHERE key = ? AND state = ?",
-                 (detail, h._now(), row["key"], UNCONFIRMED))
-    return {"decision": "duplicate", "effect": get(h, row["key"]) or {**row, "state": "done", "result": detail}}
+    if found == "failed":
+        return {"decision": "ask", "effect": row, "why": f"Checking for the MR failed: {detail}."}
+    if found == "merged":
+        return {"decision": "ask", "effect": row,
+                "why": f"Only a merged MR from this branch was found: {detail}; allow it for new work only."}
+    done = h.db.execute("UPDATE effects SET state = 'done', result = ?, finished_at = ? WHERE key = ? AND state = ?",
+                        (detail, h._now(), row["key"], UNCONFIRMED)).rowcount
+    current = get(h, row["key"]) if done else None
+    return {"decision": "duplicate", "effect": current or {**row, "state": "done", "result": detail}}
 
 
 def begin(h: Hub, effect: dict, session: str, call_id: str | None = None) -> dict:
@@ -304,7 +316,8 @@ def record(h: Hub, effect: dict, session: str, ok: bool, output: str, confirmed:
     h.db.execute("INSERT INTO effects (key, kind, target, tool, state, result, session, started_at, finished_at) "
                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state, "
                  "result = excluded.result, session = excluded.session, started_at = excluded.started_at, "
-                 "finished_at = excluded.finished_at WHERE excluded.state != 'failed' OR effects.state = 'failed'",
+                 "finished_at = excluded.finished_at WHERE (excluded.state != 'failed' OR effects.state = 'failed') "
+                 "AND NOT (excluded.state = 'unconfirmed' AND effects.state = 'done' AND effects.kind != 'call')",
                  (effect["key"], effect["kind"], effect["target"][:200], effect["tool"], state, result, session,
                   now, now))
 
@@ -337,7 +350,7 @@ def reason(out: dict) -> str:
                      f"asf-hub effect resolve {e['key']} absent.")
         return text
     if out["decision"] == "ask":
-        check_ = f" Checking for the MR failed: {out['why']}." if out.get("why") else ""
+        check_ = f" {out['why']}" if out.get("why") else ""
         return (f"may have run at {local_time(e['started_at'], '%H:%M')} by {e['session']}, not confirmed: "
                 f"{e['result'] or NOT_REPORTED} ({e['key']}).{check_} Allow it again only if the target does not "
                 "have it yet.")

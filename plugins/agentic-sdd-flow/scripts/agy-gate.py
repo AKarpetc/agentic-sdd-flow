@@ -43,7 +43,7 @@ def receipt(payload: dict, session: str, post: bool) -> dict | None:
                 output = payload.get("error") or response or ""
                 effects.record(hub, effect, session, not failed,
                                output if isinstance(output, str) else json.dumps(output),
-                               confirmed=failed or bool(response))
+                               confirmed=failed or bool(response.strip() if isinstance(response, str) else response))
                 return None
             out = effects.check(hub, effect)
         finally:
