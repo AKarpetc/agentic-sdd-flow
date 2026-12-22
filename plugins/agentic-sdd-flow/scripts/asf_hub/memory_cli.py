@@ -23,7 +23,7 @@ def _scope(args: argparse.Namespace) -> memory.Scope:
 
 def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> None:
     """The memory subcommands under `asf-hub memory`."""
-    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context, ingest-run, verify"
+    help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context, ingest-run, verify, import-claude"
     msub = sub.add_parser("memory", help=help_, description=help_).add_subparsers(dest="memory_action",
                                                                                 metavar="ACTION", required=True)
 
@@ -147,6 +147,22 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
         emit(args, rec, [f"[m:{rec['id']}] verified"], "")
         return 0
 
+    def import_claude(args: argparse.Namespace) -> int:
+        if not _owner(args):
+            raise memory.MemoryStoreError("importing notes is the owner's: add --as owner")
+        mem = memory.Memory()
+        try:
+            out = mem.import_claude(Path(args.folder), dry_run=args.dry_run)
+        finally:
+            mem.close()
+        undo = f"; undo: asf-hub memory undo {out['op']} --as owner" if out["op"] else ""
+        emit(args, out, [f"imported {out['imported']}, skipped {out['skipped']}{undo}"], "")
+        return 0
+
+    c = command(msub, "import-claude", "import-claude <memory folder> [--dry-run] --as owner: Claude Code "
+                "auto-memory notes as records of the user", import_claude)
+    c.add_argument("folder")
+    c.add_argument("--dry-run", action="store_true")
     c = command(msub, "verify", "verify ID --as owner: vouch for a record so sessions see it", verify)
     c.add_argument("id", type=int)
     c = command(msub, "ingest-run", "ingest-run <run-state.json> [--repo R]: the run's verifier verdicts become "

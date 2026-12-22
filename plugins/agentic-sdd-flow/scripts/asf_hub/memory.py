@@ -73,6 +73,43 @@ def trap_matches(trigger: str, tool: str, tool_input: dict, root: str) -> bool:
     return False
 
 
+IMPORT_SOURCE = "import:claude"
+NOTE_KINDS = {"project": "episodic"}
+
+
+def _front_value(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].replace('\\"', '"')
+    return value
+
+
+def parse_note(path: Path) -> dict | None:
+    """A Claude Code memory note: its front matter's description (else the body's first line), name and type."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("---"):
+        return None
+    head, _, body = text[3:].partition("\n---")
+    fields: dict[str, str] = {}
+    for line in head.splitlines():
+        key, sep, value = line.strip().partition(":")
+        if sep and key in ("name", "description", "type") and key not in fields:
+            fields[key] = _front_value(value)
+    lines = [ln.strip("#-* ") for ln in body.splitlines() if ln.strip()]
+    description = " ".join((fields.get("description") or (lines[0] if lines else "")).split())
+    if not description:
+        return None
+    if len(description) > MAX_TEXT:
+        description = description[:MAX_TEXT - 1] + "…"
+    name = fields.get("name") or path.stem
+    words = " ".join(re.split(r"[_\-\s]+", name) + " ".join(lines).split()[:20])
+    return {"text": description, "kind": NOTE_KINDS.get(fields.get("type", ""), "semantic"),
+            "keywords": " ".join(words.split())[:MAX_KEYWORDS], "path": str(path)}
+
+
 def looks_like_instruction(text: str) -> bool:
     """True for text that talks to the agent reading it rather than stating a fact."""
     return bool(INSTRUCTION_RE.search(" ".join(str(text or "").split())))
@@ -174,6 +211,7 @@ ALTER TABLE records ADD COLUMN keywords TEXT NOT NULL DEFAULT '';
 ALTER TABLE records ADD COLUMN verified_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE records ADD COLUMN write_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE records ADD COLUMN trigger TEXT NOT NULL DEFAULT '';
+ALTER TABLE records ADD COLUMN origin TEXT NOT NULL DEFAULT '';
 ALTER TABLE candidates ADD COLUMN trigger TEXT NOT NULL DEFAULT '';
 UPDATE records SET verified_by = CASE WHEN source = 'owner' THEN 'owner' ELSE 'migrated' END;
 DROP TRIGGER IF EXISTS records_fts_ai;
@@ -566,8 +604,9 @@ class Memory:
         """The block a session starts with: owner records of the repository, then the owner's own, then the rest
         by confidence and last use; "" when there is nothing."""
         where, args = self._visible(scope)
+        # Claude Code loads its own auto-memory, so the notes imported from it stay out of this block.
         rows = self.db.execute(
-            f"SELECT * FROM records WHERE {where} ORDER BY "
+            f"SELECT * FROM records WHERE {where} AND source != '{IMPORT_SOURCE}' ORDER BY "
             "CASE WHEN source = 'owner' AND repo != '' THEN 0 WHEN source = 'owner' THEN 1 ELSE 2 END, "
             "confidence DESC, last_used_at IS NULL, last_used_at DESC, id DESC LIMIT ?", (*args, int(k))).fetchall()
         if not rows:
@@ -584,6 +623,46 @@ class Memory:
             facts.append(line)
             size += len(line) + 1
         return "\n".join(head + facts + tail) if facts else ""
+
+    def import_claude(self, folder: Path, dry_run: bool = False) -> dict:
+        """Claude Code auto-memory notes as verified records of the user, one per note: its description as the text,
+        its name and opening words as keywords. A note imported before is skipped when unchanged and replaced when
+        changed; the whole import is one undoable operation."""
+        folder = Path(folder)
+        found = []
+        skipped = 0
+        for path in sorted(folder.glob("*.md")):
+            if path.name == "MEMORY.md":
+                continue
+            note = parse_note(path)
+            if not note or redact.contains_secret(note["text"]) or looks_like_instruction(note["text"]):
+                skipped += 1
+                continue
+            found.append(note)
+        user = Scope("", "")
+        imported, before = 0, {}
+        with self.tx() as db:
+            for note in found:
+                origin = f"claude:{Path(note['path']).name}"
+                old = db.execute("SELECT * FROM records WHERE source = ? AND origin = ? AND status = 'active'",
+                                 (IMPORT_SOURCE, origin)).fetchone()
+                if old and old["text"] == note["text"]:
+                    skipped += 1
+                    continue
+                imported += 1
+                if dry_run:
+                    continue
+                if old:
+                    before[str(old["id"])] = dict(old)
+                    db.execute("UPDATE records SET status = 'superseded' WHERE id = ?", (old["id"],))
+                rid = self.insert_record(note["text"], note["kind"], user, IMPORT_SOURCE, 0.9,
+                                         keywords=note["keywords"], verified_by="owner",
+                                         write_reason="imported from the Claude Code auto-memory")
+                db.execute("UPDATE records SET origin = ? WHERE id = ?", (origin, rid))
+                before[str(rid)] = None
+            op = self.journal("IMPORT", "owner", f"{imported} notes from {folder}", before=before) \
+                if before and not dry_run else None
+        return {"imported": imported, "skipped": skipped, "op": op}
 
     def traps(self, scope: Scope) -> list[dict]:
         """Verified active records of the scope and the user that carry a trigger."""
