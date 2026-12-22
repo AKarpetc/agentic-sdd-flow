@@ -196,6 +196,7 @@ joins a read verb to a write one (`get_and_delete_branch`, `query_then_post`) co
 |---|---|
 | done | refused with the first one's result (its first link): use the existing one |
 | started, never finished (the session died, a timeout, a denied permission), or a `glab`/`gh` command that exited 0 without a link | refused as "outcome unknown": check the target, then `asf-hub effect resolve <key> done\|absent --as <name>` |
+| run by Antigravity, which reports no result: `unconfirmed` | a `glab mr create` or `gh pr create` checks the forge with `glab mr list --source-branch` or `gh pr list --head` (with the call's `-R`): an open MR is recorded and refused as done, none lets the call run; a check that fails (no CLI, no network) and any other call go to the owner through the gate with the receipt. A Claude session refuses it as "outcome unknown" for 15 minutes |
 | failed | runs again |
 
 `asf-hub effects` lists the recorded calls.

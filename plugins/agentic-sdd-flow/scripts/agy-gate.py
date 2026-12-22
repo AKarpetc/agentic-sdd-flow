@@ -25,7 +25,8 @@ def load_ask(path: str | None) -> dict:
 
 
 def receipt(payload: dict, session: str, post: bool) -> dict | None:
-    """Records a write in the hub's receipts; a repeat of a done or unfinished one is denied."""
+    """Records a write in the hub's receipts; a repeat of a done or unfinished one is denied, of an unconfirmed one
+    checked or asked."""
     call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     try:
         from asf_hub import effects
@@ -37,7 +38,10 @@ def receipt(payload: dict, session: str, post: bool) -> dict | None:
         hub = Hub(busy_timeout=1.0)
         try:
             if post:
-                effects.record(hub, effect, session, not payload.get("error"), str(payload.get("error") or ""))
+                output = payload.get("error") or payload.get("tool_response") or ""
+                effects.record(hub, effect, session, not payload.get("error"),
+                               output if isinstance(output, str) else json.dumps(output),
+                               confirmed=bool(payload.get("error")) or "tool_response" in payload)
                 return None
             out = effects.check(hub, effect)
         finally:
@@ -45,7 +49,9 @@ def receipt(payload: dict, session: str, post: bool) -> dict | None:
     except Exception as exc:  # noqa: BLE001 — without the hub the owner is still asked
         print(f"agy-gate: {exc}", file=sys.stderr)
         return None
-    return {"decision": "deny", "reason": effects.reason(out)} if out else None
+    if not out:
+        return None
+    return {"decision": "force_ask" if out["decision"] == "ask" else "deny", "reason": effects.reason(out)}
 
 
 def main(argv: list[str] | None = None) -> int:

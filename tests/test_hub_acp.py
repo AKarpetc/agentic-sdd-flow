@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
@@ -232,7 +233,8 @@ class DriveTest(unittest.TestCase):
 
     def open_session(self) -> tuple[acp._Session, list[dict]]:
         sent: list[dict] = []
-        session = acp._Session(self.hub, self.wrun, None, open(os.devnull, "w", encoding="utf-8"), poll=0.01)
+        silent = SimpleNamespace(stdout=iter(threading.Event().wait, None))
+        session = acp._Session(self.hub, self.wrun, silent, open(os.devnull, "w", encoding="utf-8"), poll=0.01)
         self.addCleanup(session.log.close)
         session.send = sent.append
         for req_id in ("p1", "p2"):

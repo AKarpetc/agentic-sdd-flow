@@ -241,7 +241,8 @@ class HookTest(unittest.TestCase):
             [sys.executable, str(AGY_GATE), *extra], input=json.dumps(payload), capture_output=True, text=True,
             env=self.env(), timeout=30)
         self.assertEqual(json.loads(run(call).stdout)["decision"], "force_ask")
-        self.assertEqual(run({**call, "hookEventName": "PostToolUse"}, "--post").stdout, "")
+        self.assertEqual(run({**call, "hookEventName": "PostToolUse", "tool_response": "https://x/mr/4"},
+                             "--post").stdout, "")
         again = json.loads(run(call).stdout)
         self.assertEqual(again["decision"], "deny")
         self.assertIn("already done", again["reason"])
@@ -263,10 +264,10 @@ class HookTest(unittest.TestCase):
         run = lambda payload, *extra: subprocess.run(  # noqa: E731
             [sys.executable, str(AGY_GATE), *extra], input=json.dumps(payload), capture_output=True, text=True,
             env=self.env(), timeout=30)
-        self.assertEqual(json.loads(run(call).stdout)["decision"], "force_ask")
-        self.assertEqual(json.loads(run(call).stdout)["decision"], "force_ask")
+        for _ in range(2):
+            self.assertNotIn("not confirmed", json.loads(run(call).stdout)["reason"])
         run({**call, "hookEventName": "PostToolUse"}, "--post")
-        self.assertEqual(json.loads(run(call).stdout)["decision"], "deny")
+        self.assertIn("not confirmed", json.loads(run(call).stdout)["reason"])
 
     def test_claude_post_finds_the_call_by_its_id(self):
         pre = {"tool_name": "Bash", "cwd": "/w", "tool_use_id": "toolu_9", "hook_event_name": "PreToolUse",
@@ -290,6 +291,133 @@ class HookTest(unittest.TestCase):
         hooks = json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8"))[acp.GATE_HOOK]
         self.assertIn("PostToolUse", hooks)
         self.assertIn("--post", hooks["PostToolUse"][0]["hooks"][0]["command"])
+
+
+FAKE_CLI = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_CLI_LOG"
+case "$FAKE_CLI_MODE" in
+  found) printf '%s\\n' '[{"{field}": "{link}"}]' ;;
+  none) echo '[]' ;;
+  *) echo "dial tcp: lookup git.example.com: no such host" >&2; exit 1 ;;
+esac
+"""
+
+
+class AgyUnconfirmedTest(unittest.TestCase):
+    """agy reports no result after a call: the receipt stays unconfirmed and its repeat checks the target."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.hub_dir = self.tmp / "hub"
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.work = self.tmp / "work"
+        self.work.mkdir()
+        self.cli_log = self.tmp / "cli.log"
+        self.mode = "none"
+        for name, field, link in (("glab", "web_url", "https://git.example.com/acme/api/-/merge_requests/7"),
+                                  ("gh", "url", "https://github.com/acme/api/pull/7")):
+            path = self.bin / name
+            path.write_text(FAKE_CLI.replace("{field}", field).replace("{link}", link), encoding="utf-8")
+            path.chmod(0o755)
+
+    def run_gate(self, payload: dict, *extra: str, path: str | None = None) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if k != "ASF_HUB_SESSION"}
+        env.update(ASF_HUB_DIR=str(self.hub_dir), ASF_HUB_SESSION="w1", PATH=path or str(self.bin),
+                   FAKE_CLI_LOG=str(self.cli_log), FAKE_CLI_MODE=self.mode)
+        return subprocess.run([sys.executable, str(AGY_GATE), *extra], input=json.dumps(payload),
+                              capture_output=True, text=True, env=env, timeout=30)
+
+    def command(self, line: str) -> dict:
+        return {"toolCall": {"id": "c1", "name": "run_command", "args": {"CommandLine": line}},
+                "cwd": str(self.work), "hookEventName": "PreToolUse"}
+
+    def ran(self, call: dict) -> None:
+        self.run_gate({**call, "hookEventName": "PostToolUse"}, "--post")
+
+    def state(self, key: str) -> str:
+        h = Hub(self.hub_dir / "hub.db")
+        try:
+            return effects.get(h, key)["state"]
+        finally:
+            h.close()
+
+    def test_a_call_agy_reports_without_a_result_is_unconfirmed(self):
+        self.ran(self.command("glab mr create -R acme/api -s f/y"))
+        self.assertEqual(self.state("mr-create:acme/api:f/y"), "unconfirmed")
+
+    def test_a_repeat_whose_mr_exists_is_refused_with_its_link(self):
+        call = self.command("glab mr create -R acme/api -s f/y")
+        self.ran(call)
+        self.mode = "found"
+        out = json.loads(self.run_gate(call).stdout)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("https://git.example.com/acme/api/-/merge_requests/7", out["reason"])
+        self.assertEqual(self.state("mr-create:acme/api:f/y"), "done")
+        self.assertEqual(self.cli_log.read_text(encoding="utf-8").split(),
+                         "mr list --source-branch f/y --output json -R acme/api".split())
+
+    def test_a_repeat_whose_mr_is_missing_goes_to_the_gate_and_is_recorded_again(self):
+        call = self.command("glab mr create -R acme/api -s f/y")
+        self.ran(call)
+        out = json.loads(self.run_gate(call).stdout)
+        self.assertEqual(out["decision"], "force_ask")
+        self.assertNotIn("not confirmed", out["reason"])
+        self.ran(call)
+        self.assertEqual(self.state("mr-create:acme/api:f/y"), "unconfirmed")
+
+    def test_a_failed_check_asks_the_owner(self):
+        call = self.command("glab mr create -R acme/api -s f/y")
+        self.ran(call)
+        self.mode = "fail"
+        out = json.loads(self.run_gate(call).stdout)
+        self.assertEqual(out["decision"], "force_ask")
+        self.assertIn("not confirmed", out["reason"])
+        self.assertIn("no such host", out["reason"])
+
+    def test_a_missing_cli_asks_the_owner(self):
+        call = self.command("glab mr create -R acme/api -s f/y")
+        self.ran(call)
+        out = json.loads(self.run_gate(call, path=str(self.tmp / "empty")).stdout)
+        self.assertEqual(out["decision"], "force_ask")
+        self.assertIn("not confirmed", out["reason"])
+
+    def test_gh_checks_the_pull_request_of_the_head_branch_in_the_given_repo(self):
+        call = self.command("gh -R acme/api pr create --head f/q --fill")
+        self.ran(call)
+        self.mode = "found"
+        out = json.loads(self.run_gate(call).stdout)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("https://github.com/acme/api/pull/7", out["reason"])
+        self.assertEqual(self.cli_log.read_text(encoding="utf-8").split(),
+                         "pr list --head f/q --json url -R acme/api".split())
+
+    def test_a_repeated_comment_asks_the_owner_with_the_receipt(self):
+        call = self.command("glab mr note 12 -R acme/api -m 'LGTM'")
+        self.ran(call)
+        out = json.loads(self.run_gate(call).stdout)
+        self.assertEqual(out["decision"], "force_ask")
+        self.assertIn("not confirmed", out["reason"])
+        self.assertFalse(self.cli_log.exists())
+
+    def test_a_call_with_an_error_still_fails(self):
+        call = self.command("glab mr create -R acme/api -s f/y")
+        self.run_gate({**call, "hookEventName": "PostToolUse", "error": "user denied"}, "--post")
+        self.assertEqual(self.state("mr-create:acme/api:f/y"), "failed")
+
+    def test_the_gate_hook_outlasts_the_check(self):
+        from asf_hub import acp
+        root = acp.write_gate(None, self.tmp / "g")
+        hooks = json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8"))[acp.GATE_HOOK]
+        self.assertGreater(hooks["PreToolUse"][0]["hooks"][0]["timeout"], effects.CHECK_TIMEOUT + 2)
+
+
+class UnconfirmedInClaudeTest(LifecycleTest):
+    def test_claude_treats_an_unconfirmed_receipt_as_outcome_unknown(self):
+        effects.record(self.hub, self.eff, "w-agy", True, "", confirmed=False)
+        self.assertEqual(effects.begin(self.hub, self.eff, "w1")["decision"], "unknown")
 
 
 class CliTest(unittest.TestCase):

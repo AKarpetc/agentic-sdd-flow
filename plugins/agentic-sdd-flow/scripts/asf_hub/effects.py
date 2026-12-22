@@ -31,6 +31,11 @@ GIT_TIMEOUT = 2
 STARTED_WINDOW = timedelta(minutes=15)
 CALL_REPEAT_AFTER = timedelta(hours=24)
 NO_BRANCH = "no-branch"
+UNCONFIRMED = "unconfirmed"
+NOT_REPORTED = "Antigravity does not report how the call ended"
+CHECK_TIMEOUT = 8.0
+MR_LIST = {"glab": ("mr", "list", "--source-branch", "{branch}", "--output", "json"),
+           "gh": ("pr", "list", "--head", "{branch}", "--json", "url")}
 
 
 def _digest(value: object) -> str:
@@ -112,8 +117,12 @@ def _command(command: str, cwd: str) -> dict | None:
             continue
         head = _head(tokens)
         if head in MR_CREATE:
-            repo = _flag(tokens, REPO_FLAGS) or repo_id(here)
-            return _mr(repo, _flag(tokens, BRANCH_FLAGS) or current_branch(here) or NO_BRANCH, "cli")
+            repo_flag = _flag(tokens, REPO_FLAGS)
+            branch = _flag(tokens, BRANCH_FLAGS) or current_branch(here)
+            effect = _mr(repo_flag or repo_id(here), branch or NO_BRANCH, "cli")
+            if branch:
+                effect["check"] = {"cli": tokens[0], "repo": repo_flag, "branch": branch, "cwd": here}
+            return effect
         if head in COMMENTS:
             repo = _flag(tokens, REPO_FLAGS) or repo_id(here)
             return {"key": f"call:cli:{_digest([repo, tokens])}", "kind": "call", "target": " ".join(tokens)[:200],
@@ -181,14 +190,53 @@ def _blocking(h: Hub, row: dict | None) -> dict | None:
         return None
     if row["state"] == "done" and (row["kind"] != "call" or _age(h, row["finished_at"]) < CALL_REPEAT_AFTER):
         return {"decision": "duplicate", "effect": row}
-    if row["state"] == "started" and _age(h, row["started_at"]) < STARTED_WINDOW:
+    if row["state"] in ("started", UNCONFIRMED) and _age(h, row["started_at"]) < STARTED_WINDOW:
         return {"decision": "unknown", "effect": row}
     return None
 
 
+def find_mr(check_: dict) -> tuple[bool | None, str]:
+    """An open MR or PR from the branch: (True, its link), (False, "") when there is none, (None, why) when the
+    check could not run."""
+    cli = check_["cli"]
+    argv = [cli, *(a.format(branch=check_["branch"]) for a in MR_LIST[cli])]
+    if check_.get("repo"):
+        argv += ["-R", check_["repo"]]
+    try:
+        out = subprocess.run(argv, cwd=check_.get("cwd") or None, capture_output=True, text=True,
+                             timeout=CHECK_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"{cli}: {exc}"
+    if out.returncode != 0:
+        return None, f"{cli} exited {out.returncode}: " + " ".join((out.stderr or out.stdout).split())[:200]
+    try:
+        items = json.loads(out.stdout or "[]")
+    except ValueError:
+        return None, f"{cli}: output is not JSON"
+    if not isinstance(items, list):
+        return None, f"{cli}: output is not a list"
+    for item in items:
+        if isinstance(item, dict) and (item.get("web_url") or item.get("url")):
+            return True, str(item.get("web_url") or item.get("url"))
+    return (None, f"{cli}: an MR without a link") if items else (False, "")
+
+
 def check(h: Hub, effect: dict) -> dict | None:
-    """The refusal for this call, or None when it may run; records nothing."""
-    return _blocking(h, get(h, effect["key"]))
+    """The refusal for this call, or None when it may run. A receipt Antigravity left unconfirmed is checked: a CLI
+    MR against the forge (found: recorded done and refused; none: may run), anything else goes to the owner."""
+    row = get(h, effect["key"])
+    if not row or row["state"] != UNCONFIRMED:
+        return _blocking(h, row)
+    if row["kind"] != "mr-create" or not effect.get("check"):
+        return {"decision": "ask", "effect": row, "why": ""}
+    found, detail = find_mr(effect["check"])
+    if found is False:
+        return None
+    if found is None:
+        return {"decision": "ask", "effect": row, "why": detail}
+    h.db.execute("UPDATE effects SET state = 'done', result = ?, finished_at = ? WHERE key = ? AND state = ?",
+                 (detail, h._now(), row["key"], UNCONFIRMED))
+    return {"decision": "duplicate", "effect": get(h, row["key"])}
 
 
 def begin(h: Hub, effect: dict, session: str, call_id: str | None = None) -> dict:
@@ -243,15 +291,18 @@ def finish(h: Hub, key: str | None, ok: bool, output: str, call_id: str | None =
                      (*values, key))
 
 
-def record(h: Hub, effect: dict, session: str, ok: bool, output: str) -> None:
-    """A call that has already run, recorded at once (Antigravity reports a write only after the owner allowed it)."""
+def record(h: Hub, effect: dict, session: str, ok: bool, output: str, confirmed: bool = True) -> None:
+    """A call that has already run, recorded at once (Antigravity reports a write only after the owner allowed it);
+    without a result it is `unconfirmed`."""
     now = h._now()
+    state = "failed" if not ok else "done" if confirmed else UNCONFIRMED
+    result = _result(ok, output) if confirmed or not ok else NOT_REPORTED
     h.db.execute("INSERT INTO effects (key, kind, target, tool, state, result, session, started_at, finished_at) "
                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state, "
                  "result = excluded.result, session = excluded.session, started_at = excluded.started_at, "
                  "finished_at = excluded.finished_at",
-                 (effect["key"], effect["kind"], effect["target"][:200], effect["tool"], "done" if ok else "failed",
-                  _result(ok, output), session, now, now))
+                 (effect["key"], effect["kind"], effect["target"][:200], effect["tool"], state, result, session,
+                  now, now))
 
 
 def resolve(h: Hub, key: str, outcome: str, by: str, result: str = "") -> dict | None:
@@ -281,6 +332,11 @@ def reason(out: dict) -> str:
             text += (" If that MR was closed and a new one is needed, ask your orchestrator or the owner to run "
                      f"asf-hub effect resolve {e['key']} absent.")
         return text
+    if out["decision"] == "ask":
+        check_ = f" Checking for the MR failed: {out['why']}." if out.get("why") else ""
+        return (f"may have run at {local_time(e['started_at'], '%H:%M')} by {e['session']}, not confirmed: "
+                f"{e['result'] or NOT_REPORTED} ({e['key']}).{check_} Allow it again only if the target does not "
+                "have it yet.")
     why = f" — {e['result']}" if e["result"] else ""
     return (f"started at {local_time(e['started_at'], '%H:%M')} by {e['session']}, outcome unknown{why} ({e['key']}). "
             "Do not retry: ask your orchestrator or the owner to check the target and run "
