@@ -107,10 +107,11 @@ def run(mem: Memory, runner: Runner = run_claude, batch_size: int = 20, neighbou
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return {"applied": 0, "rejected": 0, "pending": len(mem.pending(10_000)), "skipped": BUSY}
+            return {"applied": 0, "rejected": 0, "pending": len(mem.pending(10_000)), "skipped": BUSY, "expired": 0}
+        expired = mem.expire_unused()
         candidates = mem.pending(batch_size)
         if not candidates:
-            return {"applied": 0, "rejected": 0, "pending": 0, "skipped": None}
+            return {"applied": 0, "rejected": 0, "pending": 0, "skipped": None, "expired": expired}
         shown = {c["id"]: mem.recall(c["text"], Scope(c["repo"], c["repo_id"]), neighbours, bump=False,
                                      all_records=True)
                  for c in candidates}
@@ -128,6 +129,7 @@ def run(mem: Memory, runner: Runner = run_claude, batch_size: int = 20, neighbou
         still = {c["id"] for c in mem.pending(10_000)}
         mem.count_attempt([c["id"] for c in candidates if c["id"] in still])
         out["pending"] = len(mem.pending(10_000))
+        out["expired"] = expired
         return out
 
 

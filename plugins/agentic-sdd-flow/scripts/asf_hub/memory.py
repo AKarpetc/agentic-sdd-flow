@@ -48,6 +48,7 @@ def looks_like_instruction(text: str) -> bool:
 SECRET = "secret-like text, not stored"
 MAX_ATTEMPTS = 5
 HALF_LIFE_DAYS = {"semantic": 180, "episodic": 90}
+UNUSED_DAYS = {"semantic": 365, "episodic": 180}
 CANDIDATE_LIMIT = 500
 BUMP_EVERY = timedelta(hours=1)
 WORD_RE = re.compile(r"\w+")
@@ -547,6 +548,23 @@ class Memory:
             facts.append(line)
             size += len(line) + 1
         return "\n".join(head + facts + tail) if facts else ""
+
+    def expire_unused(self) -> int:
+        """Archives agent records not created or used for UNUSED_DAYS of their kind, one journaled EXPIRE each; the
+        owner's records and imported notes never age."""
+        expired = 0
+        with self.tx() as db:
+            for kind, days in UNUSED_DAYS.items():
+                cutoff = (self.clock() - timedelta(days=days)).isoformat()
+                rows = db.execute("SELECT * FROM records WHERE status = 'active' AND kind = ? AND source != 'owner' "
+                                  "AND source NOT LIKE 'import:%' AND MAX(created_at, COALESCE(last_used_at, '')) < ?",
+                                  (kind, cutoff)).fetchall()
+                for row in rows:
+                    db.execute("UPDATE records SET status = 'archived' WHERE id = ?", (row["id"],))
+                    self.journal("EXPIRE", "consolidator", f"not used for {days} days", record_id=row["id"],
+                                 before={str(row["id"]): dict(row)}, after=self.get(row["id"]))
+                    expired += 1
+        return expired
 
     def verify(self, record_id: int, by: str, owner: bool = False) -> dict:
         """The owner vouches for an active record, so it is shown by default."""

@@ -91,7 +91,7 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
         finally:
             mem.close()
         emit(args, out, [out["skipped"] or f"applied {out['applied']}, rejected {out['rejected']}, "
-                         f"pending {out['pending']}"], "")
+                         f"pending {out['pending']}, expired {out.get('expired', 0)}"], "")
         return 0
 
     def ops(args: argparse.Namespace) -> int:

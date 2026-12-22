@@ -276,5 +276,55 @@ class InjectionTest(MemoryCase):
         self.assertEqual(self.mem.records(API)[0]["keywords"], "")
 
 
+
+class AgeingTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = T0
+        self.mem = memory.Memory(Path(tmp.name) / "memory.db", clock=lambda: self.now)
+        self.addCleanup(self.mem.close)
+
+    def add(self, text: str, kind: str = "semantic", source: str = "agent:w1", days_ago: int = 0) -> int:
+        self.now = T0 - memory.timedelta(days=days_ago)
+        with self.mem.tx():
+            rid = self.mem.insert_record(text, kind, API, source, 0.7, verified_by="w2")
+        self.now = T0
+        return rid
+
+    def test_a_pass_archives_agent_records_left_unused_and_journals_it(self):
+        stale = self.add("Old semantic fact", days_ago=400)
+        old_episode = self.add("Old episode", kind="episodic", days_ago=200)
+        fresh = self.add("Recent semantic fact", days_ago=300)
+        owner = self.add("Owner fact", source="owner", days_ago=900)
+        used = self.add("Used fact", days_ago=400)
+        self.mem.db.execute("UPDATE records SET last_used_at = ? WHERE id = ?",
+                            ((T0 - memory.timedelta(days=10)).isoformat(), used))
+        out = consolidate.run(self.mem, runner=FakeRunner([]))
+        self.assertEqual(out["expired"], 2)
+        status = {rid: self.mem.get(rid)["status"] for rid in (stale, old_episode, fresh, owner, used)}
+        self.assertEqual(status, {stale: "archived", old_episode: "archived", fresh: "active", owner: "active",
+                                  used: "active"})
+        expired = [o for o in self.mem.ops() if o["op"] == "EXPIRE"]
+        self.assertEqual(len(expired), 2)
+        self.mem.undo(expired[0]["id"], "owner", owner=True)
+        self.assertEqual(self.mem.get(expired[0]["record_id"])["status"], "active")
+
+    def test_imported_notes_never_age(self):
+        note = self.add("Imported note", source="import:claude", days_ago=900)
+        consolidate.run(self.mem, runner=FakeRunner([]))
+        self.assertEqual(self.mem.get(note)["status"], "active")
+
+
+    def test_the_cli_reports_the_expired_records(self):
+        self.add("Old semantic fact", days_ago=400)
+        out = io.StringIO()
+        with patch.object(consolidate, "run_claude", FakeRunner([])), \
+                patch.object(memory.Memory, "open_existing", return_value=self.mem), \
+                patch.object(self.mem, "close"), redirect_stdout(out):
+            cli.main(["memory", "consolidate"])
+        self.assertIn("expired 1", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
