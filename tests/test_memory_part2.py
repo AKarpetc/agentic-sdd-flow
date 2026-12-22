@@ -326,5 +326,95 @@ class AgeingTest(unittest.TestCase):
         self.assertIn("expired 1", out.getvalue())
 
 
+
+TRAP_HOOK = Path(_paths.CORE_SCRIPTS) / "memory-trap.py"
+HOOKS = Path(_paths.CORE_ROOT) / "hooks" / "hooks.json"
+
+
+class TrapTest(MemoryCase):
+    def hook(self, payload: dict, session: str = "s1") -> str:
+        import os
+        import subprocess
+        import sys
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ASF_")}
+        env.update(ASF_MEMORY_DIR=str(self.dir), ASF_MEMORY_REPO="acme-api")
+        payload = {"hook_event_name": "PreToolUse", "session_id": session, "cwd": str(self.dir), **payload}
+        out = subprocess.run([sys.executable, str(TRAP_HOOK)], input=json.dumps(payload), capture_output=True,
+                             text=True, env=env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def test_a_proposal_takes_a_command_or_path_trigger_and_refuses_another(self):
+        self.assertEqual(self.mem.propose("dotnet test prints Russian under ru locale", "episodic", "seen", API,
+                                          trigger="cmd:dotnet test")["state"], "queued")
+        self.assertEqual(self.mem.pending()[0]["trigger"], "cmd:dotnet test")
+        for bad in ("dotnet test", "cmd:", "url:x", "path:" + "x" * 300):
+            with self.subTest(bad=bad), self.assertRaises(memory.MemoryStoreError):
+                self.mem.propose("Another fact", "episodic", "seen", API, trigger=bad)
+
+    def test_the_consolidated_record_keeps_the_trigger(self):
+        c = self.mem.propose("dotnet test prints Russian under ru locale", "episodic", "seen", API,
+                             trigger="cmd:dotnet test")["id"]
+        consolidate.run(self.mem, runner=FakeRunner([{"candidate": c, "op": "ADD", "reason": "new"}]))
+        self.assertEqual(self.mem.db.execute("SELECT trigger FROM records").fetchone()[0], "cmd:dotnet test")
+
+    def test_the_hook_shows_a_matching_verified_trap_once_per_session(self):
+        rec = self.mem.add_owner("dotnet test prints Russian under ru locale: check the exit code", API,
+                                 kind="episodic", trigger="cmd:dotnet test")
+        bash = {"tool_name": "Bash", "tool_input": {"command": "cd src && dotnet test --filter Orders"}}
+        out = json.loads(self.hook(bash))["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertIn(f"[m:{rec['id']}]", out["additionalContext"])
+        self.assertEqual(self.hook(bash), "")
+        self.assertNotEqual(self.hook(bash, session="s2"), "")
+        self.assertEqual(self.hook({"tool_name": "Bash", "tool_input": {"command": "dotnet build"}}, "s3"), "")
+        self.assertEqual(self.hook({"tool_name": "Bash", "tool_input": {"command": "echo dotnet testing"}}, "s4"), "")
+
+    def test_the_hook_matches_a_path_glob_of_an_edit(self):
+        rec = self.mem.add_owner("Migrations are generated, never edited by hand", API,
+                                 trigger="path:**/Migrations/*.cs")
+        edit = {"tool_name": "Edit", "tool_input": {"file_path": str(self.dir / "src" / "Migrations" / "Init.cs")}}
+        self.assertIn(f"[m:{rec['id']}]", self.hook(edit))
+        other = {"tool_name": "Write", "tool_input": {"file_path": str(self.dir / "src" / "Orders.cs")}}
+        self.assertEqual(self.hook(other, "s2"), "")
+
+    def test_an_unverified_trap_is_not_shown(self):
+        c = self.mem.propose("dotnet test needs Docker", "episodic", "seen", API, trigger="cmd:dotnet test")["id"]
+        consolidate.run(self.mem, runner=FakeRunner([{"candidate": c, "op": "ADD", "reason": "new"}]))
+        self.assertEqual(self.hook({"tool_name": "Bash", "tool_input": {"command": "dotnet test"}}), "")
+
+    def test_without_a_memory_database_the_hook_does_nothing(self):
+        import shutil
+        self.mem.close()
+        shutil.rmtree(self.dir)
+        self.dir.mkdir()
+        self.assertEqual(self.hook({"tool_name": "Bash", "tool_input": {"command": "dotnet test"}}), "")
+        self.assertFalse((self.dir / "memory.db").exists())
+        self.mem = memory.Memory(self.dir / "memory.db", clock=lambda: T0)
+
+    def test_the_hook_reads_while_another_writer_holds_the_database(self):
+        rec = self.mem.add_owner("dotnet test prints Russian under ru locale", API, trigger="cmd:dotnet test")
+        other = sqlite3.connect(str(self.dir / "memory.db"), isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        self.addCleanup(lambda: other.execute("ROLLBACK"))
+        self.assertIn(f"[m:{rec['id']}]", self.hook({"tool_name": "Bash", "tool_input": {"command": "dotnet test"}}))
+
+    def test_hooks_json_binds_the_trap_hook_before_bash_and_edits(self):
+        hooks = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        groups = [g for g in hooks if any("memory-trap.py" in h["command"] for h in g["hooks"])]
+        self.assertEqual([g["matcher"] for g in groups], ["Bash|Edit|Write|MultiEdit|NotebookEdit"])
+
+    def test_mcp_propose_and_the_cli_take_a_trigger(self):
+        from asf_hub import mcp
+        prop = next(t for t in mcp.TOOLS if t["name"] == "memory_propose")["props"]
+        self.assertIn("trigger", prop)
+        out = io.StringIO()
+        with patch.dict("os.environ", {"ASF_MEMORY_DIR": str(self.dir)}), redirect_stdout(out):
+            cli.main(["memory", "add", "Migrations are generated", "--repo", "acme-api", "--trigger",
+                      "path:**/Migrations/*", "--as", "owner"])
+        self.assertEqual(self.mem.records(API)[0]["trigger"], "path:**/Migrations/*")
+
+
 if __name__ == "__main__":
     unittest.main()

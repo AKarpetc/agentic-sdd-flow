@@ -108,7 +108,9 @@ TOOLS: list[dict] = [
                         "description": "semantic — lasting fact; episodic — what happened once."},
                "reason": {"type": "string", "description": "How you learned it."},
                "repo": {"type": "string", "description": "Repository name when the session is not inside it."},
-               "confidence": {"type": "number", "description": "0..1, default 0.7."}},
+               "confidence": {"type": "number", "description": "0..1, default 0.7."},
+               "trigger": {"type": "string", "description": "For a trap: cmd:<command words> or path:<glob>; the "
+                           "fact is then shown before a matching command or file edit."}},
      "required": ["text", "kind", "reason"]},
     {"name": "memory_forget",
      "description": "Archive a memory record, only when the user asks for it. Owner records are not changed here.",
@@ -189,7 +191,8 @@ class Server:
                               session=self._name(args) if self.default_name or _str(args, "name")
                               else os.environ.get("ASF_HUB_SESSION", ""),
                               tool=os.environ.get("ASF_HUB_TOOL", ""),
-                              confidence=confidence if isinstance(confidence, (int, float)) else 0.7)
+                              confidence=confidence if isinstance(confidence, (int, float)) else 0.7,
+                              trigger=_str(args, "trigger") or "")
             if out["state"] == "rejected":
                 raise ToolError(out["message"])
             return out["message"]

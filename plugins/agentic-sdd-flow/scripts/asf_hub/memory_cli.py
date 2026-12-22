@@ -39,10 +39,11 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
         mem = memory.Memory()
         try:
             if _owner(args):
-                rec = mem.add_owner(args.text, _scope(args), args.kind)
+                rec = mem.add_owner(args.text, _scope(args), args.kind, args.trigger)
                 emit(args, rec, [memory.render(rec)], "")
                 return 0
-            out = mem.propose(args.text, args.kind, "added from the CLI", _scope(args), session="cli", tool="human")
+            out = mem.propose(args.text, args.kind, "added from the CLI", _scope(args), session="cli", tool="human",
+                              trigger=args.trigger)
         finally:
             mem.close()
         emit(args, out, [out["message"]], "")
@@ -157,11 +158,12 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
     c.add_argument("--repo")
     c.add_argument("--k", type=int, default=8)
     c.add_argument("--all", action="store_true", help="unverified records too")
-    c = command(msub, "add", "add \"<fact>\" [--repo R] [--kind semantic|episodic]; --as owner stores it at once, "
-                "otherwise it is queued", add)
+    c = command(msub, "add", "add \"<fact>\" [--repo R] [--kind semantic|episodic] [--trigger cmd:<words>|path:<glob>]; "
+                "--as owner stores it at once, otherwise it is queued", add)
     c.add_argument("text")
     c.add_argument("--repo")
     c.add_argument("--kind", choices=memory.KINDS, default="semantic")
+    c.add_argument("--trigger", default="", help="shown before a matching command or file edit")
     c = command(msub, "list", "list [--repo R] [--status active|superseded|archived]", list_)
     c.add_argument("--repo")
     c.add_argument("--status", default="active", choices=("active", "superseded", "archived"))
