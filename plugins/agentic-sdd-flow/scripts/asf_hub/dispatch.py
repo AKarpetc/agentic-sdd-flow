@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -439,23 +440,33 @@ def live_run(h: Hub, name: str, exclude: int | None = None) -> dict | None:
     return next((run for run in map(dict, rows) if run["id"] != exclude and (_alive(run) or not _lost(h, run))), None)
 
 
+def _stopping(run: dict) -> bool:
+    """True for a stopped run whose worker or supervisor has not ended yet."""
+    return run["state"] == "stopped" and not run["ended_at"] and (
+        is_alive(run["pid"]) or is_alive(run["supervisor_pid"]))
+
+
 def _check_single(h: Hub, name: str, exclude: int | None = None) -> None:
+    """Refuses a second process of the worker: two would work in one folder and one conversation."""
     run = live_run(h, name, exclude)
     if run:
         raise HubError(f"{name} is already running (run #{run['id']}): message it with tell or stop it first")
+    rows = h.db.execute("SELECT * FROM runs WHERE name = ? AND state = 'stopped' AND ended_at IS NULL", (name,))
+    if any(run["id"] != exclude and _stopping(run) for run in map(dict, rows.fetchall())):
+        raise HubError(f"{name} is still stopping: try again in a few seconds, or kill it with asf-hub stop {name}")
 
 
 def _new_run(h: Hub, run: dict, argv: list, replaces: int | None = None) -> int:
     """Inserts a run in state `starting` with its log at runs/<id>.log and returns its id; refuses a second live run
-    of the same worker, `replaces` aside."""
+    of the same worker, `replaces` aside. Until the supervisor starts, this process stands for it."""
     with h._tx() as db:
         _check_single(h, run["name"], replaces)
         cur = db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, branch, report, argv, "
-                         "mode, state, started_at, conversation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bg', "
-                         "'starting', ?, ?)",
+                         "mode, state, started_at, conversation, supervisor_pid) VALUES "
+                         "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bg', 'starting', ?, ?, ?)",
                          (run["name"], run["tool"], run["orchestrator"], run["project"], run["card"], run["key"],
                           run["cwd"], run["branch"], run["report"], json.dumps(argv, ensure_ascii=False), _now(h),
-                          run.get("conversation")))
+                          run.get("conversation"), os.getpid()))
         run_id = int(cur.lastrowid or 0)
         db.execute("UPDATE runs SET log = ? WHERE id = ?", (str(logs_dir() / f"{run_id}.log"), run_id))
     return run_id
@@ -467,7 +478,8 @@ def _spawn(h: Hub, run_id: int, name: str, lock: str, spawner: Spawner) -> None:
         pid = spawner(supervisor_argv(run_id), str(SCRIPTS_DIR), worker_env(name),
                       logs_dir() / f"{run_id}.supervisor.log")
     except OSError as exc:
-        h.db.execute("UPDATE runs SET state = 'failed', ended_at = ? WHERE id = ?", (_now(h), run_id))
+        h.db.execute("UPDATE runs SET state = 'failed', supervisor_pid = NULL, ended_at = ? WHERE id = ?",
+                     (_now(h), run_id))
         h.set_status(name, "blocked", f"supervisor did not start: {exc}")
         if any(lk["key"] == lock and lk["owner"] == name for lk in h.locks()):
             h.release(name, lock)
@@ -509,17 +521,37 @@ def check_room(h: Hub, limits: dict | None, exclude: int | None = None,
 def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawner = detached_spawner,
              dry_run: bool = False, probe: Callable[[], resources.Snapshot] | None = None,
              ignore_resources: bool = False, replaces: int | None = None) -> dict:
-    """Launches a worker when it fits on the machine: lock, worktree, hub session, run row, supervisor; `dry_run`
-    only returns the plan; `replaces` is the run a relay successor takes over from."""
+    """Launches a worker when it fits on the machine: run row, lock, worktree, hub session, supervisor. The row comes
+    first, so of two launches of one worker the second changes nothing. `dry_run` only returns the plan; `replaces` is
+    the run a relay successor takes over from."""
     if dry_run:
         return preview(p)
     _check_single(h, p.name, replaces)
     check_room(h, p.limits, replaces, probe, ignore_resources)
     argv = preview(p)["argv"]
+    run_id = _new_run(h, {"name": p.name, "tool": p.tool, "orchestrator": p.orchestrator, "project": p.project,
+                          "card": p.key, "key": p.lock, "cwd": str(p.cwd), "branch": p.branch,
+                          "report": str(p.report)}, argv, replaces)
+    try:
+        _prepare(h, p, runner)
+    except BaseException:
+        h.db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+        raise
+    _spawn(h, run_id, p.name, p.lock, spawner)
+    where = f"{p.cwd}" + (f" ({p.branch})" if p.branch else "")
+    try:
+        h.post(p.orchestrator, f"launched {p.name} ({p.tool}): {p.key} in {where}", project=p.project, ref=p.key)
+    except (HubError, sqlite3.Error) as exc:  # the worker runs already: the launch must not look failed
+        print(f"launch of {p.name} not announced: {exc}", file=sys.stderr)
+    return run_row(h, run_id)
+
+
+def _prepare(h: Hub, p: Plan, runner: Runner) -> None:
+    """The worker's lock, worktree, hub session, gate and report folder; a failed worktree frees the lock."""
     h.claim(p.name, p.lock, CLAIM_TTL, f"worker of {p.orchestrator}")
     try:
         prepare_worktree(p, runner)
-    except HubError:
+    except BaseException:
         h.release(p.name, p.lock)
         raise
     h.join(p.name, p.tool, p.project, p.key + (f", branch {p.branch}" if p.branch else ""))
@@ -527,13 +559,6 @@ def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawn
     if p.tool == "antigravity":
         acp.write_gate(p.ask, acp.gate_dir(p.project))
     p.report.parent.mkdir(parents=True, exist_ok=True)
-    run_id = _new_run(h, {"name": p.name, "tool": p.tool, "orchestrator": p.orchestrator, "project": p.project,
-                          "card": p.key, "key": p.lock, "cwd": str(p.cwd), "branch": p.branch,
-                          "report": str(p.report)}, argv, replaces)
-    _spawn(h, run_id, p.name, p.lock, spawner)
-    where = f"{p.cwd}" + (f" ({p.branch})" if p.branch else "")
-    h.post(p.orchestrator, f"launched {p.name} ({p.tool}): {p.key} in {where}", project=p.project, ref=p.key)
-    return run_row(h, run_id)
 
 
 def dry_run_lines(out: dict) -> list[str]:
@@ -767,7 +792,8 @@ def _finish(h: Hub, run: dict, code: int, why: str | None) -> None:
     done = (h.session(run["name"]) or {}).get("state") == "done"
     text = (f"process of {run['name']} exited with code {code}" + (f" ({why})" if why else "")
             + ("" if done else f"; it exited without done in the hub — log {run['log']}"))
-    if not done:
+    newer = h.db.execute("SELECT 1 FROM runs WHERE name = ? AND id > ? LIMIT 1", (run["name"], run["id"])).fetchone()
+    if not done and not newer:
         h.set_status(run["name"], "blocked", f"process exited with code {code} without done; log {run['log']}")
     if done or (why or "").startswith("stopped"):
         h.post(run["name"], text, to=run["orchestrator"], project=run["project"], kind="event", ref=run["card"])
@@ -901,6 +927,7 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
         m = h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"],
                    mode="interrupt" if now else "steer")
         return {"how": "message", "message": m}
+    _check_single(h, run["name"])
     if not run.get("conversation"):
         run["conversation"] = conversation_id(Path(run["log"]))
         if run["conversation"]:
@@ -914,15 +941,20 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
     if run["key"]:
         h.claim(run["name"], run["key"], CLAIM_TTL, f"worker of {run['orchestrator']}")
     run_id = _new_run(h, run, argv)
-    h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"])
-    h.set_status(run["name"], "idle", f"resuming its conversation on an instruction from {orchestrator}")
+    try:
+        h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"])
+        h.set_status(run["name"], "idle", f"resuming its conversation on an instruction from {orchestrator}")
+    except BaseException:
+        h.db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+        raise
     _spawn(h, run_id, run["name"], run["key"], spawner)
     return {"how": "resume", "run": run_row(h, run_id)}
 
 
 def stop(h: Hub, name: str, by: str, force: bool = False,
          killer: Callable[[int, int], None] = os.killpg, alive: Callable[[int | None], bool] | None = None) -> dict:
-    """SIGTERM to a live worker's process group; allowed to its orchestrator, a human session, or with `force`."""
+    """SIGTERM to a live worker's process group, SIGKILL when it was stopped before and has not ended; allowed to its
+    orchestrator, a human session, or with `force`."""
     run = last_run(h, name)
     by = check_name(by)
     human = (h.session(by) or {}).get("tool") == "human"
@@ -939,14 +971,15 @@ def stop(h: Hub, name: str, by: str, force: bool = False,
                    kind="event", ref=run["card"])
             return run_row(h, run["id"])
         run = run_row(h, run["id"])
-    if run["state"] not in ALIVE_STATES or not alive(run["pid"]):
+    again = run["state"] == "stopped" and not run["ended_at"]
+    if not (again or run["state"] in ALIVE_STATES) or not alive(run["pid"]):
         gone = ", its process is gone" if run["state"] in ALIVE_STATES else ""
         raise HubError(f"{run['name']} is not running (state {run['state']}{gone})")
     # Marked first so the supervisor, seeing the worker exit, records it as stopped.
     h.db.execute("UPDATE runs SET state = 'stopped' WHERE id = ?", (run["id"],))
     note = ""
     try:
-        killer(run["pid"], signal.SIGTERM)
+        killer(run["pid"], signal.SIGKILL if again else signal.SIGTERM)
     except ProcessLookupError:
         note = " (the process had already exited)"
     except OSError as exc:

@@ -367,6 +367,7 @@ class DriveTest(unittest.TestCase):
         self.drive({"session": "s-42"})
         lines = [json.loads(x) for x in self.log_path.read_text(encoding="utf-8").splitlines() if x.startswith("{")]
         self.assertTrue(any(m.get("method") == "initialize" for m in lines))
+        self.assertEqual({m["at"][:19] for m in lines}, {T0.isoformat()[:19]})
         self.assertTrue(any((m.get("result") or {}).get("sessionId") == "s-42" for m in lines))
 
 

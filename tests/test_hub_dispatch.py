@@ -411,6 +411,80 @@ class OneLiveRunTest(Base):
         self.assertEqual((out["how"], self.rows()), ("message", 1))
 
 
+class ReserveTest(Base):
+    def test_a_second_launch_during_the_first_ones_checkout_changes_nothing(self):
+        """The first launch is in `git worktree add` when the second one comes."""
+        test, inner = self, FakeRunner()
+
+        def runner(argv, cwd, env, timeout, input_):
+            if "add" in argv and not test.refused:
+                with test.assertRaisesRegex(HubError, "already running"):
+                    dispatch.dispatch(test.hub, test.plan(orchestrator="other-orch"),
+                                      runner=FakeRunner(code=128, err="fatal"), spawner=FakeSpawner())
+                test.refused = [lock["owner"] for lock in test.hub.locks()]
+            return inner(argv, cwd, env, timeout, input_)
+
+        self.refused: list[str] = []
+        run = dispatch.dispatch(self.hub, self.plan(), runner=runner, spawner=FakeSpawner())
+        self.assertEqual(self.refused, [WORKER])
+        self.assertEqual([lock["owner"] for lock in self.hub.locks()], [WORKER])
+        self.assertIn(ORCH, self.hub.session(WORKER)["status"])
+        self.assertEqual([r["id"] for r in dispatch.runs(self.hub)], [run["id"]])
+
+    def test_a_busy_lock_leaves_no_run(self):
+        self.hub.claim("someone-else", "ticket:ABC-7")
+        with self.assertRaisesRegex(HubError, "someone-else"):
+            dispatch.dispatch(self.hub, self.plan(), runner=FakeRunner(), spawner=FakeSpawner())
+        self.assertEqual(dispatch.runs(self.hub), [])
+        self.assertEqual([lock["owner"] for lock in self.hub.locks()], ["someone-else"])
+
+    def test_a_launch_that_cannot_be_announced_is_still_a_launch(self):
+        with patch.object(self.hub, "post", side_effect=HubError("database is busy, try again")):
+            run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
+        self.assertEqual((run["name"], run["supervisor_pid"]), (WORKER, 4242))
+
+
+class StoppingTest(Base):
+    """A stopped worker whose process has not ended yet."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_ = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(),
+                                      spawner=FakeSpawner(pid=os.getpid()))
+        self.hub.db.execute("UPDATE runs SET state = 'running', pid = ?, conversation = 'c-12345678' WHERE id = ?",
+                            (os.getpid(), self.run_["id"]))
+        self.killed: list[int] = []
+        dispatch.stop(self.hub, WORKER, ORCH, killer=lambda pid, sig: self.killed.append(sig))
+
+    def test_it_is_neither_resumed_nor_launched_again(self):
+        with self.assertRaisesRegex(HubError, "still stopping"):
+            dispatch.tell(self.hub, WORKER, ORCH, "go on", spawner=FakeSpawner())
+        with self.assertRaisesRegex(HubError, "still stopping"):
+            dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
+        self.assertEqual(len(dispatch.runs(self.hub)), 1)
+
+    def test_a_resume_that_fails_before_the_start_leaves_no_run(self):
+        self.hub.db.execute("UPDATE runs SET ended_at = ? WHERE id = ?", (self.hub._now(), self.run_["id"]))
+        with patch.object(self.hub, "set_status", side_effect=HubError("database is busy, try again")), \
+                self.assertRaisesRegex(HubError, "busy"):
+            dispatch.tell(self.hub, WORKER, ORCH, "go on", spawner=FakeSpawner())
+        self.assertEqual(dispatch.tell(self.hub, WORKER, ORCH, "go on", spawner=FakeSpawner())["how"], "resume")
+
+    def test_it_resumes_once_its_process_has_ended(self):
+        self.hub.db.execute("UPDATE runs SET ended_at = ? WHERE id = ?", (self.hub._now(), self.run_["id"]))
+        self.assertEqual(dispatch.tell(self.hub, WORKER, ORCH, "go on", spawner=FakeSpawner())["how"], "resume")
+
+    def test_a_second_stop_kills_it(self):
+        dispatch.stop(self.hub, WORKER, ORCH, killer=lambda pid, sig: self.killed.append(sig))
+        self.assertEqual(self.killed, [signal.SIGTERM, signal.SIGKILL])
+
+    def test_the_end_of_an_older_run_leaves_the_status_of_the_newer_one(self):
+        self.hub.db.execute("UPDATE runs SET ended_at = ? WHERE id = ?", (self.hub._now(), self.run_["id"]))
+        dispatch.tell(self.hub, WORKER, ORCH, "go on", spawner=FakeSpawner(pid=os.getpid()))
+        dispatch._finish(self.hub, self.run_, -15, "stopped")
+        self.assertIn("resuming", self.hub.session(WORKER)["status"])
+
+
 class SuperviseTest(Base):
     def start(self, script: str) -> dict:
         run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
@@ -603,6 +677,7 @@ class WaitStopTest(Base):
         out = dispatch.stop(self.hub, WORKER, ORCH, killer=lambda *a: killed.append(a))
         self.assertEqual(killed, [(os.getpid(), signal.SIGTERM)])
         self.assertEqual(out["state"], "stopped")
+        self.hub.db.execute("UPDATE runs SET ended_at = ? WHERE id = ?", (self.hub._now(), out["id"]))
         with self.assertRaisesRegex(HubError, "not running"):
             dispatch.stop(self.hub, WORKER, ORCH, killer=lambda *a: killed.append(a))
 
@@ -612,6 +687,7 @@ class WaitStopTest(Base):
         self.hub.join("owner", "human")
         self.assertEqual(dispatch.stop(self.hub, WORKER, "owner", killer=lambda *a: killed.append(a))["state"],
                          "stopped")
+        self.hub.db.execute("UPDATE runs SET ended_at = ?", (self.hub._now(),))
         self.running()
         self.assertEqual(dispatch.stop(self.hub, WORKER, "stranger", force=True,
                                        killer=lambda *a: killed.append(a))["state"], "stopped")

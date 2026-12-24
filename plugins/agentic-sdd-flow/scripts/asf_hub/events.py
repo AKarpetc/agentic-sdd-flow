@@ -5,6 +5,7 @@ permission, usage (with `usage`) and result."""
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from .redact import mask, scrub
@@ -31,6 +32,7 @@ def _short(text: str) -> str:
     return mask(" ".join(text.split()), MAX_TEXT)
 
 
+@lru_cache(maxsize=20_000)  # a growing transcript is read again and again
 def _full(text: str) -> str:
     text = scrub(text).strip()
     return text if len(text) <= MAX_FULL_TEXT else text[:MAX_FULL_TEXT - 1] + "…"
@@ -144,17 +146,17 @@ def _read_acp(entries: list[dict]) -> list[dict]:
     calls: set = set()
     turn: dict | None = None
     for e in entries:
-        method, params = e.get("method"), e.get("params")
+        method, params, at = e.get("method"), e.get("params"), e.get("at")
         if not isinstance(params, dict):
             params = {}
         if method == "session/prompt":
             text = "\n".join(str(p.get("text") or "") for p in params.get("prompt") or [] if isinstance(p, dict))
-            out.append(_event("prompt", text))
+            out.append(_event("prompt", text, at))
         elif method == "session/request_permission":
             call = params.get("toolCall")
             if not isinstance(call, dict):
                 call = {}
-            out.append(_event("permission", call.get("title") or call.get("name")))
+            out.append(_event("permission", call.get("title") or call.get("name"), at))
         elif method == "session/update":
             update = params.get("update")
             if not isinstance(update, dict):
@@ -166,7 +168,7 @@ def _read_acp(entries: list[dict]) -> list[dict]:
                 if mid in chunks:
                     chunks[mid]["text"] += piece
                 else:
-                    chunks[mid] = _event("message", piece)
+                    chunks[mid] = _event("message", piece, at)
                     out.append(chunks[mid])
             elif kind in ("tool_call", "tool_call_update") and update.get("toolCallId") not in calls:
                 calls.add(update.get("toolCallId"))
@@ -177,7 +179,7 @@ def _read_acp(entries: list[dict]) -> list[dict]:
                 where = next((str(loc.get("path")) for loc in update.get("locations") or []
                               if isinstance(loc, dict) and loc.get("path")), "")
                 text = raw.get("CommandLine") if mapped == "command" else (where or update.get("title"))
-                out.append(_event(mapped, text or update.get("title"), tool=str(update.get("name") or ""),
+                out.append(_event(mapped, text or update.get("title"), at, tool=str(update.get("name") or ""),
                                   path=where, id_=str(update.get("toolCallId") or "")))
             elif kind == "usage_update":
                 turn_usage = _dict(_dict(update.get("_meta")).get("antigravity")).get("turnUsage")
@@ -186,9 +188,9 @@ def _read_acp(entries: list[dict]) -> list[dict]:
         elif "result" in e and isinstance(e.get("result"), dict) and "stopReason" in e["result"]:
             final = e["result"].get("usage") if isinstance(e["result"].get("usage"), dict) else turn
             if final:
-                out.append(dict(_event("usage", ""), usage=_usage(final, ACP_USAGE)))
+                out.append(dict(_event("usage", "", at), usage=_usage(final, ACP_USAGE)))
             turn = None
-            out.append(_event("result", e["result"].get("stopReason")))
+            out.append(_event("result", e["result"].get("stopReason"), at))
     if turn:
         out.append(dict(_event("usage", ""), usage=_usage(turn, ACP_USAGE)))
     return out

@@ -290,7 +290,7 @@ ASF_BOT_PASSWORD=<пароль для действующих команд; бе�
 | `asf-hub tell WORKER --as ORCH [--now] [--ignore-resources] "text"` | указание воркеру: работающему (`steer`; `--now` — `interrupt`) или завершившемуся; завершившийся возобновляется, только если помещается на машине |
 | `asf-hub permits [--project P]` | открытые запросы прав воркеров |
 | `asf-hub permit ID allow\|deny --as NAME` | ответ на запрос; решает первый ответ |
-| `asf-hub stop WORKER --as NAME [--force]` | останавливает процесс воркера; это может его оркестратор или сессия `human`, остальным нужен `--force` |
+| `asf-hub stop WORKER --as NAME [--force]` | останавливает процесс воркера, повторно — убивает ещё не завершившийся; это может его оркестратор или сессия `human`, остальным нужен `--force` |
 | `asf-hub ui [--port 8765] [--project P] [--token T]` | отдаёт страницу хаба до Ctrl-C |
 | `asf-hub import PATH [--dry-run]` | копирует другую базу хаба в эту |
 

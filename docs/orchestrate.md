@@ -288,7 +288,7 @@ time).
 | `asf-hub tell WORKER --as ORCH [--now] [--ignore-resources] "text"` | instruct a worker, running (`steer`; `--now`: `interrupt`) or finished; a finished one resumes only when it fits on the machine |
 | `asf-hub permits [--project P]` | open permission requests of workers |
 | `asf-hub permit ID allow\|deny --as NAME` | answer one; the first answer wins |
-| `asf-hub stop WORKER --as NAME [--force]` | stop a worker's process; its orchestrator or a `human` session may, others need `--force` |
+| `asf-hub stop WORKER --as NAME [--force]` | stop a worker's process, a second time kill one that has not ended; its orchestrator or a `human` session may, others need `--force` |
 | `asf-hub ui [--port 8765] [--project P] [--token T]` | serve the hub page until Ctrl-C |
 | `asf-hub import PATH [--dry-run]` | copy another hub database into this one |
 

@@ -156,6 +156,9 @@ class _Session:
         threading.Thread(target=self._read, daemon=True).start()
 
     def _write_log(self, line: str) -> None:
+        """Appends a line; a message of the protocol gets the time `at` in front, which the protocol itself lacks."""
+        if line.startswith('{"'):
+            line = f'{{"at": "{self.h.clock().isoformat(timespec="milliseconds")}", {line[1:]}'
         with self.lock:
             self.log.write(line if line.endswith("\n") else line + "\n")
             self.log.flush()
