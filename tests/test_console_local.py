@@ -1,0 +1,260 @@
+"""asf-console: the state of this machine's workers and the owner's actions on them."""
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import _paths  # noqa: F401 - puts the plugins on the import path
+
+from asf_console.hosts import HostConfig
+from asf_console.local import LocalHost
+from asf_hub import dispatch, permits
+from asf_hub.resources import GB, NoRoom, Snapshot
+from asf_hub.store import Hub, HubError
+from test_hub_dispatch import ORCH, WORKER, Base as HubBase, FakeRunner, FakeSpawner
+
+
+class Base(HubBase):
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "claude")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        self.set_config({"orchestration": {}})
+        self.spawner = FakeSpawner(pid=os.getpid())
+        self.snap = Snapshot(total=32 * GB, available=24 * GB, cpus=12, load=1.0, boot=None)
+        self.host = LocalHost(HostConfig("mac", {"acme": self.repo}, tools=("claude",)),
+                              hub_factory=lambda: Hub(self.tmp / "hub" / "hub.db", clock=self.clock),
+                              runner=FakeRunner(), spawner=self.spawner, probe=lambda: self.snap)
+
+    def set_config(self, config: dict) -> None:
+        path = self.repo.parent / ".claude" / "agentic-sdd-flow.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(config), encoding="utf-8")
+
+    def launch(self, key: str = "ABC-7") -> dict:
+        return dispatch.dispatch(self.hub, self.plan(key=key, no_worktree=True), runner=FakeRunner(),
+                                 spawner=self.spawner)
+
+    def running(self, key: str = "ABC-7") -> dict:
+        run = self.launch(key)
+        self.hub.db.execute("UPDATE runs SET state = 'running', pid = ? WHERE id = ?", (os.getpid(), run["id"]))
+        self.hub.set_status(run["name"], "working", "editing orders.py")
+        return run
+
+    def end(self, run: dict, state: str = "exited", code: int = 0) -> None:
+        self.hub.db.execute("UPDATE runs SET state = ?, exit_code = ?, ended_at = ?, conversation = 'c-12345678' "
+                            "WHERE id = ?", (state, code, self.hub._now(), run["id"]))
+
+    def row(self, name: str = WORKER, **kw) -> dict:
+        return next(w for w in self.host.state(**kw)["workers"] if w["name"] == name)
+
+
+class StateTest(Base):
+    def test_a_starting_and_a_working_worker(self):
+        run = self.launch()
+        self.assertEqual(self.row()["state"], "starting")
+        self.hub.db.execute("UPDATE runs SET state = 'running', pid = ? WHERE id = ?", (os.getpid(), run["id"]))
+        self.hub.set_status(WORKER, "working", "editing orders.py")
+        row = self.row()
+        self.assertEqual({k: row[k] for k in ("host", "tool", "card", "project", "state", "text", "orchestrator")},
+                         {"host": "mac", "tool": "claude", "card": "ABC-7", "project": "acme", "state": "working",
+                          "text": "editing orders.py", "orchestrator": ORCH})
+
+    def test_an_open_question_waits_until_it_is_answered(self):
+        self.running()
+        self.clock.tick(minutes=1)
+        self.hub.post(WORKER, "Which size?", to=ORCH, kind="question")
+        self.assertEqual((self.row()["state"], self.row()["text"]), ("waiting", "Which size?"))
+        self.clock.tick(minutes=1)
+        self.hub.post(ORCH, "50", to=WORKER, kind="request")
+        self.assertEqual(self.row()["state"], "working")
+
+    def test_a_worker_that_went_on_by_itself_no_longer_waits(self):
+        self.running()
+        self.hub.post(WORKER, "Which size?", to=ORCH, kind="question")
+        self.clock.tick(minutes=1)
+        self.hub.set_status(WORKER, "working", "took 50 from the ticket")
+        self.assertEqual(self.row()["state"], "working")
+
+    def test_a_blocked_or_waiting_session_waits(self):
+        self.running()
+        for state in ("blocked", "waiting"):
+            self.hub.set_status(WORKER, state, "no access to the feed")
+            self.assertEqual((self.row()["state"], self.row()["text"]), ("waiting", "no access to the feed"))
+
+    def test_an_open_permission_waits_with_its_request(self):
+        run = self.running()
+        perm = permits.ask(self.hub, {**run, "state": "running"}, "rm -r build", "outside the folder")
+        row = self.row()
+        self.assertEqual((row["state"], row["permits"]),
+                         ("waiting", [{"id": perm["id"], "title": "rm -r build", "reason": "outside the folder"}]))
+
+    def test_how_a_worker_ended(self):
+        cases = {"done": ("exited", 0, "done"), "failed": ("exited", 1, "blocked"), "stopped": ("stopped", -15, "idle")}
+        for want, (state, code, session) in cases.items():
+            with self.subTest(state=want):
+                run = self.running(f"ABC-{want}")
+                self.hub.set_status(run["name"], session, "the end")
+                self.end(run, state, code)
+                self.assertEqual(self.row(run["name"])["state"], want)
+
+    def test_a_worker_whose_process_vanished_is_lost(self):
+        run = self.running()
+        self.hub.db.execute("UPDATE runs SET pid = 999999999, supervisor_pid = 999999999 WHERE id = ?", (run["id"],))
+        self.assertEqual(self.row()["state"], "lost")
+
+    def test_a_question_of_a_finished_worker_stays_visible(self):
+        run = self.running()
+        self.hub.post(WORKER, "Which size?", to=ORCH, kind="question")
+        self.hub.set_status(WORKER, "blocked", "process exited with code 0 without done")
+        self.end(run)
+        self.assertEqual((self.row()["state"], self.row()["text"]), ("failed", "Which size?"))
+
+    def test_waiting_workers_come_first_then_live_then_finished_of_the_last_day(self):
+        old, done = self.running("OLD-1"), self.running("DONE-1")
+        self.end(old)
+        self.clock.tick(hours=30)
+        self.end(done)
+        self.running("LIVE-1")
+        self.clock.tick(minutes=1)
+        self.running("WAIT-1")
+        self.hub.set_status("acme-wait-1-claude", "waiting", "?")
+        state = self.host.state()
+        self.assertEqual([w["card"] for w in state["workers"]], ["WAIT-1", "LIVE-1", "DONE-1"])
+        self.assertEqual(state["hidden"], 1)
+        state = self.host.state(all_finished=True)
+        self.assertEqual(([w["card"] for w in state["workers"]][-1], state["hidden"]), ("OLD-1", 0))
+
+    def test_a_worker_with_several_runs_is_one_row(self):
+        self.end(self.running())
+        second = self.running()
+        self.assertEqual([(w["name"], w["run"]) for w in self.host.state()["workers"]], [(WORKER, second["id"])])
+
+    def test_the_machine_line(self):
+        self.running()
+        host = self.host.state()["host"]
+        self.assertEqual({k: host[k] for k in ("name", "live", "slots", "memory", "projects", "tools")},
+                         {"name": "mac", "live": 1, "slots": 1, "memory": 25, "projects": ["acme"],
+                          "tools": ["claude"]})
+
+
+    def test_a_live_worker_shows_its_last_action(self):
+        run = self.running()
+        self.assertIsNone(self.row()["action"])
+        Path(run["log"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(run["log"]).write_text(json.dumps({"type": "assistant", "message": {"id": "m", "content": [
+            {"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "npm test"}}]}}) + "\n")
+        self.assertEqual(self.row()["action"], {"kind": "command", "text": "npm test"})
+
+
+class ActionTest(Base):
+    def test_a_message_goes_from_the_owner_who_is_a_human(self):
+        self.running()
+        self.assertEqual(self.host.tell(WORKER, "Use cursors")["how"], "message")
+        self.host.tell(WORKER, "Stop that", now=True)
+        self.assertEqual(self.hub.session("owner")["tool"], "human")
+        told = [(m["sender"], m["text"], m["mode"]) for m in self.hub.feed() if m["recipient"] == WORKER]
+        self.assertEqual(told, [("owner", "Use cursors", "steer"), ("owner", "Stop that", "interrupt")])
+
+    def test_resuming_a_worker_tells_its_orchestrator(self):
+        self.end(self.running())
+        self.assertEqual(self.host.tell(WORKER, "Add a test")["how"], "resume")
+        note = [m for m in self.hub.feed() if m["recipient"] == ORCH][-1]
+        self.assertEqual((note["sender"], note["kind"]), ("owner", "event"))
+        self.assertIn("Add a test", note["text"])
+        with self.assertRaises(HubError):
+            self.host.tell("nobody", "hi")
+
+    def test_a_double_click_on_a_finished_worker_starts_one_run(self):
+        self.end(self.running())
+        self.host.tell(WORKER, "Add a test")
+        self.assertEqual(self.host.tell(WORKER, "Add a test")["how"], "message")
+        self.assertEqual(self.hub.db.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 2)
+
+    def test_stop_and_permit_act_as_the_owner(self):
+        run = self.running()
+        perm = permits.ask(self.hub, run, "rm -r build")
+        self.host.permit(perm["id"], True)
+        self.assertEqual(permits.get(self.hub, perm["id"])["decided_by"], "owner")
+        with patch.object(dispatch, "stop", return_value={"state": "stopped"}) as stop:
+            self.host.stop(WORKER)
+        self.assertEqual(stop.call_args.args[1:], (WORKER, "owner"))
+
+
+class DispatchTest(Base):
+    def briefs(self) -> list[str]:
+        return sorted(str(p.relative_to(self.repo.parent)) for p in self.repo.parent.rglob("brief*.md"))
+
+    def test_a_launch_writes_the_brief_beside_the_orchestrators(self):
+        run = self.host.dispatch("acme", "ABC-9", "# Paging\n", "claude", model="opus")
+        self.assertEqual((run["name"], run["orchestrator"]), ("acme-abc-9-claude", "owner"))
+        [path] = self.briefs()
+        self.assertEqual(path, "temp/plans/orchestrate/ABC-9/brief.md")
+        self.assertEqual((self.repo.parent / path).read_text(), "# Paging\n")
+        self.assertIn("opus", json.loads(run["argv"]))
+
+    def test_an_earlier_brief_is_kept(self):
+        self.end(self.host.dispatch("acme", "ABC-9", "first", "claude"))
+        self.host.runner = FakeRunner()
+        with self.assertRaises(HubError):  # the worktree of the first launch is still there
+            self.host.dispatch("acme", "ABC-9", "second", "claude")
+        self.assertEqual(self.briefs(), ["temp/plans/orchestrate/ABC-9/brief.md"])
+        (self.repo.parent / "acme-ABC-9").rmdir()
+        self.host.dispatch("acme", "ABC-9", "second", "claude")
+        folder = self.repo.parent / "temp" / "plans" / "orchestrate" / "ABC-9"
+        self.assertEqual([(folder / n).read_text() for n in ("brief.md", "brief-2.md")], ["first", "second"])
+
+    def test_wrong_input_is_refused_before_anything_is_written(self):
+        cases = [("acme", "../../x", "b", "claude"), ("acme", "..", "b", "claude"), ("nope", "ABC-9", "b", "claude"),
+                 ("acme", "ABC-9", "  ", "claude"), ("acme", "ABC-9", "b", "antigravity"), ("acme", "", "b", "claude")]
+        for case in cases:
+            with self.subTest(case=case), self.assertRaises(HubError):
+                self.host.dispatch(*case)
+        self.assertEqual((self.briefs(), self.spawner.calls), ([], []))
+
+    def test_a_project_without_orchestration_is_refused_with_the_reason(self):
+        self.set_config({})
+        with self.assertRaisesRegex(HubError, "orchestration"):
+            self.host.dispatch("acme", "ABC-9", "b", "claude")
+        self.assertEqual(self.briefs(), [])
+
+    def test_a_refused_launch_leaves_no_brief(self):
+        self.snap = Snapshot(total=32 * GB, available=1 * GB, cpus=12, load=1.0, boot=None)
+        with patch.dict(os.environ, {"ASF_HUB_RESOURCES": "on"}), self.assertRaises(NoRoom):
+            self.host.dispatch("acme", "ABC-9", "b", "claude")
+        self.assertFalse((self.repo.parent / "temp" / "plans" / "orchestrate" / "ABC-9").exists())
+
+
+class TranscriptTest(Base):
+    def test_the_last_events_first_and_nothing_when_unchanged(self):
+        self.running()
+        for i in range(5):
+            self.hub.post(WORKER, f"step {i}")
+        with patch("asf_console.local.PAGE_EVENTS", 3):
+            got = self.host.transcript(WORKER)
+            self.assertEqual((got["total"], got["start"], [e["text"] for e in got["events"]]),
+                             (6, 3, ["step 2", "step 3", "step 4"]))
+            self.assertEqual(len(self.host.transcript(WORKER, start=0)["events"]), 6)
+            self.assertEqual(self.host.transcript(WORKER, start=3, version=got["version"]), {"unchanged": True})
+            self.hub.post(WORKER, "step 5")
+            self.assertEqual(self.host.transcript(WORKER, start=3, version=got["version"])["events"][-1]["text"],
+                             "step 5")
+
+    def test_a_message_to_everyone_is_the_workers_own_and_others_are_not(self):
+        self.running()
+        self.hub.post(WORKER, "for all")
+        self.hub.post(ORCH, "to someone else", to="acme-x-claude")
+        self.assertEqual([e["text"] for e in self.host.transcript(WORKER)["events"]][1:], ["for all"])
+
+    def test_an_unknown_worker_is_an_error(self):
+        with self.assertRaises(HubError):
+            self.host.transcript("nobody")
+
+
+if __name__ == "__main__":
+    unittest.main()
