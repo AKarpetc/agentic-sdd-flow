@@ -14,6 +14,7 @@ from unittest.mock import patch
 import _paths  # noqa: F401 - puts the plugins on the import path
 
 from asf_console import service
+from asf_console.fleet import Fleet
 from asf_console.poller import Poller
 from asf_hub.resources import NoRoom
 from asf_hub.store import HubError
@@ -125,7 +126,7 @@ class ServiceTest(unittest.TestCase):
         self.host = FakeHost()
         self.poller = Poller("mac", self.host, interval=60)
         self.addCleanup(self.poller.close)
-        self.server = service.make_server(0, TOKEN, {"mac": self.poller}, self.page)
+        self.server = service.make_server(0, TOKEN, Fleet("mac", {"mac": self.poller}), self.page)
         self.addCleanup(self.server.server_close)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
@@ -176,8 +177,8 @@ class ServiceTest(unittest.TestCase):
     def test_the_transcript(self):
         self.assertEqual(self.ask("GET", "/api/transcript?host=mac&worker=w1&start=7&version=abc")[0], 200)
         self.assertEqual(self.ask("GET", "/api/transcript?host=mac&worker=w1")[0], 200)
-        self.assertEqual(self.host.calls, [("transcript", ("w1",), {"start": 7, "version": "abc"}),
-                                           ("transcript", ("w1",), {"start": None, "version": None})])
+        self.assertEqual(self.host.calls, [("transcript", (), {"worker": "w1", "start": 7, "version": "abc"}),
+                                           ("transcript", (), {"worker": "w1", "start": None, "version": None})])
         for query in ("host=nope&worker=w1", "worker=w1"):
             self.assertEqual(self.ask("GET", f"/api/transcript?{query}")[0], 404)
         self.assertEqual(self.ask("GET", "/api/transcript?host=mac&worker=w1&start=x")[0], 400)
@@ -192,8 +193,9 @@ class ServiceTest(unittest.TestCase):
         self.ask("POST", "/api/dispatch", {"host": "mac", "project": "acme", "key": "A-1", "brief": "b",
                                            "tool": "claude"})
         self.assertEqual(self.host.calls, [
-            ("tell", ("w1", "hi"), {"now": True}), ("stop", ("w1",), {}), ("permit", (4, False), {}),
-            ("dispatch", ("acme", "A-1", "b", "claude"), {"model": None})])
+            ("tell", ("w1", "hi"), {"now": True, "by": "owner"}), ("stop", ("w1",), {"by": "owner"}),
+            ("permit", (4, False), {}),
+            ("dispatch", ("acme", "A-1", "b", "claude"), {"model": None, "by": "owner", "base": "HEAD"})])
 
     def test_wrong_input_is_refused_by_its_field(self):
         cases = [("/api/tell", {"host": "mac", "worker": "w1"}, "text"),

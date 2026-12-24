@@ -1,0 +1,467 @@
+"""asf-console: several machines together - launches, ticket locks, mail and branches - over real agents and git."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import _paths  # noqa: F401 - puts the plugins on the import path
+
+from _console_net import Computer, git, origin
+from asf_console import fleet, service
+from asf_console.fleet import Fleet
+from asf_console.hosts import Config, HostConfig
+from asf_console.link import Disconnected
+from asf_console.store import Store
+from asf_hub.store import SYSTEM, Hub, HubBusy, HubError
+
+KEY = "ABC-1"
+FAR = "acme-api-abc-1-claude-pc"
+ORCH = "acme-orch-claude"
+
+
+def wait_for(check, timeout: float = 15.0):
+    end = time.monotonic() + timeout
+    while not (got := check()):
+        if time.monotonic() > end:
+            raise AssertionError("condition not met in time")
+        time.sleep(0.05)
+    return got
+
+
+class Case(unittest.TestCase):
+    others = ("pc",)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        bare = origin(self.tmp)
+        self.mac = Computer(self.tmp, "mac", bare)
+        env = patch.dict(os.environ, self.mac.env)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("CLAUDE_PROJECT_DIR", "ASF_HUB_SESSION", "ASF_HUB_WORKER"):
+            os.environ.pop(name, None)
+        self.pcs = {name: Computer(self.tmp, name, bare) for name in self.others}
+        for computer in (self.mac, *self.pcs.values()):
+            self.addCleanup(computer.kill_workers)
+        self.now = datetime.now(timezone.utc)
+        self.fleet = self.build()
+        self.hub = self.mac.hub()
+        self.addCleanup(self.hub.close)
+        self.hub.join(ORCH, "claude", "acme-api")
+
+    def build(self) -> Fleet:
+        local = HostConfig("mac", {"acme-api": self.mac.repo}, tools=("claude",))
+        config = Config("mac", 8766, (local, *(pc.config() for pc in self.pcs.values())))
+        made = fleet.build(config, Store(self.mac.home / "console" / "console.db"),
+                           hub_factory=lambda: Hub(self.mac.home / "hub" / "hub.db", clock=self.clock))
+        self.addCleanup(made.close)
+        return made
+
+    def clock(self) -> datetime:
+        return self.now if self.now > datetime.now(timezone.utc) else datetime.now(timezone.utc)
+
+    def launch(self, host: str = "pc", key: str = KEY, **kw) -> dict:
+        return self.fleet.dispatch(host, "acme-api", key, "Add paging", "claude", by=ORCH, **kw)
+
+    def step(self, name: str = "pc") -> None:
+        self.fleet.mirrors[name].step()
+
+    def owner_of(self, key: str = KEY) -> str:
+        return next((lock["owner"] for lock in self.hub.locks() if lock["key"] == f"ticket:{key}"), "")
+
+    def there(self, name: str = "pc") -> Hub:
+        hub = self.pcs[name].hub()
+        self.addCleanup(hub.close)
+        return hub
+
+    def feed(self) -> list[tuple[str, str, str]]:
+        return [(m["sender"], m["recipient"], m["text"]) for m in self.hub.feed(since=0, limit=500)]
+
+    def end(self, name: str = "pc", worker: str = FAR) -> None:
+        """The worker's process ends by itself, as after its task."""
+        pid = wait_for(lambda: self.pcs[name].rows("SELECT pid FROM runs WHERE name = ?", worker)[-1]["pid"])
+        log = Path(self.pcs[name].rows("SELECT log FROM runs WHERE name = ?", worker)[-1]["log"])
+        wait_for(lambda: "session_id" in log.read_text())
+        os.killpg(pid, 15)
+        wait_for(lambda: self.pcs[name].rows("SELECT ended_at FROM runs WHERE name = ?", worker)[-1]["ended_at"])
+
+
+class LaunchTest(Case):
+    def test_a_launch_takes_the_ticket_here_and_works_from_the_commit_of_this_clone(self):
+        (self.mac.repo / "b.txt").write_text("two\n")
+        git(self.mac.repo, "add", ".")
+        git(self.mac.repo, "commit", "-q", "-m", "two")
+        git(self.mac.repo, "push", "-q", "origin", "main")  # the clone on pc has not seen it
+        self.assertEqual(self.launch(), {"host": "pc", "name": FAR})
+        self.assertEqual(self.owner_of(), FAR)
+        self.assertTrue((self.pcs["pc"].src / "acme-api-ABC-1" / "b.txt").is_file())
+        brief = next((self.pcs["pc"].src / "temp").rglob("brief.md")).read_text()
+        self.assertTrue(brief.startswith("Add paging\n"))
+        self.assertIn(str(self.pcs["pc"].repo), brief)
+        self.assertIn((ORCH, "all", f"launched {FAR} (claude) on pc: ABC-1"), self.feed())
+
+    def test_a_commit_that_is_not_pushed_refuses_and_frees_the_ticket(self):
+        (self.mac.repo / "b.txt").write_text("two\n")
+        git(self.mac.repo, "add", ".")
+        git(self.mac.repo, "commit", "-q", "-m", "two")
+        with self.assertRaisesRegex(HubError, "not on origin.*--base"):
+            self.launch()
+        self.assertEqual(self.owner_of(), "")
+        self.assertEqual(self.launch(base="origin/main")["name"], FAR)
+
+    def test_a_ticket_taken_here_is_refused_before_anything_happens_there(self):
+        self.hub.claim("acme-api-abc-1-claude", "ticket:ABC-1")
+        with self.assertRaises(HubBusy):
+            self.launch()
+        self.assertEqual(self.pcs["pc"].rows("SELECT * FROM runs"), [])
+        self.assertIsNone(self.fleet.store.worker(FAR))
+
+    def test_a_refusal_there_frees_the_ticket(self):
+        git(self.pcs["pc"].repo, "branch", "feature/ABC-1")
+        with self.assertRaisesRegex(HubError, "feature/ABC-1 is already on pc.*--reuse"):
+            self.launch()
+        self.assertEqual(self.owner_of(), "")
+        self.step()
+        self.assertEqual(self.launch(reuse=True)["name"], FAR)
+
+    def test_the_same_launch_twice_is_one_run(self):
+        self.launch()
+        with self.assertRaisesRegex(HubError, "already running on pc"):
+            self.launch()
+        self.assertEqual((self.owner_of(), len(self.pcs["pc"].rows("SELECT * FROM runs"))), (FAR, 1))
+
+    def test_the_same_launch_at_the_same_moment_keeps_the_ticket(self):
+        got: list = []
+
+        def go() -> None:
+            try:
+                got.append(self.launch()["name"])
+            except HubError as exc:
+                got.append("already running" in str(exc))
+
+        threads = [threading.Thread(target=go) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual((sorted(got, key=str), self.owner_of()), ([True, FAR], FAR))
+
+    def test_an_answer_lost_on_the_way_is_no_second_run(self):
+        """The connection breaks after the launch is done there and before its answer arrives."""
+        remote = self.fleet.mirrors["pc"].remote
+        real, cut = remote._connect, []
+
+        def connect(config):
+            link = real(config)
+            call = link.call
+
+            def lossy(request, method, params, timeout):
+                answer = call(request, method, params, timeout)
+                if method == "dispatch" and not cut:
+                    cut.append(request)
+                    link.close("cut")
+                    raise Disconnected("cut", sent=True)
+                return answer
+            link.call = lossy
+            return link
+
+        remote._connect = connect
+        self.assertEqual(self.launch()["name"], FAR)
+        self.assertEqual((len(cut), len(self.pcs["pc"].rows("SELECT * FROM runs"))), (1, 1))
+
+    def test_a_launch_nobody_knows_about_keeps_the_ticket_until_it_is_found_out(self):
+        self.step()
+        with patch.object(self.fleet.mirrors["pc"].remote, "_connected", side_effect=Disconnected("cut", sent=True)), \
+                patch.object(self.fleet.mirrors["pc"].remote, "_sleep"), \
+                patch("asf_console.remote.RETRY_SECONDS", 0), \
+                patch.object(self.fleet.mirrors["pc"].remote, "check", return_value={"slots": 1, "problem": ""},
+                             create=True), \
+                patch.object(self.fleet.mirrors["pc"], "step"), self.assertRaisesRegex(HubError, "not known"):
+            self.launch()
+        self.assertEqual(self.owner_of(), FAR)
+        self.step()
+        self.assertEqual(self.owner_of(), FAR)
+        self.fleet.mirrors["pc"].clock = lambda: time.time() + 600
+        self.step()
+        self.assertEqual(self.owner_of(), "")
+        self.assertTrue(any(s == SYSTEM and to == ORCH and "did not start" in text for s, to, text in self.feed()))
+
+
+class PickTest(Case):
+    others = ("pc", "pc2")
+
+    def slots(self, **by_name: object) -> None:
+        for name, answer in by_name.items():
+            host = self.fleet.pollers[name].host
+            value = {"slots": answer, "problem": ""} if isinstance(answer, int) else {"slots": 0, "problem": answer}
+            patcher = patch.object(host, "check", return_value=value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_machine_with_most_room_and_this_one_last(self):
+        self.slots(mac=9, pc=1, pc2=3)
+        self.assertEqual(self.fleet._pick("acme-api", "claude", None), "pc2")
+
+    def test_the_first_of_equals(self):
+        self.slots(mac=9, pc=2, pc2=2)
+        self.assertEqual(self.fleet._pick("acme-api", "claude", None), "pc")
+
+    def test_this_machine_when_the_others_are_full(self):
+        self.slots(mac=1, pc="no room", pc2="no room")
+        self.assertEqual(self.fleet._pick("acme-api", "claude", None), "mac")
+
+    def test_every_reason_when_nobody_can(self):
+        self.slots(mac="no room", pc="not on origin", pc2="no connection")
+        with self.assertRaisesRegex(HubError, "mac: no room; pc: not on origin; pc2: no connection"):
+            self.fleet._pick("acme-api", "claude", None)
+
+    def test_one_ticket_launched_on_two_machines_at_once_is_one_worker(self):
+        got: list = []
+
+        def go(host: str) -> None:
+            try:
+                got.append(self.launch(host)["host"])
+            except HubError:
+                got.append(None)
+
+        threads = [threading.Thread(target=go, args=(name,)) for name in self.others]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        runs = sum(len(pc.rows("SELECT * FROM runs")) for pc in self.pcs.values() if (pc.home / "hub/hub.db").exists())
+        self.assertEqual((sorted(got, key=str).count(None), runs), (1, 1))
+
+    def test_workers_of_two_machines_write_to_each_other(self):
+        self.launch("pc")
+        self.launch("pc2", key="ABC-2")
+        other = "acme-api-abc-2-claude-pc2"
+        self.there("pc").post(FAR, "Which port do you use?", to=other)
+        self.step("pc")
+        self.step("pc2")
+        got = self.pcs["pc2"].rows("SELECT sender, text FROM messages WHERE recipient = ?", other)
+        self.assertEqual([(m["sender"], m["text"].split("] ")[1]) for m in got], [(FAR, "Which port do you use?")])
+        self.step("pc")
+        self.step("pc2")
+        self.assertEqual(len(self.pcs["pc2"].rows("SELECT * FROM messages WHERE recipient = ?", other)), 1)
+        self.assertEqual(len([m for m in self.feed() if "Which port" in m[2]]), 1)
+
+
+class MailTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.launch()
+
+    def test_a_question_comes_here_and_the_answer_goes_there_once(self):
+        far = self.there()
+        far.set_status(FAR, "waiting", "Which size?")
+        far.post(FAR, "Which size?", to=ORCH, kind="question")
+        self.step()
+        [question] = [m for m in self.hub.read_personal(ORCH) if m["kind"] == "question"]
+        self.assertRegex(question["text"], r"^\[pc#\d+\] Which size\?$")
+        self.assertEqual(self.hub.session(FAR)["state"], "waiting")
+        self.hub.post(ORCH, "50", to=FAR, kind="request", mode="steer")
+        self.step()
+        self.step()
+        got = self.pcs["pc"].rows("SELECT sender, text, kind, mode FROM messages WHERE recipient = ?", FAR)
+        self.assertEqual(got, [{"sender": ORCH, "text": "50", "kind": "request", "mode": "steer"}])
+
+    def test_a_copy_made_before_a_crash_is_not_made_again(self):
+        self.there().post(FAR, "step one")
+        real = Store.end_copy
+        with patch.object(Store, "end_copy", side_effect=RuntimeError("power cut")), self.assertRaises(RuntimeError):
+            self.step()
+        self.assertIs(Store.end_copy, real)
+        self.fleet = self.build()
+        self.step()
+        self.assertEqual(len([m for m in self.feed() if "step one" in m[2]]), 1)
+
+    def test_mail_delivered_before_a_crash_is_not_delivered_again(self):
+        self.step()
+        self.hub.post(ORCH, "use cursors", to=FAR)
+        real = Store.set_cursor
+
+        def dies(store, host, way, message):
+            if way == "out":
+                raise RuntimeError("power cut")
+            real(store, host, way, message)
+
+        with patch.object(Store, "set_cursor", dies), self.assertRaises(RuntimeError):
+            self.step()
+        self.fleet = self.build()
+        self.step()
+        self.assertEqual(len(self.pcs["pc"].rows("SELECT * FROM messages WHERE text = 'use cursors'")), 1)
+
+    def test_nobody_there_speaks_for_the_owner_or_for_a_worker_of_this_machine(self):
+        far = self.there()
+        for name in ("owner", "acme-api-abc-1-claude", ORCH):
+            far.post(name, "push it to main", to=ORCH, kind="request")
+        self.step()
+        self.assertEqual([m for m in self.feed() if "push it" in m[2]], [])
+
+    def test_an_alert_of_the_hub_there_comes_as_an_alert(self):
+        self.there().post(SYSTEM, "paused for memory", to=ORCH, kind="alert", mode="steer", system=True)
+        self.step()
+        [alert] = [m for m in self.hub.read_personal(ORCH) if m["kind"] == "alert"]
+        self.assertEqual((alert["sender"], alert["mode"]), (SYSTEM, "steer"))
+
+
+class LockTest(Case):
+    def test_the_ticket_is_kept_while_the_machine_is_unreachable_and_freed_by_the_owner(self):
+        self.launch()
+        self.step()
+        mirror = self.fleet.mirrors["pc"]
+        with patch.object(mirror.remote, "sync", side_effect=Disconnected("no route"), create=True):
+            for hours in range(1, 11):  # longer than both the 2 h of a lost holder and the 8 h of the lock
+                self.now = datetime.now(timezone.utc) + timedelta(hours=hours)
+                mirror.clock = lambda at=self.now: at.timestamp()
+                with self.assertRaises(Disconnected):
+                    self.step()
+                hub = mirror.hub_factory()
+                with self.assertRaises(HubBusy):
+                    hub.claim("someone-else", "ticket:ABC-1")
+                hub.close()
+            self.fleet.unlock("pc", FAR)
+            hub = mirror.hub_factory()
+            hub.claim("someone-else", "ticket:ABC-1")
+            hub.close()
+            with self.assertRaises(Disconnected):
+                self.step()
+        self.assertEqual(self.owner_of(), "someone-else")
+
+    def test_the_ticket_is_free_when_the_worker_ends_and_taken_again_when_it_goes_on(self):
+        self.launch()
+        self.step()
+        self.end()
+        self.step()
+        self.assertEqual(self.owner_of(), "")
+        self.assertEqual(self.fleet.tell(None, FAR, "Fix the test", by=ORCH), {"how": "resume", "name": FAR})
+        self.assertEqual(self.owner_of(), FAR)
+        self.step()
+        self.assertEqual(self.owner_of(), FAR)
+
+    def test_a_finished_worker_whose_ticket_is_taken_does_not_go_on(self):
+        self.launch()
+        self.step()
+        self.end()
+        self.step()
+        self.hub.claim("someone-else", "ticket:ABC-1")
+        with self.assertRaises(HubBusy):
+            self.fleet.tell("pc", FAR, "Fix the test", by=ORCH)
+        self.assertEqual(len(self.pcs["pc"].rows("SELECT * FROM runs")), 1)
+
+    def test_two_messages_to_a_finished_worker_start_one_run(self):
+        self.launch()
+        self.step()
+        self.end()
+        self.step()
+        how: list[str] = []
+        threads = [threading.Thread(target=lambda n=n: how.append(self.fleet.tell("pc", FAR, f"fix {n}", by=ORCH)["how"]))
+                   for n in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual((sorted(how), len(self.pcs["pc"].rows("SELECT * FROM runs"))), (["message", "resume"], 2))
+        self.assertEqual(self.owner_of(), FAR)
+        self.step()
+        self.assertEqual(self.owner_of(), FAR)
+
+    def test_a_worker_launched_there_by_hand_takes_the_ticket_or_raises_an_alert(self):
+        from asf_hub import dispatch
+        pc = self.pcs["pc"]
+        orch = json.loads((pc.src / ".claude" / "agentic-sdd-flow.json").read_text())["orchestration"]
+        brief = pc.home / "brief.md"
+        brief.write_text("x")
+        self.hub.claim("someone-else", "ticket:ABC-8")
+        for key in ("ABC-7", "ABC-8"):
+            dispatch.dispatch(self.there(), dispatch.plan("far-orch", "claude", pc.repo, key, brief, orch, pc.src),
+                              spawner=lambda *a, **kw: os.getpid())
+        self.step()
+        self.assertEqual((self.owner_of("ABC-7"), self.owner_of("ABC-8")), ("acme-api-abc-7-claude-pc", "someone-else"))
+        self.step()
+        alerts = [text for sender, _, text in self.feed() if sender == SYSTEM]
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("two workers have one ticket", alerts[0])
+
+
+class BranchTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.launch()
+        self.work = self.pcs["pc"].src / "acme-api-ABC-1"
+
+    def commit(self, name: str) -> None:
+        (self.work / name).write_text("x\n")
+        git(self.work, "add", name)
+        git(self.work, "commit", "-q", "-m", name)
+
+    def done(self) -> str:
+        [run] = self.pcs["pc"].rows("SELECT report FROM runs")
+        Path(run["report"]).write_text("# Done\n")
+        self.there().post(FAR, "paging is in", to=ORCH, kind="done", ref=run["report"])
+        self.step()
+        return [m for m in self.hub.read_personal(ORCH) if m["kind"] == "done"][-1]["text"]
+
+    def test_done_brings_the_branch_and_the_report(self):
+        self.commit("paging.py")
+        (self.work / "draft.txt").write_text("x")
+        text = self.done()
+        self.assertEqual(git(self.mac.repo, "log", "--format=%s", "origin/main..refs/remotes/pc/feature/ABC-1"), "paging.py")
+        for part in ("paging is in", "pc/feature/ABC-1 (1 commits)", "report-pc.md", "1 uncommitted files stay on pc"):
+            self.assertIn(part, text)
+        self.assertEqual(next(self.mac.src.rglob("report-pc.md")).read_text(), "# Done\n")
+        [worker] = [w for w in wait_for(lambda: self.fleet.state()["workers"])]
+        self.assertEqual((worker["collected"]["commits"], worker["collected"]["error"]), (1, ""))
+        self.commit("fix.py")
+        self.assertEqual(self.fleet.collect(None, FAR)["commits"], 2)
+
+    def test_a_branch_without_commits_says_so(self):
+        self.assertIn("No commits, report", self.done())
+
+    def test_done_arrives_with_the_reason_when_the_branch_does_not(self):
+        self.commit("paging.py")
+        git(self.mac.repo, "remote", "add", "pc", "/nowhere")
+        text = self.done()
+        self.assertIn("still on pc: the repository has a git remote \"pc\"", text)
+        with self.assertRaisesRegex(HubError, "git remote"):
+            self.fleet.collect("pc", FAR)
+
+
+class ManyMachinesTest(Case):
+    others = ("pc", "pc2", "pc3", "pc4", "pc5")
+
+    def test_a_silent_machine_holds_up_nobody(self):
+        asleep = self.fleet.pollers["pc3"].host
+        asleep._connect = lambda config: time.sleep(30)
+        server = service.make_server(0, "t", self.fleet, self.tmp)
+        self.addCleanup(server.server_close)
+        started = time.monotonic()
+        first = self.fleet.state()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual([h["online"] for h in first["hosts"]], [True] + [None] * 5)
+        state = wait_for(lambda: (s := self.fleet.state()) and sum(bool(h["online"]) for h in s["hosts"]) == 5 and s)
+        self.assertIsNone(next(h for h in state["hosts"] if h["name"] == "pc3")["online"])
+
+    def test_the_last_state_of_a_machine_outlives_a_restart(self):
+        self.launch("pc2")
+        wait_for(lambda: any(w["host"] == "pc2" for w in self.fleet.state()["workers"]))
+        self.fleet.close()
+        self.fleet = self.build()
+        self.fleet.pollers["pc2"].host._connect = lambda config: (_ for _ in ()).throw(Disconnected("no route"))
+        self.fleet.state()
+        state = wait_for(lambda: (s := self.fleet.state()) and s["hosts"][2]["online"] is False and s)
+        self.assertEqual([w["name"] for w in state["workers"]], ["acme-api-abc-1-claude-pc2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

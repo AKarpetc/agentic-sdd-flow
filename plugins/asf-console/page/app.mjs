@@ -1,7 +1,7 @@
 /** The page of the worker console: machines, workers, one conversation and the owner's actions. */
 import { el, update } from "./dom.mjs";
 import {
-  age, filterWorkers, groupEvents, hostFacts, idOf, pickLanguage, readHash, shortened, translator, writeHash,
+  age, branchFacts, filterWorkers, groupEvents, hostFacts, idOf, pickLanguage, readHash, shortened, translator, writeHash,
 } from "./logic.mjs";
 
 const POLL_MS = 3000;
@@ -12,6 +12,7 @@ const PAGE_EVENTS = 200;
 const READ_TIMEOUT = 20000;
 const ACTION_TIMEOUT = 180000; // a launch creates a worktree first
 const TOKEN_KEY = "asf-console-token";
+const AUTO = "auto";
 const LIVE = new Set(["waiting", "starting", "working"]);
 const STATE_TEXT = {
   waiting: "stateWaiting", starting: "stateStarting", working: "stateWorking", done: "stateDone",
@@ -85,7 +86,7 @@ function renderMachines() {
   const many = hosts.length > 1;
   const chips = hosts.map((host) => {
     const facts = hostFacts(host, t, clock).map((fact) => el("span", {}, fact));
-    const props = { class: `machine${host.online ? "" : " offline"}`, title: host.error ?? "" };
+    const props = { class: `machine${host.online === false ? " offline" : ""}`, title: host.error ?? "" };
     if (!many) return el("div", props, el("b", {}, host.name), ...facts);
     return el("button", {
       ...props, type: "button", "aria-pressed": String(onlyHost === host.name), "data-key": `host ${host.name}`,
@@ -203,6 +204,11 @@ function renderDetail() {
     age(worker.started_at, worker.ended_at ?? new Date(), t),
     worker.report ? `${t("report")}: ${worker.report}` : null,
   ] : [loaded ? t("gone") : t("loading")];
+  const mine = pane;
+  const away = Boolean(worker) && "collected" in worker;
+  const headButton = (key, onclick) => el("button", {
+    type: "button", class: "link", "data-key": key, "aria-disabled": String(busy), onclick,
+  }, t(key));
   const kept = [update(parts.head, [
     el("button", { type: "button", class: "back", "data-key": "back", onclick: () => { location.hash = ""; } }, t("back")),
     el("h2", {}, worker?.card || pane.name),
@@ -211,6 +217,9 @@ function renderDetail() {
       type: "button", class: "danger stop", disabled: !online, "data-key": "stop", onclick: askStop,
     }, t("stop")) : null,
     el("p", { class: "facts" }, facts.filter(Boolean).join(" · ")),
+    away ? el("p", { class: "facts branch" }, ...branchFacts(worker.collected, t).map((fact) => el("span", {}, fact)),
+      online ? headButton("collect", () => act(mine, "/api/collect", { worker: mine.name })) : null,
+      !online && worker.locked ? headButton("unlock", askUnlock) : null) : null,
   ]), update(parts.permits, (worker?.permits ?? []).map((permit) => permitNode(pane, permit, online)))];
   const label = t(live || !worker ? "write" : "resume");
   parts.text.placeholder = label;
@@ -355,12 +364,26 @@ function askStop() {
   const mine = pane;
   const worker = opened();
   if (!worker) return;
-  $("stop-title").textContent = t("stopTitle", { card: worker.card || worker.name });
-  $("stop-yes").onclick = () => {
-    $("stop-dialog").close();
-    act(mine, "/api/stop", { worker: mine.name });
+  ask("stop", worker, () => act(mine, "/api/stop", { worker: mine.name }));
+}
+
+function askUnlock() {
+  const mine = pane;
+  const worker = opened();
+  if (!worker) return;
+  ask("unlock", worker, () => act(mine, "/api/unlock", { worker: mine.name }));
+}
+
+/** Asks before an action that cannot be taken back; `key` names its texts. */
+function ask(key, worker, run) {
+  $("ask-title").textContent = t(`${key}Title`, { card: worker.card || worker.name, host: worker.host });
+  $("ask-text").textContent = t(`${key}Text`, { host: worker.host });
+  $("ask-yes").textContent = t(key);
+  $("ask-yes").onclick = () => {
+    $("ask-dialog").close();
+    run();
   };
-  $("stop-dialog").showModal();
+  $("ask-dialog").showModal();
 }
 
 /** The launch form for the machines that have projects; what was typed stays when the dialog is closed. */
@@ -381,11 +404,14 @@ function openLaunch() {
 function launchFields(ready) {
   const field = (key, input, wide = false) => el("label", { class: wide ? "wide" : "" }, t(key), input);
   const options = (names) => names.map((name) => el("option", { value: name }, name));
-  const machine = el("select", { name: "host" }, ...options(ready.map((host) => host.name)));
+  const all = (key) => [...new Set(ready.flatMap((host) => host[key]))];
+  const auto = { name: AUTO, projects: all("projects"), tools: all("tools") };
+  const machine = el("select", { name: "host" }, el("option", { value: AUTO }, t("machineAuto")),
+    ...options(ready.map((host) => host.name)));
   const project = el("select", { name: "project" });
   const tool = el("select", { name: "tool" });
   const fill = () => {
-    const host = ready.find((one) => one.name === machine.value);
+    const host = [auto, ...ready].find((one) => one.name === machine.value);
     project.replaceChildren(...options(host.projects));
     tool.replaceChildren(...options(host.tools));
   };
@@ -422,7 +448,7 @@ async function launch(event) {
     delete dialog.dataset.shape;
     if (dialog.open) {
       dialog.close();
-      location.hash = writeHash({ host: body.host, name: run.name });
+      location.hash = writeHash({ host: run.host, name: run.name });
     }
   } catch (error) {
     dialog.querySelector(".error").textContent = error.message;
@@ -499,7 +525,7 @@ function route() {
 function start() {
   document.documentElement.lang = language;
   for (const [id, key] of Object.entries({
-    title: "title", launch: "launch", "stop-text": "stopText", "stop-yes": "stop", "launch-title": "launch",
+    title: "title", launch: "launch", "launch-title": "launch",
     "launch-yes": "start", "no-projects": "noProjects",
   })) $(id).textContent = t(key);
   document.querySelectorAll("dialog .cancel").forEach((button) => {

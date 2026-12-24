@@ -6,14 +6,19 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from .store import Store
+
 
 class Poller:
-    """Asks `host.state()` every `interval` seconds until nobody has read it for `idle` seconds."""
+    """Asks `host.state()` every `interval` seconds until nobody has read it for `idle` seconds.
 
-    def __init__(self, name: str, host: Any, interval: float = 2.0, idle: float = 10.0):
-        self.name, self.host = name, host
+    A machine behind a connection has a `store`: nobody waits for it, its last state is kept over a restart."""
+
+    def __init__(self, name: str, host: Any, interval: float = 2.0, idle: float = 10.0, store: Store | None = None):
+        self.name, self.host, self.store = name, host, store
         self.interval, self.idle = interval, idle
         self._state: dict = {"host": {"name": name}, "workers": [], "hidden": 0}
+        self._known = False
         self._since: str | None = None
         self._error = ""
         self._all = False
@@ -22,15 +27,23 @@ class Poller:
         self._changed = threading.Condition()
         self._thread: threading.Thread | None = None
         self._closed = False
+        if store and (kept := store.last_state(name)):
+            self._state = kept
 
     def state(self, all_finished: bool = False) -> dict:
-        """The last known state with `online`, `since` and `error` on the machine line."""
+        """The last known state with `online`, `since` and `error` on the machine line; `online` is None before the
+        first answer of a machine nobody waits for."""
         now = time.monotonic()
         with self._changed:
             fresh = now - self._read_at < self.idle and (self._all or not all_finished)
             self._read_at = now
             if all_finished:
                 self._all_at = now
+            if self.store:
+                if not fresh:
+                    self._wake()
+                    self._changed.notify_all()
+                fresh = True
         if not fresh:
             self.refresh()
         with self._changed:
@@ -39,7 +52,8 @@ class Poller:
             if self._all and not all_finished:
                 shown = [worker for worker in workers if not worker["old"]]
                 workers, hidden = shown, hidden + len(workers) - len(shown)
-            line = {**self._state["host"], "online": self._since is None, "since": self._since, "error": self._error}
+            online = None if not self._known and not self._error else not self._error
+            line = {**self._state["host"], "online": online, "since": self._since, "error": self._error}
             return {"host": line, "workers": workers, "hidden": hidden}
 
     def refresh(self) -> None:
@@ -55,7 +69,15 @@ class Poller:
                 if state is None:
                     self._since = self._since or datetime.now(timezone.utc).isoformat(timespec="seconds")
                 else:
-                    self._state, self._since, self._all = state, None, all_finished
+                    if self.store and (state["workers"] != self._state["workers"] or not self._known):
+                        self.store.keep_state(self.name, state)
+                    self._state, self._since, self._all, self._known = state, None, all_finished, True
+
+    def refresh_within(self, seconds: float) -> None:
+        """Reads the machine now, but waits no longer than this for an answer."""
+        thread = threading.Thread(target=self.refresh, name=f"refresh-{self.name}", daemon=True)
+        thread.start()
+        thread.join(seconds)
 
     def close(self) -> None:
         with self._changed:
@@ -68,6 +90,8 @@ class Poller:
             self._thread.start()
 
     def _loop(self) -> None:
+        if self.store:
+            self.refresh()  # nobody waited for the first answer
         while True:
             with self._changed:
                 self._changed.wait(self.interval)

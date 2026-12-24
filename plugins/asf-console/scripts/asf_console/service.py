@@ -17,16 +17,17 @@ from urllib.parse import parse_qs, urlsplit
 
 from asf_hub import redact
 from asf_hub.resources import NoRoom
-from asf_hub.store import HubError
+from asf_hub.store import OWNER, HubError
 
-from .hosts import Config
-from .local import LocalHost
-from .poller import Poller
+from .fleet import Fleet, NoMachine, build
+from .hosts import Config, console_dir
 from .proof import proof
+from .store import Store
 
 ADDRESS = "127.0.0.1"
 MAX_BODY = 256 * 1024
 SOCKET_TIMEOUT = 30
+REFRESH_SECONDS = 3.0
 FILES = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
          **{f"/{name}": (name, "text/javascript") for name in ("app.mjs", "dom.mjs", "logic.mjs", "strings.mjs")}}
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
@@ -53,33 +54,51 @@ def _field(body: dict, name: str, kind: type, default: Any = ...) -> Any:
     return value
 
 
-def _tell(host: Any, body: dict) -> dict:
-    return host.tell(_field(body, "worker", str), _field(body, "text", str), now=_field(body, "now", bool, False))
+def _whose(body: dict) -> dict:
+    return {"host": _field(body, "host", str, None), "worker": _field(body, "worker", str)}
 
 
-def _stop(host: Any, body: dict) -> dict:
-    return host.stop(_field(body, "worker", str))
+def _by(body: dict) -> str:
+    return _field(body, "as", str, OWNER)
 
 
-def _permit(host: Any, body: dict) -> dict:
-    return host.permit(_field(body, "id", int), _field(body, "allow", bool))
+def _tell(fleet: Fleet, body: dict) -> dict:
+    return fleet.tell(**_whose(body), text=_field(body, "text", str), now=_field(body, "now", bool, False), by=_by(body))
 
 
-def _dispatch(host: Any, body: dict) -> dict:
-    return host.dispatch(*(_field(body, name, str) for name in ("project", "key", "brief", "tool")),
-                         model=_field(body, "model", str, None))
+def _stop(fleet: Fleet, body: dict) -> dict:
+    return fleet.stop(**_whose(body), by=_by(body))
 
 
-ACTIONS: dict[str, Callable[[Any, dict], dict]] = {
-    "/api/tell": _tell, "/api/stop": _stop, "/api/permit": _permit, "/api/dispatch": _dispatch}
+def _permit(fleet: Fleet, body: dict) -> dict:
+    return fleet.permit(_field(body, "host", str), _field(body, "id", int), _field(body, "allow", bool))
+
+
+def _collect(fleet: Fleet, body: dict) -> dict:
+    return fleet.collect(**_whose(body))
+
+
+def _unlock(fleet: Fleet, body: dict) -> dict:
+    return fleet.unlock(**_whose(body))
+
+
+def _dispatch(fleet: Fleet, body: dict) -> dict:
+    return fleet.dispatch(*(_field(body, name, str) for name in ("host", "project", "key", "brief", "tool")),
+                          model=_field(body, "model", str, None), by=_by(body), base=_field(body, "base", str, None),
+                          reuse=_field(body, "reuse", bool, False))
+
+
+ACTIONS: dict[str, Callable[[Fleet, dict], dict]] = {
+    "/api/tell": _tell, "/api/stop": _stop, "/api/permit": _permit, "/api/dispatch": _dispatch,
+    "/api/collect": _collect, "/api/unlock": _unlock}
 
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port: int, token: str, hosts: dict[str, Poller], page_dir: Path):
+    def __init__(self, port: int, token: str, fleet: Fleet, page_dir: Path):
         super().__init__((ADDRESS, port), Handler)
-        self.token, self.hosts, self.page_dir = token, hosts, page_dir
+        self.token, self.fleet, self.page_dir = token, fleet, page_dir
         self.names = {f"{name}:{self.server_address[1]}" for name in (ADDRESS, "localhost")}
 
 
@@ -104,6 +123,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._json(200, body)
         except _Refused as exc:
             self._json(exc.status, _error(exc))
+        except NoMachine as exc:
+            self._json(404, _error(exc))
         except NoRoom as exc:
             self._json(409, _error(exc))
         except HubError as exc:
@@ -139,15 +160,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {"proof": proof(self.server.token, query["nonce"])}
         self._check_token()
         if url.path == "/api/state":
-            states = [p.state(all_finished=query.get("finished") == "all") for p in self.server.hosts.values()]
-            return {"hosts": [s["host"] for s in states], "workers": [w for s in states for w in s["workers"]],
-                    "hidden": sum(s["hidden"] for s in states)}
+            return self.server.fleet.state(all_finished=query.get("finished") == "all")
         if url.path == "/api/transcript":
             start = query.get("start")
             if start is not None and not start.isdecimal():
                 raise _Refused(400, "start must be a number")
-            return self._host(query.get("host")).host.transcript(
-                query.get("worker", ""), start=int(start) if start else None, version=query.get("version"))
+            return self.server.fleet.transcript(query.get("host", ""), query.get("worker", ""),
+                                                start=int(start) if start else None, version=query.get("version"))
         raise _Refused(404, "no such address")
 
     def _post(self) -> dict:
@@ -156,17 +175,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if action is None:
             raise _Refused(404, "no such address")
         body = self._body()
-        poller = self._host(body.get("host"))
         try:
-            return action(poller.host, body)
+            answer = action(self.server.fleet, body)
         finally:
-            poller.refresh()
+            self._refresh(body.get("host"))
+        return answer
 
-    def _host(self, name: object) -> Poller:
-        poller = self.server.hosts.get(name) if isinstance(name, str) else None
-        if poller is None:
-            raise _Refused(404, f"no machine {name}")
-        return poller
+    def _refresh(self, host: object) -> None:
+        """The next state shows what the action did; a machine that cannot be reached is not waited for."""
+        poller = self.server.fleet.pollers.get(host) if isinstance(host, str) else None
+        if poller is not None:
+            poller.refresh_within(REFRESH_SECONDS)
 
     def _body(self) -> dict:
         if self.headers.get_content_type() != "application/json":
@@ -199,13 +218,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
 
 
-def make_server(port: int, token: str, hosts: dict[str, Poller], page_dir: Path) -> Server:
-    """The bound server; `hosts` maps a machine name to its poller. Port 0 takes a free one."""
-    return Server(port, token, hosts, page_dir)
+def make_server(port: int, token: str, fleet: Fleet, page_dir: Path) -> Server:
+    """The bound server over the machines of `fleet`. Port 0 takes a free one."""
+    return Server(port, token, fleet, page_dir)
 
 
 def start(config: Config, token: str, page_dir: Path) -> Server:
-    """The bound server over this machine's hub; the caller runs it."""
+    """The bound server over this machine's hub and the machines of `hosts.json`; the caller runs it."""
     os.environ.pop("CLAUDE_PROJECT_DIR", None)  # the project of a worker follows from its folder, not the caller's
-    local = config.local
-    return make_server(config.port, token, {local.name: Poller(local.name, LocalHost(local))}, page_dir)
+    fleet = build(config, Store(console_dir() / "console.db"))
+    server = make_server(config.port, token, fleet, page_dir)
+    fleet.start()
+    return server

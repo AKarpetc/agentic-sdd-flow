@@ -34,9 +34,22 @@ export function age(from, to, t) {
 
 /** What a machine does and still takes, as separate facts. */
 export function hostFacts(host, t, clock) {
+  if (host.online === null) return [t("machineConnecting")];
   if (!host.online) return [t("machineOffline", { time: clock(host.since) })];
   const facts = [t("machineLive", { live: host.live }), t("machineRoom", { slots: host.slots })];
   if (typeof host.memory === "number") facts.push(t("machineMemory", { memory: host.memory }));
+  return facts;
+}
+
+/** What came back from a worker of another machine: its branch, or why it is still there. */
+export function branchFacts(collected, t) {
+  if (!collected) return [];
+  if (collected.error) return [t("branchFailed", { reason: collected.error })];
+  const facts = [collected.ref
+    ? t("branchHere", { ref: collected.ref.replace("refs/remotes/", ""), count: collected.commits })
+    : t("branchEmpty")];
+  if (collected.report) facts.push(`${t("report")}: ${collected.report}`);
+  if (collected.dirty) facts.push(t("branchDirty", { count: collected.dirty }));
   return facts;
 }
 

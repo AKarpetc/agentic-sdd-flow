@@ -259,6 +259,11 @@ class LocalHost:
             except FileExistsError:
                 number += 1
 
+    def lock(self, project: str, key: str) -> str:
+        """The lock key of a ticket by the project's config."""
+        orch = self._orchestration(project) if project in self.config.projects else None
+        return f"{(orch or {}).get('lockKind') or 'ticket'}:{key}"
+
     def _root(self, project: str) -> Path:
         return Path(asf_config.find_project_root(str(self.config.projects[project])))
 
@@ -317,12 +322,13 @@ class LocalHost:
                     workers.append({**{k: run[k] for k in (
                         "id", "name", "tool", "key", "card", "project", "branch", "orchestrator", "started_at")},
                         "live": live, "state": session.get("state") or "idle", "status": session.get("status") or ""})
+            last = h.last_id()  # before the messages are read: one that comes in between belongs to the next round
             if after is None:
-                return {"workers": workers, "messages": [], "cursor": h.last_id()}
+                return {"workers": workers, "messages": [], "cursor": last}
             rows = [dict(r) for r in h.db.execute("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?",
                                                   (after, SYNC_MESSAGES))]
             said = [m for m in rows if m["sender"] in latest or (m["sender"] == SYSTEM and m["recipient"] not in latest)]
-            return {"workers": workers, "messages": said, "cursor": rows[-1]["id"] if rows else h.last_id()}
+            return {"workers": workers, "messages": said, "cursor": rows[-1]["id"] if rows else last}
 
     def post(self, sender: str, to: str, text: str, kind: str = "update", ref: str = "", mode: str = "queue",
              project: str = "") -> dict:

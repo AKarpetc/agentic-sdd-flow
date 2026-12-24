@@ -10,6 +10,7 @@ import os
 import secrets
 import sys
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 
 from . import ConsoleError, core, hosts, launchd
@@ -17,6 +18,7 @@ from .proof import proof
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 ADDRESS = "127.0.0.1"
+ANSWER_SECONDS = 700  # fetching a big branch
 
 
 def token() -> str:
@@ -110,6 +112,95 @@ def _open(args: argparse.Namespace) -> None:
         raise ConsoleError("no browser to open: asf-console open --print shows the address")
 
 
+def _ask(path: str, body: dict | None = None) -> dict:
+    """One question to the running service; its refusal becomes the command's error."""
+    port, secret = hosts.load().port, token()
+    try:
+        if not _is_console(port, secret):
+            raise ConsoleError(f"the program on port {port} is not this console")
+        conn = http.client.HTTPConnection(ADDRESS, port, timeout=ANSWER_SECONDS)
+        try:
+            conn.request("POST" if body is not None else "GET", path,
+                         body=json.dumps(body) if body is not None else None,
+                         headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"})
+            response = conn.getresponse()
+            answer = json.loads(response.read())
+        finally:
+            conn.close()
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise ConsoleError(f"the console service on port {port} does not answer ({exc}): start it with "
+                           "asf-console install, or asf-console run in a terminal") from exc
+    if response.status != 200:
+        raise ConsoleError(answer.get("error") or f"status {response.status}")
+    return answer
+
+
+def _by(args: argparse.Namespace) -> str:
+    """The name to act under: a hub session acts only as itself."""
+    session = os.environ.get("ASF_HUB_SESSION")
+    if session and args.as_ != session:
+        raise ConsoleError(f'this shell belongs to hub session "{session}": use --as {session}, not --as {args.as_}')
+    return args.as_
+
+
+def _show(args: argparse.Namespace, answer: dict, text: str) -> None:
+    print(json.dumps(answer, ensure_ascii=False) if args.json else text)
+
+
+def _dispatch(args: argparse.Namespace) -> None:
+    try:
+        brief = Path(args.brief).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConsoleError(f"no brief: {exc}") from exc
+    body = {"as": _by(args), "host": args.host, "project": args.project, "key": args.key, "brief": brief,
+            "tool": args.tool, "reuse": args.reuse}
+    body.update({name: value for name, value in (("model", args.model), ("base", args.base)) if value})
+    out = _ask("/api/dispatch", body)
+    _show(args, out, f"launched {out['name']} on {out['host']}")
+
+
+def _tell(args: argparse.Namespace) -> None:
+    out = _ask("/api/tell", {"as": _by(args), "worker": args.worker, "text": " ".join(args.text), "now": args.now})
+    _show(args, out, f"{args.worker} goes on with it" if out["how"] == "resume" else
+          f"{args.worker} reads it at its next tool call")
+
+
+def _stop(args: argparse.Namespace) -> None:
+    out = _ask("/api/stop", {"as": _by(args), "worker": args.worker})
+    _show(args, out, f"stopped {args.worker}")
+
+
+def _collect(args: argparse.Namespace) -> None:
+    out = _ask("/api/collect", {"worker": args.worker})
+    parts = [f"{out['ref']}, {out['commits']} commits" if out["ref"] else "no commits"]
+    parts += [f"report {out['report']}"] if out["report"] else []
+    parts += [f"{out['dirty']} uncommitted files stay there"] if out["dirty"] else []
+    _show(args, out, "; ".join(parts))
+
+
+def _team(args: argparse.Namespace) -> None:
+    out = _ask("/api/state" + ("?finished=all" if args.all else ""))
+    lines = []
+    for host in out["hosts"]:
+        facts = f"{host['live']} working, room for {host['slots']} more" if host["online"] else \
+            "connecting" if host["online"] is None else f"no connection since {host['since']}: {host['error']}"
+        lines.append(f"{host['name']}: {facts}")
+    lines += [f"{w['name']} ({w['host']}) {w['card']} - {w['state']}: {w['text']}" for w in out["workers"]]
+    _show(args, out, "\n".join(lines))
+
+
+def _check_hosts(args: argparse.Namespace) -> None:
+    """Asks every machine itself, without the service, what keeps it from taking workers."""
+    config = hosts.load()
+    versions = {"core": core.load(PLUGIN_ROOT), "console": _version()}
+    from . import checkup  # needs the core on the import path
+
+    found = checkup.run(config, versions)
+    _show(args, found, "\n".join(f"{name}: {'; '.join(lines) if lines else 'ready'}" for name, lines in found.items()))
+    if any(found.values()):
+        raise ConsoleError("some machines are not ready")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="asf-console", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -122,7 +213,41 @@ def _parser() -> argparse.ArgumentParser:
     c.set_defaults(run=_open)
     commands.add_parser("agent", help="answer the console of another computer over stdin and stdout"
                         ).set_defaults(run=_agent)
+    _add_worker_commands(commands)
     return parser
+
+
+def _add_worker_commands(commands: argparse._SubParsersAction) -> None:
+    """Commands an orchestrator uses; they go through the running service."""
+    def add(name: str, run: Callable[[argparse.Namespace], None], text: str, acts: bool = True) -> argparse.ArgumentParser:
+        c = commands.add_parser(name, help=text)
+        c.add_argument("--json", action="store_true", help="print the whole answer")
+        if acts:
+            c.add_argument("--as", dest="as_", required=True, metavar="NAME", help="your hub session")
+        c.set_defaults(run=run)
+        return c
+
+    c = add("dispatch", _dispatch, "launch a worker on one of the machines")
+    c.add_argument("--host", default="auto", help="a machine of hosts.json, or auto: where most workers still fit")
+    c.add_argument("--tool", default="claude", choices=hosts.TOOLS)
+    c.add_argument("--project", required=True, help="the project's name in hosts.json")
+    c.add_argument("--key", required=True, help="the ticket, e.g. ABC-123")
+    c.add_argument("--brief", required=True, metavar="FILE")
+    c.add_argument("--model")
+    c.add_argument("--base", help="what the branch starts from (default: HEAD of this machine's clone)")
+    c.add_argument("--reuse", action="store_true", help="go on in a branch and folder that are already on that machine")
+    c = add("tell", _tell, "write to a worker on any machine; a finished one goes on")
+    c.add_argument("worker")
+    c.add_argument("text", nargs="+")
+    c.add_argument("--now", action="store_true", help="interrupt its current step (owner only)")
+    add("stop", _stop, "stop a worker on any machine").add_argument("worker")
+    add("collect", _collect, "fetch a worker's branch and report from its machine", acts=False).add_argument("worker")
+    add("team", _team, "the machines and their workers", acts=False).add_argument("--all", action="store_true",
+                                                                                   help="older workers too")
+    c = commands.add_parser("hosts", help="the machines of hosts.json").add_subparsers(dest="what", required=True)
+    c = c.add_parser("check", help="what keeps each machine from taking workers")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(run=_check_hosts)
 
 
 def main(argv: list[str] | None = None) -> int:

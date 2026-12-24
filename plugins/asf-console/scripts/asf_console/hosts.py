@@ -117,6 +117,12 @@ def load() -> Config:
     return Config(home, port, tuple(_host(name, value, name == home) for name, value in raw["hosts"].items()))
 
 
+def git_remote_clash(config: Config, remotes: dict[str, list[str]]) -> list[str]:
+    """Machines named like a git remote of a project: their branches would land among the remote's."""
+    return [f'{project}: a git remote is called "{host.name}" too, rename the machine'
+            for project, names in remotes.items() for host in config.others if host.name in names]
+
+
 def write_default() -> Path:
     """Creates hosts.json with this machine and no projects, unless the file exists; returns its path."""
     path = _path()

@@ -125,3 +125,4 @@ dialog p { margin-bottom: 12px; }
   textarea, input, select { font-size: 16px; }
   #launch-fields { grid-template-columns: 1fr; }
 }
+.branch span::after { content: " · "; }

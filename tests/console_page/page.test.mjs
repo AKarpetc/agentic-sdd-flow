@@ -19,16 +19,16 @@ describe("answers that come late", { concurrency: true }, () => {
       answer: (path, body) => (path === "/api/stop" && body.worker === "A" ? slow.promise : undefined),
     });
     await page.click(".head .stop");
-    await page.click("#stop-yes");
+    await page.click("#ask-yes");
     await show("B");
     await page.click(".head .stop");
-    assert.equal(await page.isEnabled("#stop-yes"), true);
+    assert.equal(await page.isEnabled("#ask-yes"), true);
     slow.open({ error: "A could not be stopped" });
     await page.waitForTimeout(150);
-    assert.equal(await page.textContent("#stop-title"), "Stop B?");
-    assert.equal(await page.isVisible("#stop-dialog"), true);
-    assert.ok(!(await page.textContent("#stop-dialog")).includes("A could not"));
-    await page.click("#stop-dialog .cancel");
+    assert.equal(await page.textContent("#ask-title"), "Stop B?");
+    assert.equal(await page.isVisible("#ask-dialog"), true);
+    assert.ok(!(await page.textContent("#ask-dialog")).includes("A could not"));
+    await page.click("#ask-dialog .cancel");
     await show("A");
     assert.equal(await page.textContent(".composer .error"), "A could not be stopped");
   });
@@ -233,6 +233,62 @@ describe("focus and width", { concurrency: true }, () => {
     }, selector);
     assert.equal(await over(""), 0);
     await page.click(".head .stop");
-    assert.equal(await over("#stop-dialog"), 0);
+    assert.equal(await over("#ask-dialog"), 0);
+  });
+});
+
+describe("other machines", () => {
+  const pc = (over = {}) => ({
+    name: "pc", online: true, live: 1, slots: 2, memory: 40, projects: ["acme", "shop"], tools: ["claude"], error: "", ...over,
+  });
+  const far = (over = {}) => worker("F", { host: "pc", collected: null, locked: "ticket:F", ...over });
+  const openFar = async (page) => {
+    await page.click('.worker:has-text("F")');
+    await page.waitForSelector(".head .branch");
+  };
+
+  it("fetches the branch of a worker there and shows what came", async (t) => {
+    const { page, service } = await open(t, { workers: [far()], others: [pc()] });
+    await openFar(page);
+    await page.click('.head [data-key="collect"]');
+    assert.deepEqual(service.posts("/api/collect")[0].body, { host: "pc", worker: "F" });
+    service.workers = [far({ collected: { ref: "refs/remotes/pc/feature/F", commits: 3, dirty: 2, report: "/r.md", error: "" } })];
+    await page.waitForSelector('.branch:has-text("pc/feature/F, commits: 3")');
+    assert.match(await page.textContent(".branch"), /files left there: 2/);
+  });
+
+  it("offers to free a ticket only while the machine is away, after a question", async (t) => {
+    const { page, service } = await open(t, { workers: [far()], others: [pc()] });
+    await openFar(page);
+    assert.equal(await page.locator('[data-key="unlock"]').count(), 0);
+    service.others = [pc({ online: false, since: new Date().toISOString(), error: "no route" })];
+    await page.click('[data-key="unlock"]');
+    assert.equal(service.posts("/api/unlock").length, 0);
+    assert.match(await page.textContent("#ask-text"), /pc does not answer/);
+    await page.click("#ask-yes");
+    await page.waitForFunction(() => !document.querySelector("#ask-dialog").open);
+    assert.equal(service.posts("/api/unlock").length, 1);
+    assert.equal(await page.isDisabled(send), true);
+  });
+
+  it("launches where there is room and opens the worker on the machine that took it", async (t) => {
+    const { page, service } = await open(t, {
+      workers: [worker("A"), far()], others: [pc()],
+      answer: (path) => (path === "/api/dispatch" ? { host: "pc", name: "F" } : undefined),
+    });
+    await page.click("#launch");
+    assert.equal(await page.inputValue('[name="host"]'), "auto");
+    await page.selectOption('[name="project"]', "shop");
+    await page.fill('[name="key"]', "F");
+    await page.fill('[name="brief"]', "Do it");
+    await page.click("#launch-yes");
+    await page.waitForFunction(() => location.hash.includes("host=pc"));
+    assert.equal(service.posts("/api/dispatch")[0].body.host, "auto");
+  });
+
+  it("shows a machine that is not reached yet without calling it lost", async (t) => {
+    const { page } = await open(t, { workers: [worker("A")], others: [{ name: "pc2", online: null, since: null, error: "" }] });
+    assert.match(await page.textContent('[data-key="host pc2"]'), /connecting/);
+    assert.equal(await page.locator(".machine.offline").count(), 0);
   });
 });

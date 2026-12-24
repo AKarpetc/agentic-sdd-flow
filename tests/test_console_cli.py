@@ -18,6 +18,7 @@ from unittest.mock import patch
 import _paths
 
 from asf_console import cli, hosts, launchd, service
+from asf_console.fleet import Fleet
 
 
 class Base(unittest.TestCase):
@@ -65,7 +66,7 @@ class CommandTest(Base):
                     self.assertIn("worker", err)
 
     def serve(self, token: str) -> int:
-        server = service.make_server(0, token, {}, self.dir)
+        server = service.make_server(0, token, Fleet("mac", {}), self.dir)
         self.addCleanup(server.server_close)
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.shutdown)

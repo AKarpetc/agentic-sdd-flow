@@ -27,9 +27,9 @@ export function gate() {
 }
 
 /** Starts a service and a page on it; `answer(path, body, query)` may return a promise, an `{error}` or nothing. */
-export async function open(t, { workers, events = {}, hidden = [], width = 1200, height = 700, at = null, answer = () => {} }) {
+export async function open(t, { workers, events = {}, hidden = [], others = [], width = 1200, height = 700, at = null, answer = () => {} }) {
   const service = {
-    workers, events, hidden, answer, log: [],
+    workers, events, hidden, others, answer, log: [],
     host: { name: "mac", online: true, live: 1, slots: 1, memory: 50, projects: ["acme"], tools: ["claude"], error: "" },
     posts: (path) => service.log.filter((one) => one.path === path),
   };
@@ -47,13 +47,13 @@ export async function open(t, { workers, events = {}, hidden = [], width = 1200,
     service.log.push({ path: url.pathname, body, query: url.searchParams });
     const given = await service.answer(url.pathname, body, url.searchParams);
     const out = given ?? ({ "/api/state": state, "/api/transcript": transcript }[url.pathname]?.(url.searchParams)
-      ?? { how: "message", name: "NEW" });
+      ?? { how: "message", name: "NEW", host: "mac" });
     response.writeHead(out.error ? 400 : 200, { "Content-Type": "application/json" });
     return response.end(JSON.stringify(out));
   });
   const state = (query) => {
     const all = query.get("finished") === "all";
-    return { hosts: [service.host], workers: all ? [...service.workers, ...service.hidden] : service.workers,
+    return { hosts: [service.host, ...service.others], workers: all ? [...service.workers, ...service.hidden] : service.workers,
       hidden: all ? 0 : service.hidden.length };
   };
   const transcript = (query) => {
