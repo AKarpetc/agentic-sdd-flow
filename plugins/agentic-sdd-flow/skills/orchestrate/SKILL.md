@@ -153,6 +153,22 @@ mention anything stuck, re-arm.
 - Stop a worker → `asf-hub stop <worker> --as <orch>`.
 - The user wants to watch → `asf-hub ui` in the background; give them the address it prints.
 
+## Workers on other machines
+
+Only when `asf-console team --json` answers and names more than one machine; otherwise skip this section. A Claude key
+can then run elsewhere:
+
+- Room: `asf-console team` shows it for every machine; count it in step 3.
+- Launch: `asf-console dispatch --as <orch> --project <name in hosts.json> --key <KEY> --brief <brief.md>` picks the
+  machine; `--host <name>` names one. The base commit must be on `origin`: when it refuses, give `--base` a pushed one or
+  tell the user, never push yourself. Antigravity keys stay on this machine.
+- The brief must not lean on files of this machine: put what the worker needs into its text.
+- Messages come into this hub as usual, marked `[<machine>#<n>]`. Answer, fix and stop with `asf-console tell` and
+  `asf-console stop` instead of the `asf-hub` ones, which know only this machine.
+- `done` names the branch and the report brought here. Review `refs/remotes/<machine>/<branch>` in a worktree of its own
+  (`git worktree add --detach`); after a fix round the branch comes again. "Still on <machine>" → `asf-console collect
+  <worker>`, and if it fails again, tell the user why.
+
 ## 8. Finish
 
 When every key is done or parked, show one table: key, worker, branch, commits

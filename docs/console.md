@@ -1,12 +1,12 @@
 # Worker console
 
-`asf-console` is a local web page over the session hub: every worker the hub launched on this machine, what it is
-doing, its whole conversation, and the owner's actions on it. Russian: [console.ru.md](console.ru.md).
+`asf-console` is a local web page over the session hub: every worker the hub launched on this machine and on
+any number of others reached over ssh, what it is doing, its whole conversation, and the owner's actions on it. Russian: [console.ru.md](console.ru.md).
 
 ## Start
 
 ```
-claude plugin install asf-console@agentic-sdd-flow      # needs the core 0.13.0 or newer
+claude plugin install asf-console@agentic-sdd-flow      # needs the core 0.14.0 or newer
 asf-console install                                     # macOS: starts the service now and at every login
 asf-console open                                        # opens the page
 ```
@@ -20,6 +20,14 @@ into a folder on yours. On Linux keep `asf-console run` alive yourself.
 | `asf-console install` | writes the launchd agent `com.agentic-sdd-flow.console` and starts it; again: restarts it |
 | `asf-console uninstall` | stops the service; the settings stay |
 | `asf-console open [--print]` | opens the page, or prints its address with the token |
+| `asf-console hosts check` | asks every machine of `hosts.json` what keeps it from taking workers |
+| `asf-console dispatch --as NAME --project P --key KEY --brief FILE [--host auto\|NAME] [--model M] [--base REF] [--reuse]` | launches a worker on one of the machines |
+| `asf-console tell WORKER --as NAME [--now] TEXT` | writes to a worker on any machine; a finished one goes on |
+| `asf-console stop WORKER --as NAME` | stops a worker on any machine |
+| `asf-console collect WORKER` | fetches a worker's branch and report again |
+| `asf-console team [--all]` | the machines and their workers |
+
+The last five go through the running service and take `--json`.
 
 The service keeps the `PATH` that `install` was called with, so call it where `claude` and `git` are found. Workers do
 not depend on the service: they go on while it is stopped or restarted.
@@ -60,6 +68,8 @@ Everything on the page is done as `owner`, so a worker takes it as the owner's w
 | `hosts.json` | this machine's name, the port and the projects the page can launch workers in |
 | `token` | the page's permanent token, readable by you only |
 | `console.log` | the service's output |
+| `console.db` | tickets, mail and branches of workers on other machines |
+| `agent.db` | on another machine: the requests it has answered |
 
 ```json
 {
@@ -76,6 +86,43 @@ Everything on the page is done as `owner`, so a worker takes it as the owner's w
 
 A machine's name is up to 16 lowercase letters, digits and `-`. `port` and `tools` may be left out. After a change run
 `asf-console install` again.
+
+## Other machines
+
+Each machine has its own hub: a worker there goes on while the connection is down or this machine sleeps. The service
+holds one ssh connection to each and speaks to the `asf-console` installed there; no port is opened.
+
+```json
+"pc": {
+  "ssh": ["ssh", "-i", "~/.ssh/pc_key", "user@pc"],
+  "shell": "MSYS_NO_PATHCONV=1 exec wsl.exe -d Ubuntu-24.04 -u user --",
+  "projects": { "acme-api": "/home/user/src/acme-api" }
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `ssh` | the command that connects without a password prompt |
+| `shell` | what the login shell runs under; for WSL as above, for Linux and macOS leave it out |
+| `projects` | the clones there; only these projects can be launched there |
+| `agent` | the command that starts the console there; without it the installed plugin is found |
+
+On the machine: install the plugins, sign in to Claude, clone the projects and give them an `orchestration` block. Only
+Claude workers run there: nobody would answer the permission requests of Antigravity. `asf-console hosts check` names
+what is missing. A machine's name must not be that of a git remote of a project.
+
+- **Launch.** `auto` takes the machine with the most room, this one last. The worker starts from the commit of the clone
+  here, which must be on `origin`, or from `--base`. Its brief gets a section about the other computer; `.env` files are
+  not copied. A branch or folder of the ticket that is already there refuses the launch, unless `--reuse`.
+- **Ticket.** This hub holds the ticket's lock while the worker runs there, also while the machine is unreachable. "Free
+  the ticket" on the page gives it up.
+- **Mail.** Messages of the workers there come into this hub marked `[pc#123]`, with their state; messages to them go
+  there. Nobody there can write as the owner or as a worker of this machine.
+- **Branch.** On `done` the branch arrives as `refs/remotes/pc/<branch>` of the clone here and the report as
+  `report-pc.md` beside the brief; nothing is pushed. The message says how many uncommitted files stay there. When it
+  fails, the message says why and "Fetch the branch" tries again.
+- **Lost connection.** The service tries again after 5 seconds, then less often, up to a minute. The page keeps the last
+  known state and switches the actions off. An action cut off midway is repeated under the same number and done once.
 
 ## Access
 

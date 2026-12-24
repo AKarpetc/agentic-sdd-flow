@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import plistlib
 import socket
@@ -19,6 +20,7 @@ import _paths
 
 from asf_console import cli, hosts, launchd, service
 from asf_console.fleet import Fleet
+from asf_hub.store import HubError
 
 
 class Base(unittest.TestCase):
@@ -136,6 +138,89 @@ class CommandTest(Base):
         finally:
             proc.terminate()
             proc.communicate(timeout=10)
+
+
+class FakeFleet:
+    """Records what the commands asked of the service."""
+    pollers: dict = {}
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.answer: object = {}
+
+    def __getattr__(self, name: str):
+        def call(*args, **kw):
+            self.calls.append((name, args, kw))
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+        return call
+
+
+class WorkerCommandTest(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("ASF_HUB_SESSION", None)
+        self.fleet = FakeFleet()
+        server = service.make_server(0, cli.token(), self.fleet, self.dir)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+        path = hosts.write_default()
+        path.write_text(path.read_text().replace("{", f'{{"port": {server.server_address[1]},', 1))
+
+    def test_dispatch_sends_the_brief_and_says_where_the_worker_is(self):
+        brief = self.dir / "brief.md"
+        brief.write_text("Add paging")
+        self.fleet.answer = {"host": "pc", "name": "w-pc"}
+        code, out, err = self.main("dispatch", "--as", "orch", "--project", "acme", "--key", "A-1", "--brief", str(brief),
+                                   "--base", "origin/main")
+        self.assertEqual((code, out, err), (0, "launched w-pc on pc\n", ""))
+        self.assertEqual(self.fleet.calls, [("dispatch", ("auto", "acme", "A-1", "Add paging", "claude"), {
+            "model": None, "by": "orch", "base": "origin/main", "reuse": False})])
+
+    def test_tell_joins_its_words_and_leaves_the_machine_to_the_service(self):
+        self.fleet.answer = {"how": "resume"}
+        self.assertEqual(self.main("tell", "w-pc", "--as", "orch", "fix", "it")[:2], (0, "w-pc goes on with it\n"))
+        self.assertEqual(self.fleet.calls, [("tell", (), {"host": None, "worker": "w-pc", "text": "fix it", "now": False,
+                                                          "by": "orch"})])
+
+    def test_a_session_acts_only_under_its_own_name(self):
+        with patch.dict(os.environ, {"ASF_HUB_SESSION": "orch"}):
+            code, _, err = self.main("stop", "w-pc", "--as", "owner")
+        self.assertEqual((code, self.fleet.calls), (1, []))
+        self.assertIn("--as orch", err)
+
+    def test_a_refusal_is_one_line_and_a_missing_service_says_how_to_start_it(self):
+        self.fleet.answer = HubError("w-pc is not running")
+        code, _, err = self.main("stop", "w-pc", "--as", "orch")
+        self.assertEqual((code, err), (1, "asf-console: w-pc is not running\n"))
+        path = hosts.console_dir() / "hosts.json"
+        path.write_text('{"port": 1025, "home": "mac", "hosts": {"mac": {}}}')
+        self.assertIn("asf-console install", self.main("team")[2])
+
+    def test_team_names_every_machine_and_worker(self):
+        self.fleet.answer = {"hidden": 0, "workers": [{"name": "w-pc", "host": "pc", "card": "A-1", "state": "waiting",
+                                                       "text": "Which size?"}],
+                             "hosts": [{"name": "mac", "online": True, "live": 1, "slots": 2},
+                                       {"name": "pc", "online": False, "since": "14:05", "error": "no route"},
+                                       {"name": "pc2", "online": None}]}
+        self.assertEqual(self.main("team")[1].splitlines(), [
+            "mac: 1 working, room for 2 more", "pc: no connection since 14:05: no route", "pc2: connecting",
+            "w-pc (pc) A-1 - waiting: Which size?"])
+
+
+class HostsCheckTest(Base):
+    def test_every_machine_answers_with_what_it_lacks(self):
+        (self.dir / "console").mkdir()
+        (self.dir / "console" / "hosts.json").write_text(json.dumps({"home": "mac", "hosts": {
+            "mac": {"projects": {"acme": str(self.dir / "nowhere")}, "tools": ["claude"]},
+            "pc": {"ssh": ["false"], "projects": {}}}}))
+        code, out, _ = self.main("hosts", "check", "--json")
+        found = json.loads(out)
+        self.assertEqual((code, set(found)), (1, {"mac", "pc"}))
+        self.assertIn("not a git repository", " ".join(found["mac"]))
+        self.assertIn("connection to pc ended", found["pc"][0])
 
 
 class LaunchdTest(Base):

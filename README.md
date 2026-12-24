@@ -9,7 +9,7 @@ Spec-driven agentic development flow as a Claude Code marketplace of six plugins
 | `asf-typescript` (`plugins/asf-typescript/`) | TypeScript and JavaScript: conventions for Workers, React and Forge, an ESLint write gate, typescript-language-server navigation, reviewer and tests-writer agents, the `ts-feature` entry point |
 | `asf-swift` (`plugins/asf-swift/`) | Swift: conventions for XcodeGen iOS apps and SwiftPM packages, a syntax and lint write gate, sourcekit-lsp navigation, reviewer and tests-writer agents, the `swift-feature` entry point and the `ios-*` build, run, debug, e2e and screenshot skills |
 | `asf-python` (`plugins/asf-python/`) | Python: conventions for packages, CLIs and scripts, a ruff write gate, pyright navigation, reviewer and tests-writer agents, the `py-feature` entry point |
-| `asf-console` (`plugins/asf-console/`) | a local web page over the session hub: the workers it launched, their conversations, and answering, stopping and launching them ([docs/console.md](docs/console.md)) |
+| `asf-console` (`plugins/asf-console/`) | a local web page over the session hubs of this machine and of others over ssh: the workers they launched, their conversations, and answering, stopping and launching them ([docs/console.md](docs/console.md)) |
 
 Each pack and the console depend on the core: installing one installs both. The TypeScript, Swift and Python packs' write gates are advisory: they report a violation and do not reject the write.
 
