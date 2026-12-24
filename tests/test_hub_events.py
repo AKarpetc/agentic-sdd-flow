@@ -142,6 +142,35 @@ class ReadTest(unittest.TestCase):
         self.assertNotIn("abcdefgh12345", e["text"])
 
 
+class FullTextTest(unittest.TestCase):
+    def full(self, text: str, limit: int | None = None) -> str:
+        path = write([assistant("m9", "r9", {"type": "text", "text": text})])
+        self.addCleanup(path.unlink)
+        [e] = [e for e in events.read(path, full=True) if e["kind"] == "message"]
+        return e["text"]
+
+    def test_full_text_keeps_lines_and_length_and_hides_tokens(self):
+        text = "First line\n\n    code()\n" + "word " * 200 + "\ntoken=abcdefgh12345"
+        got = self.full(text)
+        self.assertTrue(got.startswith("First line\n\n    code()\n"))
+        self.assertGreater(len(got), 1000)
+        self.assertNotIn("abcdefgh12345", got)
+
+    def test_full_text_ends_with_a_mark_where_it_is_cut(self):
+        got = self.full("x y " * 10_000)
+        self.assertEqual(len(got), events.MAX_FULL_TEXT)
+        self.assertTrue(got.endswith("…"))
+
+    def test_streamed_chunks_join_into_one_full_message(self):
+        def chunk(text: str) -> dict:
+            return {"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": {"text": text}}}}
+        path = write([chunk("one\n"), chunk("two")])
+        self.addCleanup(path.unlink)
+        self.assertEqual([e["text"] for e in events.read(path, full=True)], ["one\ntwo"])
+        self.assertEqual([e["text"] for e in events.read(path)], ["one two"])
+
+
 class RobustTest(unittest.TestCase):
     def test_odd_shapes_never_raise(self):
         lines = [

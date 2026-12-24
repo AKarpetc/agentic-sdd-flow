@@ -432,16 +432,32 @@ def plan_dict(p: Plan) -> dict:
     return {k: str(v) if isinstance(v, Path) else v for k, v in asdict(p).items()}
 
 
-def _new_run(h: Hub, run: dict, argv: list) -> int:
-    """Inserts a run in state `starting` with its log at runs/<id>.log and returns its id."""
-    cur = h.db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, branch, report, argv, "
-                       "mode, state, started_at, conversation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bg', "
-                       "'starting', ?, ?)",
-                       (run["name"], run["tool"], run["orchestrator"], run["project"], run["card"], run["key"],
-                        run["cwd"], run["branch"], run["report"], json.dumps(argv, ensure_ascii=False), _now(h),
-                        run.get("conversation")))
-    run_id = int(cur.lastrowid or 0)
-    h.db.execute("UPDATE runs SET log = ? WHERE id = ?", (str(logs_dir() / f"{run_id}.log"), run_id))
+def live_run(h: Hub, name: str, exclude: int | None = None) -> dict | None:
+    """The worker's latest run that works or is still starting, except `exclude`."""
+    rows = h.db.execute("SELECT * FROM runs WHERE name = ? AND state IN (?, ?) ORDER BY id DESC",
+                        (name, *ALIVE_STATES)).fetchall()
+    return next((run for run in map(dict, rows) if run["id"] != exclude and (_alive(run) or not _lost(h, run))), None)
+
+
+def _check_single(h: Hub, name: str, exclude: int | None = None) -> None:
+    run = live_run(h, name, exclude)
+    if run:
+        raise HubError(f"{name} is already running (run #{run['id']}): message it with tell or stop it first")
+
+
+def _new_run(h: Hub, run: dict, argv: list, replaces: int | None = None) -> int:
+    """Inserts a run in state `starting` with its log at runs/<id>.log and returns its id; refuses a second live run
+    of the same worker, `replaces` aside."""
+    with h._tx() as db:
+        _check_single(h, run["name"], replaces)
+        cur = db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, branch, report, argv, "
+                         "mode, state, started_at, conversation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bg', "
+                         "'starting', ?, ?)",
+                         (run["name"], run["tool"], run["orchestrator"], run["project"], run["card"], run["key"],
+                          run["cwd"], run["branch"], run["report"], json.dumps(argv, ensure_ascii=False), _now(h),
+                          run.get("conversation")))
+        run_id = int(cur.lastrowid or 0)
+        db.execute("UPDATE runs SET log = ? WHERE id = ?", (str(logs_dir() / f"{run_id}.log"), run_id))
     return run_id
 
 
@@ -497,6 +513,7 @@ def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawn
     only returns the plan; `replaces` is the run a relay successor takes over from."""
     if dry_run:
         return preview(p)
+    _check_single(h, p.name, replaces)
     check_room(h, p.limits, replaces, probe, ignore_resources)
     argv = preview(p)["argv"]
     h.claim(p.name, p.lock, CLAIM_TTL, f"worker of {p.orchestrator}")
@@ -512,7 +529,7 @@ def dispatch(h: Hub, p: Plan, runner: Runner = subprocess_runner, spawner: Spawn
     p.report.parent.mkdir(parents=True, exist_ok=True)
     run_id = _new_run(h, {"name": p.name, "tool": p.tool, "orchestrator": p.orchestrator, "project": p.project,
                           "card": p.key, "key": p.lock, "cwd": str(p.cwd), "branch": p.branch,
-                          "report": str(p.report)}, argv)
+                          "report": str(p.report)}, argv, replaces)
     _spawn(h, run_id, p.name, p.lock, spawner)
     where = f"{p.cwd}" + (f" ({p.branch})" if p.branch else "")
     h.post(p.orchestrator, f"launched {p.name} ({p.tool}): {p.key} in {where}", project=p.project, ref=p.key)
@@ -880,7 +897,7 @@ def tell(h: Hub, name: str, orchestrator: str, text: str, spawner: Spawner = det
     run = last_run(h, name)
     if orchestrator not in (run["orchestrator"], OWNER) and (h.session(orchestrator) or {}).get("tool") != "human":
         raise HubError(f"{run['name']} was launched by {run['orchestrator']}; only it or the owner instructs it")
-    if _alive(run):
+    if live_run(h, run["name"]):
         m = h.post(orchestrator, text, to=run["name"], project=run["project"], kind="request", ref=run["card"],
                    mode="interrupt" if now else "steer")
         return {"how": "message", "message": m}

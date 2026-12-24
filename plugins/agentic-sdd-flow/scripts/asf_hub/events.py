@@ -7,9 +7,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .redact import mask
+from .redact import mask, scrub
 
 MAX_TEXT = 300
+MAX_FULL_TEXT = 20_000
 ACTIONS = ("command", "edit", "tool", "subagent", "permission")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 READ_TOOLS = ("Read", "Grep", "Glob")
@@ -23,8 +24,16 @@ ACP_USAGE = {"input": "inputTokens", "output": "outputTokens", "cacheRead": "cac
 
 def _event(kind: str, text: object, at: object = None, tool: str = "", path: str = "", id_: str = "") -> dict:
     at = str(at)[:-1] + "+00:00" if isinstance(at, str) and at.endswith("Z") else at
-    return {"at": at or None, "kind": kind, "text": mask(" ".join(str(text or "").split()), MAX_TEXT),
-            "tool": tool, "path": path, "id": id_}
+    return {"at": at or None, "kind": kind, "text": str(text or ""), "tool": tool, "path": path, "id": id_}
+
+
+def _short(text: str) -> str:
+    return mask(" ".join(text.split()), MAX_TEXT)
+
+
+def _full(text: str) -> str:
+    text = scrub(text).strip()
+    return text if len(text) <= MAX_FULL_TEXT else text[:MAX_FULL_TEXT - 1] + "…"
 
 
 def _dict(value: object) -> dict:
@@ -103,7 +112,7 @@ def _read_claude(entries: list[dict]) -> list[dict]:
             elif isinstance(content, list):
                 texts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
                 if texts:
-                    out.append(_event("prompt", " ".join(str(t) for t in texts), at))
+                    out.append(_event("prompt", "\n".join(str(t) for t in texts), at))
         elif kind == "assistant" and isinstance(message, dict):
             key = (message.get("id"), e.get("requestId"))
             if key == (None, None):
@@ -139,7 +148,7 @@ def _read_acp(entries: list[dict]) -> list[dict]:
         if not isinstance(params, dict):
             params = {}
         if method == "session/prompt":
-            text = " ".join(str(p.get("text") or "") for p in params.get("prompt") or [] if isinstance(p, dict))
+            text = "\n".join(str(p.get("text") or "") for p in params.get("prompt") or [] if isinstance(p, dict))
             out.append(_event("prompt", text))
         elif method == "session/request_permission":
             call = params.get("toolCall")
@@ -155,10 +164,9 @@ def _read_acp(entries: list[dict]) -> list[dict]:
                 mid = str(update.get("messageId") or len(out))
                 piece = str(_dict(update.get("content")).get("text") or "")
                 if mid in chunks:
-                    chunks[mid]["raw"] += piece
-                    chunks[mid]["text"] = mask(" ".join(chunks[mid]["raw"].split()), MAX_TEXT)
+                    chunks[mid]["text"] += piece
                 else:
-                    chunks[mid] = dict(_event("message", piece), raw=piece)
+                    chunks[mid] = _event("message", piece)
                     out.append(chunks[mid])
             elif kind in ("tool_call", "tool_call_update") and update.get("toolCallId") not in calls:
                 calls.add(update.get("toolCallId"))
@@ -183,19 +191,21 @@ def _read_acp(entries: list[dict]) -> list[dict]:
             out.append(_event("result", e["result"].get("stopReason")))
     if turn:
         out.append(dict(_event("usage", ""), usage=_usage(turn, ACP_USAGE)))
-    for event in out:
-        event.pop("raw", None)
     return out
 
 
-def read(path: Path | str, tail_bytes: int | None = None) -> list[dict]:
+def read(path: Path | str, tail_bytes: int | None = None, full: bool = False) -> list[dict]:
     """The events of a worker log or transcript, in order; an unreadable file has none.
 
-    `tail_bytes` reads only the end of a big log (the last action, recent tokens)."""
+    `tail_bytes` reads only the end of a big log (the last action, recent tokens); `full` keeps the line breaks and
+    up to MAX_FULL_TEXT characters of each text instead of one short line."""
     entries = _lines(Path(path), tail_bytes)
     if not entries:
         return []
-    return _read_acp(entries) if "jsonrpc" in entries[0] else _read_claude(entries)
+    out = _read_acp(entries) if "jsonrpc" in entries[0] else _read_claude(entries)
+    for event in out:
+        event["text"] = (_full if full else _short)(event["text"])
+    return out
 
 
 def usage_total(events: list[dict]) -> dict:

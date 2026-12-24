@@ -370,6 +370,47 @@ class DispatchTest(Base):
         self.assertFalse(self.plan().cwd.exists())
 
 
+class OneLiveRunTest(Base):
+    def launch(self, **kw) -> dict:
+        return dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(),
+                                 spawner=FakeSpawner(pid=os.getpid()), **kw)
+
+    def rows(self) -> int:
+        return self.hub.db.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+    def test_a_worker_with_a_live_run_is_not_launched_again(self):
+        run = self.launch()
+        lock = self.hub.locks()
+        runner = FakeRunner()
+        with self.assertRaisesRegex(HubError, rf"{WORKER} is already running \(run #{run['id']}\)"):
+            dispatch.dispatch(self.hub, self.plan(), runner=runner, spawner=FakeSpawner())
+        self.assertEqual((self.rows(), self.hub.locks(), runner.calls), (1, lock, []))
+
+    def test_a_run_that_is_still_starting_counts_as_live(self):
+        run = self.launch()
+        self.hub.db.execute("UPDATE runs SET supervisor_pid = NULL WHERE id = ?", (run["id"],))
+        self.assertEqual(dispatch.live_run(self.hub, WORKER)["id"], run["id"])
+        self.clock.tick(minutes=5)
+        self.assertIsNone(dispatch.live_run(self.hub, WORKER))
+
+    def test_a_relay_successor_starts_beside_the_run_it_replaces(self):
+        run = self.launch()
+        self.assertGreater(self.launch(replaces=run["id"])["id"], run["id"])
+
+    def test_the_run_is_checked_again_when_its_row_is_written(self):
+        """Another process may launch the worker between the first check and the insert."""
+        run = self.launch()
+        with patch.object(dispatch, "live_run", side_effect=[None, run]), self.assertRaisesRegex(HubError, "already"):
+            self.launch()
+        self.assertEqual(self.rows(), 1)
+
+    def test_an_instruction_to_a_worker_that_is_starting_is_a_message(self):
+        run = self.launch()
+        self.hub.db.execute("UPDATE runs SET supervisor_pid = NULL WHERE id = ?", (run["id"],))
+        out = dispatch.tell(self.hub, WORKER, ORCH, "use the API", spawner=FakeSpawner())
+        self.assertEqual((out["how"], self.rows()), ("message", 1))
+
+
 class SuperviseTest(Base):
     def start(self, script: str) -> dict:
         run = dispatch.dispatch(self.hub, self.plan(no_worktree=True), runner=FakeRunner(), spawner=FakeSpawner())
