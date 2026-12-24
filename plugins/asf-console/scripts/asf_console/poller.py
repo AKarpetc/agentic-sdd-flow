@@ -10,7 +10,7 @@ from typing import Any
 class Poller:
     """Asks `host.state()` every `interval` seconds until nobody has read it for `idle` seconds."""
 
-    def __init__(self, name: str, host: Any, interval: float = 2.0, idle: float = 60.0):
+    def __init__(self, name: str, host: Any, interval: float = 2.0, idle: float = 10.0):
         self.name, self.host = name, host
         self.interval, self.idle = interval, idle
         self._state: dict = {"host": {"name": name}, "workers": [], "hidden": 0}
@@ -35,8 +35,12 @@ class Poller:
             self.refresh()
         with self._changed:
             self._wake()
+            workers, hidden = self._state["workers"], self._state["hidden"]
+            if self._all and not all_finished:
+                shown = [worker for worker in workers if not worker["old"]]
+                workers, hidden = shown, hidden + len(workers) - len(shown)
             line = {**self._state["host"], "online": self._since is None, "since": self._since, "error": self._error}
-            return {**self._state, "host": line}
+            return {"host": line, "workers": workers, "hidden": hidden}
 
     def refresh(self) -> None:
         """Reads the machine now; after an error the last state stays, marked with the time it began."""

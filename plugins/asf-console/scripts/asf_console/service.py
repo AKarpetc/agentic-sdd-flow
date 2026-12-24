@@ -15,12 +15,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from asf_hub import redact
 from asf_hub.resources import NoRoom
 from asf_hub.store import HubError
 
 from .hosts import Config
 from .local import LocalHost
 from .poller import Poller
+from .proof import proof
 
 ADDRESS = "127.0.0.1"
 MAX_BODY = 256 * 1024
@@ -36,6 +38,10 @@ class _Refused(Exception):
     def __init__(self, status: int, text: str):
         super().__init__(text)
         self.status = status
+
+
+def _error(exc: Exception) -> dict:
+    return {"error": redact.scrub(str(exc)) or type(exc).__name__}
 
 
 def _field(body: dict, name: str, kind: type, default: Any = ...) -> Any:
@@ -97,16 +103,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if body is not None:
                 self._json(200, body)
         except _Refused as exc:
-            self._json(exc.status, {"error": str(exc)})
+            self._json(exc.status, _error(exc))
         except NoRoom as exc:
-            self._json(409, {"error": str(exc)})
+            self._json(409, _error(exc))
         except HubError as exc:
-            self._json(400, {"error": str(exc)})
+            self._json(400, _error(exc))
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except Exception as exc:  # the page shows the reason, the service log keeps the traceback
             traceback.print_exc(file=sys.stderr)
-            self._json(500, {"error": str(exc) or type(exc).__name__})
+            self._json(500, _error(exc))
 
     def _check_site(self) -> None:
         """Refuses a page of another site and a foreign name that resolves to this machine."""
@@ -126,8 +132,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name, kind = FILES[url.path]
             self._send(200, kind, (self.server.page_dir / name).read_bytes())
             return None
-        self._check_token()
         query = {key: values[-1] for key, values in parse_qs(url.query).items()}
+        if url.path == "/api/proof":
+            if not query.get("nonce"):
+                raise _Refused(400, "nonce is missing")
+            return {"proof": proof(self.server.token, query["nonce"])}
+        self._check_token()
         if url.path == "/api/state":
             states = [p.state(all_finished=query.get("finished") == "all") for p in self.server.hosts.values()]
             return {"hosts": [s["host"] for s in states], "workers": [w for s in states for w in s["workers"]],

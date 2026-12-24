@@ -33,7 +33,8 @@ def _check_macos() -> None:
 
 def _plist(plugin_root: Path) -> bytes:
     """Runs from the marketplace checkout when there is one: its path outlives plugin updates."""
-    market = Path.home() / ".claude" / "plugins" / "marketplaces" / "agentic-sdd-flow" / "plugins" / "asf-console"
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    market = claude / "plugins" / "marketplaces" / "agentic-sdd-flow" / "plugins" / "asf-console"
     root = market if market.is_dir() else plugin_root
     log = str(console_dir() / "console.log")
     return plistlib.dumps({

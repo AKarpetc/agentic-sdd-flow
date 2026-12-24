@@ -28,12 +28,16 @@ class FakeHost:
         self.calls: list[tuple] = []
         self.error: Exception | None = None
         self.polls = 0
+        self.rows: list[dict] | None = None
 
     def state(self, all_finished: bool = False) -> dict:
         self.polls += 1
         if self.error:
             raise self.error
-        return {"host": {"name": "mac", "live": self.polls}, "workers": [{"name": "w1", "all": all_finished}],
+        if self.rows is not None:
+            shown = [row for row in self.rows if all_finished or not row["old"]]
+            return {"host": {"name": "mac"}, "workers": shown, "hidden": len(self.rows) - len(shown)}
+        return {"host": {"name": "mac", "live": self.polls}, "workers": [{"name": "w1", "old": False, "all": all_finished}],
                 "hidden": 0 if all_finished else 2}
 
     def __getattr__(self, name: str):
@@ -100,6 +104,15 @@ class PollerTest(unittest.TestCase):
         _, poller = self.poller(interval=60)
         self.assertFalse(poller.state()["workers"][0]["all"])
         self.assertTrue(poller.state(all_finished=True)["workers"][0]["all"])
+
+
+    def test_hiding_the_older_workers_works_at_once(self):
+        host, poller = self.poller(interval=60)
+        host.rows = [{"name": "w1", "old": False}, {"name": "w0", "old": True}]
+        shown = poller.state(all_finished=True)
+        self.assertEqual(([w["name"] for w in shown["workers"]], shown["hidden"]), (["w1", "w0"], 0))
+        shown = poller.state()
+        self.assertEqual(([w["name"] for w in shown["workers"]], shown["hidden"]), (["w1"], 1))
 
 
 class ServiceTest(unittest.TestCase):
@@ -198,6 +211,18 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.ask("POST", "/api/stop", b"host=mac", **{"Content-Type": "text/plain"})[0], 415)
         self.assertEqual(self.ask("POST", "/api/stop", b"x" * (service.MAX_BODY + 1))[0], 413)
         self.assertEqual(self.host.calls, [])
+
+    def test_an_error_carries_no_secret(self):
+        self.host.error = HubError("git: https://bob:hunter2@example.com is gone")
+        status, body = self.ask("POST", "/api/stop", {"host": "mac", "worker": "w1"})
+        self.assertEqual(status, 400)
+        self.assertNotIn("hunter2", body["error"])
+
+    def test_the_service_proves_that_it_has_the_token(self):
+        status, body = self.ask("GET", "/api/proof?nonce=abc", Authorization="")
+        self.assertEqual((status, body), (200, {"proof": service.proof(TOKEN, "abc")}))
+        self.assertNotIn(TOKEN, json.dumps(body))
+        self.assertEqual(self.ask("GET", "/api/proof", Authorization="")[0], 400)
 
     def test_errors_of_the_machine(self):
         for error, status in ((HubError("no runs"), 400), (NoRoom("no room"), 409), (OSError("disk"), 500)):

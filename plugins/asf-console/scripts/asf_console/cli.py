@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import argparse
 import errno
+import hmac
+import http.client
+import json
 import os
 import secrets
-import socket
 import sys
 import webbrowser
 from pathlib import Path
 
 from . import ConsoleError, core, hosts, launchd
+from .proof import proof
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 ADDRESS = "127.0.0.1"
@@ -65,13 +68,30 @@ def _uninstall(_: argparse.Namespace) -> None:
     print(f"stopped and removed {launchd.uninstall()}; settings stay in {hosts.console_dir()}")
 
 
+def _is_console(port: int, secret: str) -> bool:
+    """Whether the program on the port has this console's token; it is asked without being told the token."""
+    nonce = secrets.token_urlsafe(16)
+    conn = http.client.HTTPConnection(ADDRESS, port, timeout=2)
+    try:
+        conn.request("GET", f"/api/proof?nonce={nonce}")
+        given = json.loads(conn.getresponse().read(1000))["proof"]
+    except (http.client.HTTPException, ValueError, KeyError, TypeError, TimeoutError):
+        return False
+    finally:
+        conn.close()
+    return isinstance(given, str) and hmac.compare_digest(given.encode(), proof(secret, nonce).encode())
+
+
 def _open(args: argparse.Namespace) -> None:
     port, secret = hosts.load().port, token()
     try:
-        socket.create_connection((ADDRESS, port), timeout=2).close()
+        ours = _is_console(port, secret)
     except OSError:
         raise ConsoleError(f"nothing listens on port {port}: start the console with asf-console install, "
                            "or asf-console run in a terminal") from None
+    if not ours:
+        raise ConsoleError(f"the program on port {port} is not this console: free the port, or set another one in "
+                           "hosts.json, and run asf-console install again")
     url = f"http://{ADDRESS}:{port}/#token={secret}"
     if args.print:
         print(url)

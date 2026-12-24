@@ -36,7 +36,7 @@ def _when(at: str | None, fallback: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def _brief(run: dict) -> str | None:
+def brief_path(run: dict) -> str | None:
     """The path of the brief named in the run's first prompt."""
     try:
         prompt = next((a for a in json.loads(run["argv"]) if isinstance(a, str) and BRIEF_RE.search(a)), "")
@@ -106,7 +106,7 @@ def collect(runs: list[dict], messages: list[dict]) -> list[dict]:
     names = {run["name"] for run in runs}
     for run in sorted(runs, key=lambda r: r["id"]):
         started = _when(run["started_at"], datetime.min.replace(tzinfo=timezone.utc))
-        brief = _brief(run)
+        brief = brief_path(run)
         if brief and brief not in briefs:
             briefs.add(brief)
             keyed.append((started, _event("task", _task(brief), run["started_at"])))

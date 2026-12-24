@@ -38,12 +38,13 @@ rest.
 | stopped, process is gone | stopped by somebody; or its process vanished, for example after a reboot |
 
 - **Conversation.** The brief, the worker's messages and steps, and its hub messages, in order. A Claude worker's comes
-  from Claude Code's own transcript; an Antigravity worker's from its run log, which has no times, so hub messages
-  stand after the events of their run. The last 200 events load first. Tokens and passwords are shown as `***`.
+  from Claude Code's own transcript; an Antigravity worker's from its run log; in a log written before core 0.13.0 the
+  events have no times, so hub messages stand after the events of their run. The last 200 events load first. Tokens and passwords are shown as `***`.
 - **Send.** A running worker reads the message at its next tool call; "Interrupt its current step" ends its turn. A
   finished worker resumes its conversation, and its orchestrator is told.
 - **Allow, Deny.** Only Antigravity workers ask: Claude workers run in `auto` mode and ask in words.
-- **Stop.** Ends the process. Commits, files and the conversation stay.
+- **Stop.** Ends the process. Commits, files and the conversation stay. Until the process has ended the worker takes no
+  message; `asf-hub stop` again kills it.
 - **Launch a worker.** Writes the brief to `<orchestration.dir>/<ticket>/brief.md` of the project (`brief-2.md` when
   there is one already) and launches the worker under the orchestrator name `owner`. The project needs an
   `orchestration` block in its `.claude/agentic-sdd-flow.json`, as for [`asf-hub dispatch`](orchestrate.md).
@@ -79,8 +80,8 @@ A machine's name is up to 16 lowercase letters, digits and `-`. `port` and `tool
 ## Access
 
 The service listens on `127.0.0.1` only and refuses requests under another host name or from another site. The page's
-files are open; everything else needs the token. `asf-console open` passes it after `#`, which browsers do not send;
-the page keeps it for its own address and takes it out of the address bar. To replace the token delete the file, run
+files are open; everything else needs the token. `asf-console open` first checks that the program on
+the port is this console, then passes the token after `#`, which browsers do not send; the page keeps it for its own address and takes it out of the address bar. To replace the token delete the file, run
 `asf-console install`, then `asf-console open`.
 
 A worker (`ASF_HUB_WORKER=1`) may not use `asf-console`. This guards against mistakes, not malice: a worker runs as the

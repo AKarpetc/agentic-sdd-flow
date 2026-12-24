@@ -164,7 +164,45 @@ class StateTest(Base):
         self.assertEqual(self.row()["action"], {"kind": "command", "text": "npm test"})
 
 
+    def test_secrets_do_not_reach_the_list(self):
+        run = self.running()
+        self.hub.post(WORKER, "Is password = hunter2 right?", to=ORCH, kind="question")
+        permits.ask(self.hub, run, "sqlcmd -S db -P correcthorse")
+        self.assertNotRegex(json.dumps(self.host.state()), "hunter2|correcthorse")
+        self.hub.set_status(WORKER, "blocked", '{"password": "correcthorse"}')
+        self.assertNotIn("correcthorse", json.dumps(self.host.state()))
+
+    def test_a_worker_lost_after_a_long_run_is_shown_from_its_last_sign_of_life(self):
+        run = self.running()
+        self.clock.tick(hours=30)
+        self.hub.set_status(WORKER, "working", "still at it")
+        self.hub.db.execute("UPDATE runs SET pid = 999999999, supervisor_pid = 999999999 WHERE id = ?", (run["id"],))
+        self.assertEqual(self.row()["state"], "lost")
+        self.clock.tick(hours=25)
+        self.assertEqual((self.host.state()["workers"], self.host.state()["hidden"]), ([], 1))
+
+    def test_finished_workers_cost_no_scan_of_all_messages_each(self):
+        for i in range(12):
+            self.end(self.running(f"ABC-{i}"))
+        hub = self.host.hub_factory()
+        self.addCleanup(hub.close)
+        asked: list[str] = []
+        hub.db.set_trace_callback(asked.append)
+        with patch.object(self.host, "hub_factory", lambda: hub), patch.object(hub, "close"):
+            self.host.state()
+        self.assertLess(len([q for q in asked if "FROM messages" in q and "recipient =" not in q]), 4)
+
+
 class ActionTest(Base):
+    def test_answers_carry_no_command_line(self):
+        run = self.running()
+        perm = permits.ask(self.hub, run, "rm -r build")
+        self.assertEqual(self.host.permit(perm["id"], False), {"id": perm["id"], "state": "denied"})
+        self.assertEqual(self.host.tell(WORKER, "Use cursors"), {"how": "message", "name": WORKER})
+        self.end(run)
+        self.assertEqual(self.host.tell(WORKER, "Go on"), {"how": "resume", "name": WORKER})
+        self.assertEqual(self.host.dispatch("acme", "ABC-9", "b", "claude"), {"name": "acme-abc-9-claude"})
+
     def test_a_message_goes_from_the_owner_who_is_a_human(self):
         self.running()
         self.assertEqual(self.host.tell(WORKER, "Use cursors")["how"], "message")
@@ -193,8 +231,8 @@ class ActionTest(Base):
         perm = permits.ask(self.hub, run, "rm -r build")
         self.host.permit(perm["id"], True)
         self.assertEqual(permits.get(self.hub, perm["id"])["decided_by"], "owner")
-        with patch.object(dispatch, "stop", return_value={"state": "stopped"}) as stop:
-            self.host.stop(WORKER)
+        with patch.object(dispatch, "stop", return_value={"name": WORKER, "state": "stopped", "argv": "x"}) as stop:
+            self.assertEqual(self.host.stop(WORKER), {"name": WORKER, "state": "stopped"})
         self.assertEqual(stop.call_args.args[1:], (WORKER, "owner"))
 
 
@@ -203,7 +241,7 @@ class DispatchTest(Base):
         return sorted(str(p.relative_to(self.repo.parent)) for p in self.repo.parent.rglob("brief*.md"))
 
     def test_a_launch_writes_the_brief_beside_the_orchestrators(self):
-        run = self.host.dispatch("acme", "ABC-9", "# Paging\n", "claude", model="opus")
+        run = dispatch.last_run(self.hub, self.host.dispatch("acme", "ABC-9", "# Paging\n", "claude", model="opus")["name"])
         self.assertEqual((run["name"], run["orchestrator"]), ("acme-abc-9-claude", "owner"))
         [path] = self.briefs()
         self.assertEqual(path, "temp/plans/orchestrate/ABC-9/brief.md")
@@ -211,7 +249,7 @@ class DispatchTest(Base):
         self.assertIn("opus", json.loads(run["argv"]))
 
     def test_an_earlier_brief_is_kept(self):
-        self.end(self.host.dispatch("acme", "ABC-9", "first", "claude"))
+        self.end(dispatch.last_run(self.hub, self.host.dispatch("acme", "ABC-9", "first", "claude")["name"]))
         self.host.runner = FakeRunner()
         with self.assertRaises(HubError):  # the worktree of the first launch is still there
             self.host.dispatch("acme", "ABC-9", "second", "claude")
@@ -240,6 +278,13 @@ class DispatchTest(Base):
         with patch.dict(os.environ, {"ASF_HUB_RESOURCES": "on"}), self.assertRaises(NoRoom):
             self.host.dispatch("acme", "ABC-9", "b", "claude")
         self.assertFalse((self.repo.parent / "temp" / "plans" / "orchestrate" / "ABC-9").exists())
+
+
+    def test_a_brief_whose_run_exists_is_kept(self):
+        self.spawner.error = OSError("no python")
+        with self.assertRaisesRegex(HubError, "no python"):
+            self.host.dispatch("acme", "ABC-9", "b", "claude")
+        self.assertEqual(self.briefs(), ["temp/plans/orchestrate/ABC-9/brief.md"])
 
 
 class TranscriptTest(Base):

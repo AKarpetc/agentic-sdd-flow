@@ -140,6 +140,16 @@ class LogTest(Base):
                                                ("hub_in", "more")])
         self.assertIsNone(got[1]["at"])
 
+    def test_a_log_with_times_stands_between_the_hub_messages(self):
+        self.lines(self.dir / "1.log", [
+            {"at": "2026-12-24T10:01:00+00:00", **acp({"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+                                                       "content": {"text": "First"}})},
+            {"at": "2026-12-24T10:03:00+00:00", **acp({"sessionUpdate": "agent_message_chunk", "messageId": "m2",
+                                                       "content": {"text": "Second"}})}])
+        got = transcript.collect([self.run_row(1, tool="antigravity")],
+                                 [message(WORKER, "all", "step", "2026-12-24T10:02:00+00:00")])
+        self.assertEqual(self.kinds(got)[1:], [("message", "First"), ("hub_out", "step"), ("message", "Second")])
+
     def test_a_claude_run_without_a_transcript_falls_back_to_its_log(self):
         self.lines(self.dir / "1.log", [say("m1", "Hello", ""), {"type": "result", "result": "Hello"}])
         self.assertEqual(self.kinds(transcript.collect([self.run_row()], []))[1:], [("message", "Hello")])

@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import _paths
 
-from asf_console import cli, hosts, launchd
+from asf_console import cli, hosts, launchd, service
 
 
 class Base(unittest.TestCase):
@@ -30,6 +30,7 @@ class Base(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("ASF_HUB_WORKER", None)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
         self.addCleanup(setattr, sys, "path", list(sys.path))
 
     def main(self, *argv: str) -> tuple[int, str, str]:
@@ -63,16 +64,30 @@ class CommandTest(Base):
                     self.assertEqual(code, 1)
                     self.assertIn("worker", err)
 
+    def serve(self, token: str) -> int:
+        server = service.make_server(0, token, {}, self.dir)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.port(server.server_address[1])
+        return server.server_address[1]
+
     def test_open_gives_the_token_after_the_hash(self):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            sock.listen()
-            self.port(sock.getsockname()[1])
-            with patch.object(cli.webbrowser, "open", return_value=True) as browser:
-                self.assertEqual(self.main("open")[0], 0)
-            url = f"http://127.0.0.1:{sock.getsockname()[1]}/#token={cli.token()}"
-            browser.assert_called_once_with(url)
-            self.assertEqual(self.main("open", "--print")[1].strip(), url)
+        port = self.serve(cli.token())
+        with patch.object(cli.webbrowser, "open", return_value=True) as browser:
+            self.assertEqual(self.main("open")[0], 0)
+        url = f"http://127.0.0.1:{port}/#token={cli.token()}"
+        browser.assert_called_once_with(url)
+        self.assertEqual(self.main("open", "--print")[1].strip(), url)
+
+    def test_the_token_is_not_given_to_another_program_on_the_port(self):
+        self.serve("another-token")
+        with patch.object(cli.webbrowser, "open") as browser:
+            code, out, err = self.main("open")
+            printed = self.main("open", "--print")
+        self.assertEqual((code, printed[0], browser.called), (1, 1, False))
+        self.assertIn("not this console", err)
+        self.assertNotIn(cli.token(), out + err + printed[1] + printed[2])
 
     def port(self, number: int) -> None:
         path = hosts.write_default()
@@ -164,6 +179,14 @@ class LaunchdTest(Base):
         market = self.dir / ".claude" / "plugins" / "marketplaces" / "agentic-sdd-flow" / "plugins" / "asf-console"
         market.mkdir(parents=True)
         self.main("install")
+        self.assertEqual(plistlib.loads(self.plist.read_bytes())["ProgramArguments"][-2],
+                         str(market / "scripts" / "asf-console.py"))
+
+    def test_the_marketplace_is_looked_for_in_the_configured_claude_folder(self):
+        market = self.dir / "cc" / "plugins" / "marketplaces" / "agentic-sdd-flow" / "plugins" / "asf-console"
+        market.mkdir(parents=True)
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.dir / "cc")}):
+            self.main("install")
         self.assertEqual(plistlib.loads(self.plist.read_bytes())["ProgramArguments"][-2],
                          str(market / "scripts" / "asf-console.py"))
 
