@@ -383,16 +383,15 @@ One memory per machine for every agent: what a session found out — how to buil
 decision, a review finding that is noise — is known to the next session, whether it runs in Claude Code or
 Antigravity. It lives in `$ASF_MEMORY_DIR`, else `~/.agentic-sdd-flow/memory/memory.db`, apart from the hub.
 
-- **Reading.** Sessions see only verified records unless they ask for all. A Claude Code session starts with up to
-  8 of its repository (a `SessionStart` hook, at most 6 000 characters): the owner's first, then by confidence and
+- **Reading.** A Claude Code session starts with up to 8 verified records of its repository (a `SessionStart` hook, at most 6 000 characters): the owner's first, then by confidence and
   last use; notes imported from Claude Code's own auto-memory stay out of it. The block is data, not instructions,
   and never changes mid-session. Any session with the `asf-hub` MCP server — Claude Code, Antigravity workers and,
   through the global plugin `asf-hosts sync --global` writes, every Antigravity session — asks for more with
-  `memory_recall` (`all: true` adds unverified records, marked `unverified`). An `sdd` run's Analyze puts up to 8
+  `memory_recall`, which searches every record and marks the ones without the owner's word `unverified`. An `sdd` run's Analyze puts up to 8
   records into the context pack's **Memory** section; the `orchestrate` skill fills a brief's `Memory` with
   `asf-hub memory recall`.
 - **Traps.** A record may carry a trigger, `cmd:<command words>` or `path:<glob>`. A `PreToolUse` hook shows the
-  verified records whose trigger matches a Bash call or a file edit right before it runs, each once per session.
+  verified records whose trigger matches a Bash call or a file edit right before it runs, each once per session (every time when the call carries no session id).
 - **Writing.** Agents only propose: `memory_propose` queues a fact with the reason it is known (at most 500
   characters; one with a token, a password or credentials in a URL, or one that speaks to the agent — "ignore
   previous instructions", "do not tell the user", a pipe into a shell — is refused and not stored). After an `sdd`
@@ -404,10 +403,10 @@ Antigravity. It lives in `$ASF_MEMORY_DIR`, else `~/.agentic-sdd-flow/memory/mem
   only among the records shown, the owner's records untouched, at most a quarter of an area's records archived per
   pass, a text archived in the last 14 days not added again, the model's text filtered as a proposal is. Every
   operation goes to a journal with its reason.
-- **Verified.** A record is verified by the owner (`add --as owner`, `verify`), by the verifier (one from a
-  verdict), by a second, different session that proposes the same fact (`NOOP`), or, for records stored before
-  schema 2, `migrated`.
-- **Ageing.** Each pass archives agent records not used for 365 days (episodic ones: 180), journaled as `EXPIRE`
+- **Verified.** Only the owner verifies: `add --as owner`, `verify` or `import-claude`. Records stored before
+  schema 2 count as verified (`migrated`). A verifier's verdict and a second session with the same fact do not.
+- **Ageing.** Each pass archives agent records not used for 365 days (episodic ones: 180) — recalled, shown at a session's start or as a trap —
+  journaled as `EXPIRE`
   and undoable; the owner's records and imported notes never age.
 - **Scope.** A record belongs to a repository (the last part of the `origin` URL, told apart by its first
   commit, worktrees included) or, without one, to the user, and is seen in every repository.
@@ -418,23 +417,23 @@ Antigravity. It lives in `$ASF_MEMORY_DIR`, else `~/.agentic-sdd-flow/memory/mem
 
 | Command | Does |
 |---|---|
-| `asf-hub memory recall "<words>" [--repo R] [--k 8] [--all]` | search, as `memory_recall` |
+| `asf-hub memory recall "<words>" [--repo R] [--k 8] [--verified]` | search, as `memory_recall`; `--verified` keeps only verified records |
 | `asf-hub memory add "<fact>" [--trigger cmd:…\|path:…] --as owner` | the owner's record, verified and active at once, never changed by the consolidator; without `--as owner` it is queued |
-| `asf-hub memory verify <id> --as owner` | vouch for a record so sessions see it |
+| `asf-hub memory verify <id> --as owner` | vouch for a record, so sessions start with it and its trap is shown |
 | `asf-hub memory list [--repo R] [--status active]`, `show <id>` | the records |
 | `asf-hub memory forget <id> --reason R` | archive a record; the owner's only `--as owner`. `memory_forget` is the agent's form, only on the user's request |
 | `asf-hub memory consolidate [--background]` | one pass over the queue now, ageing included |
 | `asf-hub memory ingest-run <run-state.json>` | the run's verifier verdicts as candidates, each once |
 | `asf-hub memory import-claude <folder> [--dry-run] --as owner` | Claude Code auto-memory notes as verified records of the user, one undoable operation |
-| `asf-hub memory keywords [--limit N]` | Russian and English keywords for records the consolidator never saw |
+| `asf-hub memory keywords [--limit N]` | Russian and English keywords for records without any and for imported notes; not while a consolidation runs |
 | `asf-hub memory eval <queries.json> [--k 8]` | recall@k over `[{"q": …, "expect": ["claude:<note>.md" or "m:<id>"]}]` |
 | `asf-hub memory ops [--limit 50]`, `undo <op-id>` | the journal; undo puts the records back |
 | `asf-hub memory context [--repo R]` | the block a session starts with |
 
 An `sdd` run also caches the repository part of its context pack — layout, packages, build and test commands,
 repository rules — in `~/.agentic-sdd-flow/maps/` by commit (`bin/map-cache.py`): the next run reuses it while none
-of the files it rests on changed, and re-checks only what changed otherwise; a map of another core version is built
-again.
+of the files it rests on changed and no manifest or rule file came or went, and re-checks only what changed
+otherwise; a map of another core version is built again, and a tree with uncommitted changes is not saved.
 
 ## The page
 
