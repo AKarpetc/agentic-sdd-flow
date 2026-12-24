@@ -32,7 +32,7 @@ class Manifests(unittest.TestCase):
     def test_plugin_depends_on_the_core_and_declares_sourcekit_lsp(self):
         plugin = load_json(SWIFT, ".claude-plugin", "plugin.json")
         self.assertEqual(plugin["name"], "asf-swift")
-        self.assertEqual(plugin["version"], "0.2.2")
+        self.assertEqual(plugin["version"], "0.2.3")
         self.assertEqual(plugin["dependencies"], ["agentic-sdd-flow"])
         server = plugin["lspServers"]["swift"]
         self.assertEqual(server["command"], "xcrun")
@@ -43,7 +43,7 @@ class Manifests(unittest.TestCase):
         market = load_json(ROOT, ".claude-plugin", "marketplace.json")
         entry = {p["name"]: p for p in market["plugins"]}["asf-swift"]
         self.assertEqual(entry["source"], "./plugins/asf-swift")
-        self.assertEqual(entry["version"], "0.2.2")
+        self.assertEqual(entry["version"], "0.2.3")
 
     def test_pack_carries_every_key_the_dotnet_pack_has(self):
         pack = load_json(SWIFT, "pack.json")
@@ -241,7 +241,7 @@ class Injection(unittest.TestCase):
         with mock.patch.object(inject, "mark_names_this_pack", return_value=None):
             code, out = self.run_mode("session")
         self.assertEqual(code, 0)
-        self.assertIn('<asf-pack name="asf-swift" version="0.2.2" manifest="%s"/>'
+        self.assertIn('<asf-pack name="asf-swift" version="0.2.3" manifest="%s"/>'
                       % os.path.join(SWIFT, "pack.json"), out)
         self.assertIn('<asf-pack-pointer name="asf-swift"', out)
         self.assertIn("/asf-swift:swift-feature", out)
