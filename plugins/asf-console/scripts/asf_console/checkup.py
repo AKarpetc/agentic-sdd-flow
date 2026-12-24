@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from asf_hub.dispatch import subprocess_runner
 from asf_hub.store import HubError
 
+from . import ConsoleError
 from .hosts import Config, HostConfig, git_remote_clash
 from .local import LocalHost
 from .remote import RemoteHost
@@ -35,3 +36,20 @@ def run(config: Config, versions: dict[str, str]) -> dict[str, list[str]]:
     with ThreadPoolExecutor(8) as pool:
         found.update(zip((host.name for host in config.others), pool.map(ask, config.others)))
     return found
+
+
+def clone(config: Config, machine: str, project: str, url: str) -> dict:
+    """Clones the project on another machine of hosts.json."""
+    host = next((h for h in config.others if h.name == machine), None)
+    if host is None:
+        raise ConsoleError(f'no other machine "{machine}": hosts.json has {", ".join(h.name for h in config.others)}')
+    if machine not in config.machines_of(project):
+        raise ConsoleError(f"{project} may not run on {machine}: asf-console projects place {project} "
+                           f"{' '.join((*config.machines_of(project), machine))}")
+    remote = RemoteHost(host)
+    try:
+        return remote.clone(project=project, url=url)
+    except HubError as exc:
+        raise ConsoleError(f"{machine}: {exc}") from exc
+    finally:
+        remote.close()

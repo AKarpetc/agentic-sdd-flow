@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -18,7 +19,7 @@ import asf_config
 from asf_hub import dispatch, events, permits, redact, resources
 from asf_hub.store import MAX_TEXT, OWNER, SYSTEM, Hub, HubError
 
-from . import transcript
+from . import clones, transcript
 from .hosts import HostConfig
 
 RECENT = timedelta(hours=24)
@@ -27,6 +28,7 @@ PAGE_EVENTS = 200
 LOG_TAIL = 65536
 LIVE = ("waiting", "starting", "working")
 GIT_TIMEOUT = 120
+CLONE_TIMEOUT = 160
 SYNC_MESSAGES = 200
 MAX_BUNDLE = 200 * 1024 * 1024
 MAX_REPORT = 200_000
@@ -54,6 +56,11 @@ class LocalHost:
         self.config = config
         self.hub_factory = hub_factory
         self.runner, self.spawner, self.probe = runner, spawner, probe
+        self._look_for_clones()
+
+    def _look_for_clones(self) -> None:
+        missing = {p: key for p, key in self.config.wanted.items() if p not in self.config.projects}
+        self.config.projects.update(clones.by_origin(self.config.roots, missing))
 
     @contextmanager
     def _hub(self) -> Iterator[Hub]:
@@ -194,7 +201,12 @@ class LocalHost:
 
     def _project(self, project: str, tool: str) -> tuple[Path, dict]:
         """The project's repository and its orchestration config, when this machine can run `tool` there."""
+        if project in self.config.wanted and project not in self.config.projects:
+            self._look_for_clones()
         repo = self.config.projects.get(project)
+        if repo is None and project in self.config.wanted:
+            raise HubError(f"no clone of {project} on {self.config.name}: asf-console projects clone {project} "
+                           f"--host {self.config.name}")
         if repo is None:
             raise HubError(f'project "{project}" is not in hosts.json: add its folder under '
                            f"hosts.{self.config.name}.projects")
@@ -287,7 +299,7 @@ class LocalHost:
         with self._hub() as h:
             room = dispatch.room(h, resources.settings(orch), probe=self.probe)
         full = resources.enabled() and room.slots < 1
-        return {"slots": room.slots, "problem": f"no room: {room.reason()}" if full else ""}
+        return {"slots": room.slots, "repo": str(repo), "problem": f"no room: {room.reason()}" if full else ""}
 
     def _have(self, repo: Path, commit: str) -> None:
         """The clone holds the commit, fetched from origin when it is new."""
@@ -304,12 +316,33 @@ class LocalHost:
         """What to mend before workers can be launched here, one line each."""
         found = [f"{tool} is not on PATH" for tool in self.config.tools
                  if not shutil.which(dispatch.tool_command(tool, "claude" if tool == "claude" else "agy"))]
-        for project in self.config.projects:
+        for project in {**self.config.projects, **self.config.wanted}:
             try:
                 self._project(project, self.config.tools[0])
             except HubError as exc:
                 found.append(f"{project}: {exc}")
         return found
+
+    def clone(self, project: str, url: str) -> dict:
+        """Clones a project that may run here into the first of the roots; an ssh address is also tried over https."""
+        if project not in self.config.wanted:
+            raise HubError(f"{project} may not run on {self.config.name}")
+        if not self.config.roots:
+            raise HubError(f"hosts.{self.config.name}.roots in hosts.json must name the folder for clones")
+        root, key = self.config.roots[0], clones.address(url)
+        target = root / key.rsplit("/", 1)[-1]
+        if target.exists():
+            raise HubError(f"{target} is already there, but not a clone of {key}")
+        root.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+        reasons = []
+        for source in dict.fromkeys((url, f"https://{key}.git" if "@" in url.split("/")[0] else url)):
+            code, _, err = self.runner(["git", "clone", "--quiet", "--", source, str(target)], None, env, CLONE_TIMEOUT, None)
+            if code == 0:
+                self.config.projects[project] = target
+                return {"folder": str(target)}
+            reasons.append(((err or "").strip().splitlines() or [f"exit code {code}"])[-1])
+        raise HubError(f"git clone: {reasons[-1]}")
 
     def sync(self, after: int | None = None, names: list[str] | None = None) -> dict:
         """The live workers and those in `names`, and what workers and the hub itself said after message `after`;
@@ -382,6 +415,8 @@ class LocalHost:
                     h.db.execute("DELETE FROM runs WHERE id = ?", (run["id"],))
                     return None
                 return {"name": name} if run else None
+            if method == "clone":
+                return None  # a half-made folder makes the repeat refuse
             worker = str(params.get("worker") or params.get("to"))
             if method == "stop":
                 return {"name": worker, "state": "stopped"} if dispatch.last_run(h, worker)["state"] == "stopped" else None

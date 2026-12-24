@@ -21,6 +21,9 @@ into a folder on yours. On Linux keep `asf-console run` alive yourself.
 | `asf-console uninstall` | stops the service; the settings stay |
 | `asf-console open [--print]` | opens the page, or prints its address with the token |
 | `asf-console hosts check` | asks every machine of `hosts.json` what keeps it from taking workers |
+| `asf-console projects` | which machines each project may run on |
+| `asf-console projects place PROJECT\|'*' MACHINE…\|all` | changes that for one project, or for all the others, and restarts the service |
+| `asf-console projects clone PROJECT --host NAME` | clones a project onto a machine it may run on |
 | `asf-console dispatch --as NAME --project P --key KEY --brief FILE [--host auto\|NAME] [--model M] [--base REF] [--reuse]` | launches a worker on one of the machines |
 | `asf-console tell WORKER --as NAME [--now] TEXT` | writes to a worker on any machine; a finished one goes on |
 | `asf-console stop WORKER --as NAME` | stops a worker on any machine |
@@ -104,12 +107,34 @@ holds one ssh connection to each and speaks to the `asf-console` installed there
 |---|---|
 | `ssh` | the command that connects without a password prompt |
 | `shell` | what the login shell runs under; for WSL as above, for Linux and macOS leave it out |
-| `projects` | the clones there; only these projects can be launched there |
+| `projects` | the clones there by project name |
+| `roots` | folders there with clones, see below |
 | `agent` | the command that starts the console there; without it the installed plugin is found |
 
 On the machine: install the plugins, sign in to Claude, clone the projects and give them an `orchestration` block. Only
 Claude workers run there: nobody would answer the permission requests of Antigravity. `asf-console hosts check` names
 what is missing. A machine's name must not be that of a git remote of a project.
+
+### Which project runs where
+
+```json
+"placement": { "*": ["mac"], "acme-api": ["mac", "pc"], "acme-web": ["pc"], "blog": "all" },
+"hosts": {
+  "mac": { "roots": ["~/src"] },
+  "pc":  { "ssh": ["ssh", "user@pc"], "roots": ["~/src"] }
+}
+```
+
+`placement` names the machines of a project; `*` stands for all the others, `"all"` for every machine. Without a rule a
+project runs where `projects` lists it. `auto` picks among the machines of the project, and a launch on another one is
+refused.
+
+`roots` are folders with clones, looked through three levels deep. On this machine a project is called like its folder;
+on another one the clone is found by the address of its `origin`, whatever its folder is called. A path in `projects`
+wins over what is found. When a machine has no clone, `asf-console projects clone` makes one in the first of its `roots`
+with the git access of that machine.
+
+### What happens
 
 - **Launch.** `auto` takes the machine with the most room, this one last. The worker starts from the commit of the clone
   here, which must be on `origin`, or from `--base`. Its brief gets a section about the other computer; `.env` files are

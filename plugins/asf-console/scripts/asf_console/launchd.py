@@ -60,6 +60,16 @@ def install(plugin_root: Path) -> Path:
     raise ConsoleError(f"launchd did not start {path}: {error}")
 
 
+def restart() -> bool:
+    """Restarts the installed service, so it reads hosts.json again; False when there is none."""
+    if sys.platform != "darwin" or not _plist_path().exists():
+        return False
+    code, error = _run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{LABEL}"])
+    if code != 0:
+        raise ConsoleError(f"launchd did not restart the service: {error}")
+    return True
+
+
 def uninstall() -> Path:
     """Stops the service and removes its agent; hosts.json and the token stay."""
     _check_macos()

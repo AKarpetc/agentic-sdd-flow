@@ -127,11 +127,14 @@ class RemoteHost:
         try:
             hello = link.call(uuid.uuid4().hex, "hello", {
                 "protocol": PROTOCOL, "name": self.config.name, "tools": list(self.config.tools),
-                "projects": {name: str(folder) for name, folder in self.config.projects.items()}}, HELLO_TIMEOUT)
+                "projects": {name: str(folder) for name, folder in self.config.projects.items()},
+                "wanted": self.config.wanted, "roots": [str(root) for root in self.config.roots]}, HELLO_TIMEOUT)
             if not isinstance(hello, dict) or hello.get("protocol") != PROTOCOL:
                 raise HubError(f"{self.config.name} has another version of asf-console: update the plugins on both")
         except HubError as exc:
             link.close()
+            if "unexpected keyword" in str(exc):
+                raise Disconnected(f"{self.config.name} has an older asf-console: update the plugins there") from exc
             raise Disconnected(str(exc)) from exc
         self.versions = hello
         return link

@@ -5,15 +5,16 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import ConsoleError
+from . import ConsoleError, clones
 
 DEFAULT_PORT = 8766
 DEFAULT_HOME = "mac" if sys.platform == "darwin" else "pc"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,15}\Z")
 RESERVED = ("origin", "upstream")
+ALL = "all"
 TOOLS = ("claude", "antigravity")
 REMOTE_TOOLS = ("claude",)  # nobody answers the permission requests of Antigravity on another machine
 
@@ -21,13 +22,16 @@ REMOTE_TOOLS = ("claude",)  # nobody answers the permission requests of Antigrav
 @dataclass(frozen=True)
 class HostConfig:
     """One machine: its projects by name; `ssh` is empty for this machine. `agent` is the command that starts the console
-    there; without it the installed plugin is used."""
+    there; without it the installed plugin is used. Clones are looked for in `roots`: of another machine those of the
+    `wanted` projects, by the address of their origin."""
     name: str
     projects: dict[str, Path] = field(default_factory=dict)
     ssh: tuple[str, ...] = ()
     shell: str = ""
     tools: tuple[str, ...] = TOOLS
     agent: str = ""
+    roots: tuple[Path, ...] = ()
+    wanted: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,12 @@ class Config:
     home: str
     port: int
     hosts: tuple[HostConfig, ...]
+    placement: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def machines_of(self, project: str) -> tuple[str, ...]:
+        """Where the project may run: by its own rule, else by the one for `*`, else where hosts.json lists it."""
+        rule = self.placement.get(project) or self.placement.get("*")
+        return rule or tuple(h.name for h in self.hosts if project in h.projects)
 
     @property
     def others(self) -> tuple[HostConfig, ...]:
@@ -93,7 +103,36 @@ def _host(name: str, raw: object, home: bool) -> HostConfig:
     tools = _strings(raw.get("tools", list(allowed)), f"{where}.tools")
     if set(tools) - set(allowed):
         raise _fail(f"{where}.tools: only {' and '.join(allowed)}")
-    return HostConfig(name, paths, ssh, shell, tools, agent)
+    roots = tuple(Path(root).expanduser() if home else Path(root)
+                  for root in _strings(raw.get("roots", []), f"{where}.roots"))
+    if home:
+        paths = {**clones.by_name(roots), **paths}
+    return HostConfig(name, paths, ssh, shell, tools, agent, roots)
+
+
+def _placement(raw: object, names: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+    if not isinstance(raw, dict):
+        raise _fail('placement must map a project, or "*" for the others, to its machines')
+    rules = {}
+    for project, rule in raw.items():
+        machines = names if rule == ALL else tuple(rule) if isinstance(rule, list) else ()
+        if not machines or any(name not in names for name in machines):
+            raise _fail(f'placement.{project} must be "{ALL}" or a list of machines: {", ".join(names)}')
+        rules[project] = tuple(name for name in names if name in machines)
+    return rules
+
+
+def _with_wanted(config: Config) -> Config:
+    """Tells every other machine only of the projects that may run there; those without a path are looked for there."""
+    home = config.local.projects
+    found = []
+    for host in config.hosts:
+        if host.name != config.home and config.placement:
+            allowed = [p for p in {**home, **host.projects} if host.name in config.machines_of(p)]
+            host = replace(host, projects={p: host.projects[p] for p in allowed if p in host.projects},
+                           wanted={p: clones.address(clones.origin(home[p])) for p in allowed if p not in host.projects})
+        found.append(host)
+    return replace(config, hosts=tuple(found))
 
 
 def load() -> Config:
@@ -114,7 +153,26 @@ def load() -> Config:
     port = raw.get("port", DEFAULT_PORT)
     if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
         raise _fail("port must be a number from 1024 to 65535")
-    return Config(home, port, tuple(_host(name, value, name == home) for name, value in raw["hosts"].items()))
+    machines = tuple(_host(name, value, name == home) for name, value in raw["hosts"].items())
+    placement = _placement(raw.get("placement", {}), tuple(raw["hosts"]))
+    return _with_wanted(Config(home, port, machines, placement))
+
+
+def place(project: str, machines: list[str]) -> None:
+    """Changes the rule of a project, or of `*`, in hosts.json; a rule that does not hold leaves the file as it was."""
+    config = load()
+    if project != "*" and project not in config.local.projects:
+        raise ConsoleError(f'no project "{project}" on {config.home}: it has {", ".join(sorted(config.local.projects))}')
+    if ALL in machines and len(machines) > 1:
+        raise ConsoleError(f'"{ALL}" stands alone: it already means every machine')
+    rule: object = ALL if machines == [ALL] else machines
+    _placement({project: rule}, tuple(h.name for h in config.hosts))
+    path = _path()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.setdefault("placement", {})[project] = rule
+    draft = path.with_name(f"{path.name}.new")
+    draft.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(draft, path)
 
 
 def git_remote_clash(config: Config, remotes: dict[str, list[str]]) -> list[str]:

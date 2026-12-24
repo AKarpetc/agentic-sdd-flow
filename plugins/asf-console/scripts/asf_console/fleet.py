@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 from asf_hub import dispatch
@@ -44,7 +45,9 @@ class Fleet:
 
     def __init__(self, home: str, pollers: dict[str, Poller], mirrors: dict[str, Mirror] | None = None,
                  store: Store | None = None, hub_factory: Callable[[], Hub] = Hub,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 machines_of: Callable[[str], tuple[str, ...]] | None = None):
+        self.machines_of = machines_of or (lambda project: tuple(pollers))
         self.home, self.pollers, self.mirrors = home, pollers, mirrors or {}
         self.store, self.hub_factory, self.clock = store, hub_factory, clock
 
@@ -64,7 +67,10 @@ class Fleet:
     def state(self, all_finished: bool = False) -> dict:
         states = [poller.state(all_finished=all_finished) for poller in self.pollers.values()]
         workers = [self._with_branch(worker) for state in states for worker in state["workers"]]
-        return {"hosts": [state["host"] for state in states], "workers": workers,
+        machines = [state["host"] for state in states]
+        for line in machines:
+            line["projects"] = [p for p in line.get("projects", []) if line["name"] in self.machines_of(p)]
+        return {"hosts": machines, "workers": workers,
                 "hidden": sum(state["hidden"] for state in states)}
 
     def _with_branch(self, worker: dict) -> dict:
@@ -179,6 +185,10 @@ class Fleet:
     def dispatch(self, host: str, project: str, key: str, brief: str, tool: str, model: str | None = None,
                  by: str = OWNER, base: str | None = None, reuse: bool = False) -> dict:
         """Launches a worker on `host`, or with `auto` where most workers still fit, this machine last."""
+        allowed = self.machines_of(project)
+        if allowed and host != AUTO and host in self.pollers and host not in allowed:
+            raise HubError(f"{project} may run only on {', '.join(allowed)}: change it with asf-console projects place "
+                           f"{project} {' '.join(allowed)} {host}")
         commit = self._commit(project, base) if self.mirrors else None
         if host == AUTO:
             host = self._pick(project, tool, commit)
@@ -186,11 +196,12 @@ class Fleet:
         if mirror is None:
             local = self.machine(host).host
             return {"host": host, **local.dispatch(project, key, brief, tool, model=model, by=by, base=base or "HEAD")}
-        problem = mirror.remote.check(project=project, tool=tool, commit=commit)["problem"]
-        if problem:
-            raise HubError(f"{host}: {problem}")
+        there = mirror.remote.check(project=project, tool=tool, commit=commit)
+        if there["problem"]:
+            raise HubError(f"{host}: {there['problem']}")
+        repo = Path(there.get("repo") or mirror.host.projects[project])
         with mirror.starting:
-            return {"host": host, **self._dispatch_far(mirror, project, key, brief, tool, model, by, commit, reuse)}
+            return {"host": host, **self._dispatch_far(mirror, project, repo, key, brief, tool, model, by, commit, reuse)}
 
     def _commit(self, project: str, base: str | None) -> str | None:
         """The commit a worker elsewhere starts from, by the clone of this machine; None without a clone."""
@@ -212,7 +223,8 @@ class Fleet:
             except HubError as exc:
                 return {"slots": 0, "problem": str(exc)}
 
-        names = list(self.pollers)
+        allowed = self.machines_of(project)
+        names = [name for name in self.pollers if not allowed or name in allowed]
         with ThreadPoolExecutor(max(1, len(names))) as pool:
             found = dict(zip(names, pool.map(ask, names)))
         fit = [name for name in names if not found[name]["problem"]]
@@ -220,11 +232,10 @@ class Fleet:
             raise HubError("no machine takes it: " + "; ".join(f"{name}: {found[name]['problem']}" for name in names))
         return max(fit, key=lambda name: (name != self.home, found[name]["slots"], -names.index(name)))
 
-    def _dispatch_far(self, mirror: Mirror, project: str, key: str, brief: str, tool: str, model: str | None, by: str,
-                      commit: str | None, reuse: bool) -> dict:
+    def _dispatch_far(self, mirror: Mirror, project: str, repo: Path, key: str, brief: str, tool: str,
+                      model: str | None, by: str, commit: str | None, reuse: bool) -> dict:
         """The ticket's lock is taken in this hub first and given back when the launch is refused; when nobody knows
         whether it happened, the mirror finds out."""
-        repo = mirror.host.projects[project]
         key = key.strip()
         name = check_name(f"{repo.name}-{key.lower()}-{tool}-{mirror.host.name}")
         known = self._store.worker(name)
@@ -294,4 +305,4 @@ def build(config: Config, store: Store, hub_factory: Callable[[], Hub] = Hub) ->
         remote: Any = RemoteHost(host)
         pollers[host.name] = Poller(host.name, remote, store=store)
         mirrors[host.name] = Mirror(host, remote, local, store, hub_factory=hub_factory)
-    return Fleet(local.name, pollers, mirrors, store, hub_factory)
+    return Fleet(local.name, pollers, mirrors, store, hub_factory, machines_of=config.machines_of)

@@ -160,7 +160,10 @@ can then run elsewhere:
 
 - Room: `asf-console team` shows it for every machine; count it in step 3.
 - The user decides where: "only on this machine" → plain `asf-hub dispatch`, a machine by name → `--host <name>`,
-  nothing said → `--host auto`. A project that `hosts.json` lists for one machine runs only there.
+  nothing said → `--host auto`. Which machines a project may run on stands in `asf-console projects`.
+  When the user changes that for good ("this project on pc and pc2 only", "all projects everywhere"), run
+  `asf-console projects place <project|*> <machines|all>` and show the new table; a missing clone →
+  `asf-console projects clone <project> --host <name>`.
 - Launch: `asf-console dispatch --as <orch> --project <name in hosts.json> --key <KEY> --brief <brief.md>` picks the
   machine. The base commit must be on `origin`: when it refuses, give `--base` a pushed one or
   tell the user, never push yourself. Antigravity keys stay on this machine.

@@ -204,6 +204,34 @@ def _check_hosts(args: argparse.Namespace) -> None:
         raise ConsoleError("some machines are not ready")
 
 
+def _projects(args: argparse.Namespace) -> None:
+    config = hosts.load()
+    table = {project: list(config.machines_of(project)) for project in sorted(config.local.projects)}
+    _show(args, table, "\n".join(f"{project}: {', '.join(names) or 'nowhere'}" for project, names in table.items()))
+
+
+def _place(args: argparse.Namespace) -> None:
+    hosts.place(args.project, args.machines)
+    _projects(args)
+    if not launchd.restart():
+        print("restart asf-console run: it reads hosts.json when it starts")
+
+
+def _clone(args: argparse.Namespace) -> None:
+    config = hosts.load()
+    core.load(PLUGIN_ROOT)
+    from . import checkup, clones  # needs the core on the import path
+
+    repo = config.local.projects.get(args.project)
+    if repo is None:
+        raise ConsoleError(f'no project "{args.project}" on {config.home}')
+    url = clones.origin(repo)
+    if not url:
+        raise ConsoleError(f"{repo} has no origin to clone from")
+    out = checkup.clone(config, args.host, args.project, url)
+    _show(args, out, f"cloned {args.project} into {out['folder']} on {args.host}")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="asf-console", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -247,6 +275,16 @@ def _add_worker_commands(commands: argparse._SubParsersAction) -> None:
     add("collect", _collect, "fetch a worker's branch and report from its machine", acts=False).add_argument("worker")
     add("team", _team, "the machines and their workers", acts=False).add_argument("--all", action="store_true",
                                                                                    help="older workers too")
+    c = add("projects", _projects, "which machines each project may run on", acts=False)
+    more = c.add_subparsers(dest="what")
+    p = more.add_parser("place", help="let a project, or * for all the others, run on these machines")
+    p.add_argument("project")
+    p.add_argument("machines", nargs="+", metavar="MACHINE", help='names from hosts.json, or "all"')
+    p.set_defaults(run=_place)
+    p = more.add_parser("clone", help="clone a project onto a machine it may run on")
+    p.add_argument("project")
+    p.add_argument("--host", required=True)
+    p.set_defaults(run=_clone)
     c = commands.add_parser("hosts", help="the machines of hosts.json").add_subparsers(dest="what", required=True)
     c = c.add_parser("check", help="what keeps each machine from taking workers")
     c.add_argument("--json", action="store_true")

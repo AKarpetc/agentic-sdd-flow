@@ -25,7 +25,7 @@ from .local import LocalHost
 
 PROTOCOL = 1
 READS = ("state", "transcript", "check", "doctor", "sync", "bundle")
-WRITES = ("tell", "stop", "dispatch", "post")
+WRITES = ("tell", "stop", "dispatch", "post", "clone")
 KEEP_SECONDS = 7 * 24 * 3600
 WAIT_SECONDS = 170
 THREADS = 8
@@ -124,10 +124,12 @@ class Agent:
             body = _failure(exc)
         return {"id": request.get("id"), **body}
 
-    def _hello(self, protocol: int, name: str, projects: dict[str, str], tools: list[str]) -> dict:
+    def _hello(self, protocol: int, name: str, projects: dict[str, str], tools: list[str],
+               wanted: dict[str, str] | None = None, roots: list[str] | None = None) -> dict:
         if protocol == PROTOCOL:
             folders = {project: Path(folder).expanduser() for project, folder in projects.items()}
-            self.host = self.make_host(HostConfig(name, folders, tools=tuple(tools)))
+            self.host = self.make_host(HostConfig(name, folders, tools=tuple(tools), wanted=wanted or {},
+                                                  roots=tuple(Path(root).expanduser() for root in roots or [])))
         return {"protocol": PROTOCOL, **self.versions}
 
     def _write(self, asked: str, method: str, params: dict) -> dict:
