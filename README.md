@@ -1,6 +1,6 @@
 # agentic-sdd-flow
 
-Spec-driven agentic development flow as a Claude Code marketplace of five plugins: the core and four language packs.
+Spec-driven agentic development flow as a Claude Code marketplace of six plugins: the core, four language packs and a worker console.
 
 | Plugin | What it ships |
 |---|---|
@@ -9,8 +9,9 @@ Spec-driven agentic development flow as a Claude Code marketplace of five plugin
 | `asf-typescript` (`plugins/asf-typescript/`) | TypeScript and JavaScript: conventions for Workers, React and Forge, an ESLint write gate, typescript-language-server navigation, reviewer and tests-writer agents, the `ts-feature` entry point |
 | `asf-swift` (`plugins/asf-swift/`) | Swift: conventions for XcodeGen iOS apps and SwiftPM packages, a syntax and lint write gate, sourcekit-lsp navigation, reviewer and tests-writer agents, the `swift-feature` entry point and the `ios-*` build, run, debug, e2e and screenshot skills |
 | `asf-python` (`plugins/asf-python/`) | Python: conventions for packages, CLIs and scripts, a ruff write gate, pyright navigation, reviewer and tests-writer agents, the `py-feature` entry point |
+| `asf-console` (`plugins/asf-console/`) | a local web page over the session hub: the workers it launched, their conversations, and answering, stopping and launching them ([docs/console.md](docs/console.md)) |
 
-Each pack depends on the core: installing a pack installs both. The TypeScript, Swift and Python packs' write gates are advisory: they report a violation and do not reject the write.
+Each pack and the console depend on the core: installing one installs both. The TypeScript, Swift and Python packs' write gates are advisory: they report a violation and do not reject the write.
 
 ## Architecture
 
@@ -22,6 +23,7 @@ Claude app. Each part runs without a model unless a model is the point.
 | Hub | SQLite store of sessions and their states, messages with read receipts, locks, worker runs, permission requests and side-effect receipts; one CLI and MCP server, `asf-hub` | `~/.agentic-sdd-flow/hub/hub.db` |
 | Session hooks | record each Claude Code session's state in the hub, deliver its messages (`queue`, `steer`, `interrupt`), refuse a repeated MR or comment, put `agy` on `PATH` | the core's `hooks/hooks.json` |
 | Telegram bot | `/status`, `/tell`, `/now`, `/stop`, `/orch`; Allow and Deny buttons on permission requests; one bot per project, kept alive by launchd | `asf-hub bot` |
+| Console | a local page with the workers, their conversations and the owner's actions; kept alive by launchd | `asf-console`, `127.0.0.1:8766` |
 | Orchestrator | one cheap long-lived Haiku session with only the hub: answers "status", hands out instructions, relays workers' questions; the hub wakes it, it never polls | `~/.agentic-sdd-flow/orchestrator-<name>/`, Remote Control |
 | `orchestrate` skill | briefs tickets, launches workers in their own worktrees, reviews each branch with the pack's reviewer, reports | a Claude Code session in the project |
 | Memory | one memory for every agent: a session starts with up to 8 facts of its repository, agents propose facts, a Haiku consolidator decides with rules the code enforces; `memory_recall`, `memory_propose`, `asf-hub memory` | `~/.agentic-sdd-flow/memory/memory.db` |
@@ -56,6 +58,7 @@ claude plugin install asf-dotnet@agentic-sdd-flow      # install the packs for y
 claude plugin install asf-typescript@agentic-sdd-flow
 claude plugin install asf-swift@agentic-sdd-flow
 claude plugin install asf-python@agentic-sdd-flow
+claude plugin install asf-console@agentic-sdd-flow     # optional: the worker page
 ```
 
 Team-wide: commit this to the repository's `.claude/settings.json` and every developer gets the

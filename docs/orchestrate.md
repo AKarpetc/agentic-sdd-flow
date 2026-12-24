@@ -437,6 +437,8 @@ otherwise; a map of another core version is built again, and a tree with uncommi
 
 ## The page
 
+To read the workers' conversations and act on them from a page, use [the worker console](console.md).
+
 `asf-hub ui` serves a page on `127.0.0.1` only (port `8765` by default) and prints its address with a token, new on
 every run unless `--token` is given. It shows the sessions, worker runs, locks and the feed, refreshes every 15
 seconds, and lets you message a session and release a lock (it asks first when the holder is still active). A

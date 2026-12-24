@@ -48,7 +48,7 @@ flowchart TB
 | Project extensions | A repository's own skills, agents, workflows and rules | the repository's `.claude/` or any enabled plugin; wired in only through `extensions` |
 | Portable skills | Self-contained skills for other agents and skill marketplaces | `distribution.json` of the core and packs → `dist/skills/`; see [Portable skills](#portable-skills) |
 
-- All five plugins live in this repository. Versions are git tags `<plugin>--v<semver>`; `dependencies` ranges resolve against them. One repository per pack was rejected: the manifest format and the core change together.
+- All six plugins live in this repository. Versions are git tags `<plugin>--v<semver>`; `dependencies` ranges resolve against them. One repository per pack was rejected: the manifest format and the core change together.
 - One plugin with every language was rejected: the skill descriptions of every enabled plugin load into every session, so a .NET-only repository would carry TypeScript, Swift and Python skills.
 - A repository enables the core and only the packs it needs. A pack pulls the core in through `dependencies`.
 - Packs do not import core code at runtime: another plugin's install path is not a stable contract. The shared gate helper ("block only new violations") is copied into each pack by `scripts/sync-shared.py`; a test fails when the copies drift.

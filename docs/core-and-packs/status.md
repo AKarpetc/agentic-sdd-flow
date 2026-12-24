@@ -123,6 +123,15 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-24, later) — core 0.13.0, asf-console 0.1.0
+
+A new plugin, `asf-console`: a local page over the session hub with every worker it launched, their conversations and the owner's actions — answer, interrupt, stop, allow or deny, launch. `asf-console install` keeps it running on macOS; [console.md](../console.md) describes it.
+
+- A Claude worker's conversation is read from Claude Code's own transcript, which has the times and every run of it; an Antigravity worker's from its run log.
+- Everything is done as `owner` with a permanent token that only the page's own address holds; the service listens on `127.0.0.1` only.
+- A worker has one live run: `dispatch` and `tell` refuse a second one in the transaction that records it, and a message to a worker that is still starting reaches that run.
+- The page shows this machine. Workers of other machines over ssh are the next step.
+
 ## Done (2026-12-24) — core 0.12.0, asf-dotnet 0.5.2, asf-typescript, asf-swift, asf-python 0.2.2
 
 Memory, part 2:
