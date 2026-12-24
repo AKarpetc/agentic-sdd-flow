@@ -1,0 +1,199 @@
+"""asf-console: the commands, the token file and the launchd agent."""
+from __future__ import annotations
+
+import io
+import os
+import plistlib
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import _paths
+
+from asf_console import cli, hosts, launchd
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        env = patch.dict(os.environ, {"ASF_CONSOLE_DIR": str(self.dir / "console"), "HOME": tmp.name,
+                                      "ASF_HUB_DIR": str(self.dir / "hub"), "PATH": "/opt/tools & more:/usr/bin"})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("ASF_HUB_WORKER", None)
+        self.addCleanup(setattr, sys, "path", list(sys.path))
+
+    def main(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+
+class TokenTest(Base):
+    def test_the_token_is_made_once_and_only_its_owner_reads_it(self):
+        first = cli.token()
+        self.assertGreaterEqual(len(first), 32)
+        self.assertEqual(cli.token(), first)
+        self.assertEqual(stat.S_IMODE((self.dir / "console" / "token").stat().st_mode), 0o600)
+
+    def test_an_empty_token_file_is_an_error_not_an_open_door(self):
+        (self.dir / "console").mkdir()
+        (self.dir / "console" / "token").write_text("\n")
+        code, _, err = self.main("open")
+        self.assertEqual(code, 1)
+        self.assertIn("token", err)
+
+
+class CommandTest(Base):
+    def test_a_worker_may_not_use_the_console(self):
+        with patch.dict(os.environ, {"ASF_HUB_WORKER": "1"}):
+            for command in ("run", "install", "uninstall", "open"):
+                with self.subTest(command=command):
+                    code, _, err = self.main(command)
+                    self.assertEqual(code, 1)
+                    self.assertIn("worker", err)
+
+    def test_open_gives_the_token_after_the_hash(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            self.port(sock.getsockname()[1])
+            with patch.object(cli.webbrowser, "open", return_value=True) as browser:
+                self.assertEqual(self.main("open")[0], 0)
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}/#token={cli.token()}"
+            browser.assert_called_once_with(url)
+            self.assertEqual(self.main("open", "--print")[1].strip(), url)
+
+    def port(self, number: int) -> None:
+        path = hosts.write_default()
+        path.write_text(path.read_text().replace("{", f'{{"port": {number},', 1))
+
+    def test_open_without_a_service_says_how_to_start_it(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port(sock.getsockname()[1])
+            with patch.object(cli.webbrowser, "open") as browser:
+                code, _, err = self.main("open")
+            self.assertEqual((code, browser.called), (1, False))
+            self.assertIn("asf-console install", err)
+
+    def test_a_busy_port_is_one_line(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            self.port(sock.getsockname()[1])
+            code, _, err = self.main("run")
+        self.assertEqual((code, err.count("\n")), (1, 1))
+        self.assertIn(str(sock and hosts.load().port), err)
+
+    def test_a_wrong_hosts_file_is_one_line(self):
+        hosts.write_default().write_text("{")
+        code, _, err = self.main("run")
+        self.assertEqual((code, err.count("\n")), (1, 1))
+
+    def test_run_serves_the_page(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.port(port)
+        env = {**os.environ, "PATH": "/usr/bin:/bin"}
+        proc = subprocess.Popen([sys.executable, str(Path(_paths.CONSOLE_SCRIPTS) / "asf-console.py"), "run"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        timer = threading.Timer(20, proc.kill)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        try:
+            self.assertIn(str(port), proc.stdout.readline())
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+                conn.sendall(f"GET / HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+                self.assertIn(b"200", conn.recv(100))
+        finally:
+            proc.terminate()
+            proc.communicate(timeout=10)
+
+
+class LaunchdTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.calls: list[list[str]] = []
+        self.failures = 0
+        for target, value in ((launchd, "_run"),):
+            patcher = patch.object(target, value, self.launchctl)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name, value in (("platform", "darwin"),):
+            patcher = patch.object(launchd.sys, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        sleep = patch.object(launchd.time, "sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+        self.plist = self.dir / "Library" / "LaunchAgents" / "com.agentic-sdd-flow.console.plist"
+
+    def launchctl(self, argv: list[str]) -> tuple[int, str]:
+        self.calls.append(argv)
+        if argv[1] == "bootstrap" and self.failures:
+            self.failures -= 1
+            return 5, "Input/output error"
+        return 0, ""
+
+    def test_install_starts_the_service_with_the_path_it_was_called_with(self):
+        code, out, err = self.main("install")
+        self.assertEqual((code, err), (0, ""))
+        plist = plistlib.loads(self.plist.read_bytes())
+        self.assertEqual((plist["Label"], plist["KeepAlive"]), ("com.agentic-sdd-flow.console", True))
+        self.assertEqual(plist["EnvironmentVariables"]["PATH"], "/opt/tools & more:/usr/bin")
+        self.assertEqual(plist["EnvironmentVariables"]["ASF_HUB_DIR"], str(self.dir / "hub"))
+        self.assertEqual(plist["ProgramArguments"][-2:],
+                         [str(Path(_paths.CONSOLE_SCRIPTS) / "asf-console.py"), "run"])
+        self.assertEqual([c[1] for c in self.calls], ["bootout", "bootstrap"])
+        self.assertIn("hosts.json", out)
+        self.assertNotIn(cli.token(), out + self.plist.read_text())
+
+    def test_the_marketplace_checkout_wins_over_the_versioned_copy(self):
+        market = self.dir / ".claude" / "plugins" / "marketplaces" / "agentic-sdd-flow" / "plugins" / "asf-console"
+        market.mkdir(parents=True)
+        self.main("install")
+        self.assertEqual(plistlib.loads(self.plist.read_bytes())["ProgramArguments"][-2],
+                         str(market / "scripts" / "asf-console.py"))
+
+    def test_install_again_keeps_the_hosts_and_waits_for_the_old_service_to_go(self):
+        path = hosts.write_default()
+        mine = path.read_text().replace("{}", '{"acme": "/src/acme"}')
+        path.write_text(mine)
+        self.failures = 2
+        self.assertEqual(self.main("install")[0], 0)
+        self.assertEqual(path.read_text(), mine)
+        self.assertEqual([c[1] for c in self.calls].count("bootstrap"), 3)
+
+    def test_a_service_that_does_not_start_is_an_error(self):
+        self.failures = 1000
+        code, _, err = self.main("install")
+        self.assertEqual(code, 1)
+        self.assertIn("Input/output error", err)
+
+    def test_uninstall_stops_the_service_and_keeps_the_settings(self):
+        self.main("install")
+        self.assertEqual(self.main("uninstall")[0], 0)
+        self.assertFalse(self.plist.exists())
+        self.assertTrue((self.dir / "console" / "hosts.json").exists())
+
+    def test_elsewhere_than_macos_the_service_is_started_by_hand(self):
+        with patch.object(launchd.sys, "platform", "linux"):
+            code, _, err = self.main("install")
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertIn("asf-console run", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

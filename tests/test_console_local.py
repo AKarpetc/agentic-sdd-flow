@@ -87,6 +87,18 @@ class StateTest(Base):
             self.hub.set_status(WORKER, state, "no access to the feed")
             self.assertEqual((self.row()["state"], self.row()["text"]), ("waiting", "no access to the feed"))
 
+    def test_a_waiting_worker_that_got_an_answer_no_longer_needs_the_owner(self):
+        self.running()
+        self.hub.set_status(WORKER, "waiting", "Which size?")
+        self.clock.tick(minutes=1)
+        self.hub.post(ORCH, "relayed", to=WORKER, kind="event")
+        self.assertEqual(self.row()["state"], "waiting")
+        self.hub.post(ORCH, "50", to=WORKER, kind="request")
+        self.assertEqual(self.row()["state"], "working")
+        self.clock.tick(minutes=1)
+        self.hub.set_status(WORKER, "waiting", "And the order?")
+        self.assertEqual(self.row()["state"], "waiting")
+
     def test_an_open_permission_waits_with_its_request(self):
         run = self.running()
         perm = permits.ask(self.hub, {**run, "state": "running"}, "rm -r build", "outside the folder")

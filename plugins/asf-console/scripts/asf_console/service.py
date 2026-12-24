@@ -7,6 +7,7 @@ from __future__ import annotations
 import hmac
 import http.server
 import json
+import os
 import sys
 import traceback
 from collections.abc import Callable
@@ -17,6 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 from asf_hub.resources import NoRoom
 from asf_hub.store import HubError
 
+from .hosts import Config
+from .local import LocalHost
 from .poller import Poller
 
 ADDRESS = "127.0.0.1"
@@ -189,3 +192,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def make_server(port: int, token: str, hosts: dict[str, Poller], page_dir: Path) -> Server:
     """The bound server; `hosts` maps a machine name to its poller. Port 0 takes a free one."""
     return Server(port, token, hosts, page_dir)
+
+
+def start(config: Config, token: str, page_dir: Path) -> Server:
+    """The bound server over this machine's hub; the caller runs it."""
+    os.environ.pop("CLAUDE_PROJECT_DIR", None)  # the project of a worker follows from its folder, not the caller's
+    local = config.local
+    return make_server(config.port, token, {local.name: Poller(local.name, LocalHost(local))}, page_dir)

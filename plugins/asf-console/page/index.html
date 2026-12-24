@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Workers</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23234e5c'/%3E%3Cpath d='M4 5h8M4 8h5M4 11h7' stroke='white' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.mjs"></script>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div id="machines" role="group"></div>
+  <button id="launch" type="button" class="primary"></button>
+</header>
+<p id="notice" role="alert" hidden></p>
+<main>
+  <nav id="list" aria-labelledby="title"></nav>
+  <section id="detail" aria-live="off"></section>
+</main>
+<dialog id="stop-dialog" aria-labelledby="stop-title">
+  <h2 id="stop-title"></h2>
+  <p id="stop-text"></p>
+  <p class="error" role="alert"></p>
+  <div class="buttons"><button type="button" class="cancel"></button><button type="button" class="danger" id="stop-yes"></button></div>
+</dialog>
+<dialog id="launch-dialog" aria-labelledby="launch-title">
+  <form id="launch-form">
+    <h2 id="launch-title"></h2>
+    <p id="no-projects" hidden></p>
+    <div id="launch-fields"></div>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" class="cancel"></button><button type="submit" class="primary" id="launch-yes"></button></div>
+  </form>
+</dialog>
+</body>
+</html>

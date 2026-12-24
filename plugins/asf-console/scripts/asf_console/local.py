@@ -108,8 +108,12 @@ class LocalHost:
 
     @staticmethod
     def _state(h: Hub, run: dict, session: dict, asks: bool) -> str:
+        """`waiting` while the worker needs an answer it has not got; an ended run is done, failed, stopped or lost."""
         if run["state"] in dispatch.ALIVE_STATES:
-            if asks or session.get("state") in ("waiting", "blocked"):
+            stuck = session.get("state") in ("waiting", "blocked") and not h.db.execute(
+                "SELECT 1 FROM messages WHERE recipient = ? AND at > ? AND kind != 'event' LIMIT 1",
+                (run["name"], session.get("status_at") or "")).fetchone()
+            if asks or stuck:
                 return "waiting"
             return "starting" if run["state"] == "starting" else "working"
         if run["state"] != "exited":
