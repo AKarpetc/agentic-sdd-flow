@@ -127,5 +127,5 @@ dialog p { margin-bottom: 12px; }
   #launch-fields { grid-template-columns: 1fr; }
 }
 .head .branch { max-height: 6.5em; overflow-y: auto; }
-.branch span::after { content: " · "; }
+.branch span:not(:last-child)::after { content: " · "; }
 .talk-error { padding: 8px 24px; font-size: 13px; }
