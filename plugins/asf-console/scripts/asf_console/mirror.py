@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -37,8 +38,9 @@ class Mirror:
                  runner: dispatch.Runner = dispatch.subprocess_runner):
         self.host, self.remote, self.local, self.store = host, remote, local, store
         self.hub_factory, self.clock, self.runner = hub_factory, clock, runner
-        self.launching: set[str] = set()  # launches this process is waiting for
+        self.launching: Counter[str] = Counter()  # launches and messages this process is waiting for
         self.starting = threading.Lock()  # one launch or resume at a time: the loser must not free the winner's ticket
+        self.turn = threading.RLock()  # a look at a worker and a change of its state here do not mix
         self._step = threading.Lock()
         self._collect = threading.Lock()
         self._delivering: set[int] = set()
@@ -176,12 +178,12 @@ class Mirror:
     def _follow(self, hub: Hub, seen: list[dict], tracked: list[str], began: float) -> None:
         """Workers seen there become sessions here; a worker that ended gives its ticket back."""
         for there in seen:
-            with self._apart(str(there["name"])):
+            with self._apart(str(there["name"])), self.turn:
                 self._follow_one(hub, there, began)
         for there_name in set(tracked) - {there["name"] for there in seen}:
             worker = self.store.find(self.host.name, there_name)
             name = worker["name"] if worker else ""
-            if worker and name not in self.launching and self.clock() - worker["launched_at"] > LAUNCH_SECONDS:
+            if worker and not self.launching[name] and self.clock() - worker["launched_at"] > LAUNCH_SECONDS:
                 self._unlock(hub, worker)
                 self.store.save(name, state="ended")
                 self._alert(hub, worker, f"{name} did not start on {self.host.name}; the ticket is free again")
@@ -193,7 +195,7 @@ class Mirror:
                 return
             worker = self._add(there, "launching")
         name = worker["name"]
-        if not there["live"] and (name in self.launching or worker["launched_at"] >= began):
+        if not there["live"] and (self.launching[name] or worker["launched_at"] >= began):
             return  # looked at before it was launched or resumed
         if there["live"] and (worker["state"] != "live" or worker["run"] != there["id"]):
             self.store.save(name, state="live", run=there["id"], branch=there["branch"])

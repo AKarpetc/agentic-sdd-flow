@@ -133,7 +133,7 @@ class Link:
                     box = self._waiting.pop(str(answer.get("id")), None)
             if box is not None:
                 box.put(answer)
-            elif line.strip():
+            elif not isinstance(answer, dict) and line.strip():  # an answer that came too late is no explanation
                 self._noise.append(line.strip())
         self._threads[2].join(END_SECONDS)
         last = f": {self._noise[-1][:300]}" if self._noise else ""

@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import _paths  # noqa: F401 - puts the plugins on the import path
 
+from _console_net import Computer, git, origin
 from asf_console.hosts import HostConfig
 from asf_console.local import LocalHost
 from asf_hub import dispatch, permits
@@ -256,6 +260,68 @@ class BrokenOffTest(Base):
             self.assertIsNone(self.host.done_since("tell", {"worker": WORKER, "text": "Add a test"}, self.since()))
         self.assertEqual(self.hub.db.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 1)
         self.assertEqual(self.hub.db.execute("SELECT COUNT(*) FROM messages WHERE text = 'Add a test'").fetchone()[0], 0)
+
+
+class UndoTest(unittest.TestCase):
+    """Taking back a launch that died midway, on real git."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.pc = Computer(Path(tmp.name).resolve(), "pc", origin(Path(tmp.name).resolve()))
+        self.host = LocalHost(HostConfig("pc", {"other": self.pc.home / "other" / "acme-api", "acme-api": self.pc.repo}),
+                              hub_factory=self.pc.hub)
+        shutil.copytree(self.pc.repo, self.pc.home / "other" / "acme-api")
+        self.base = git(self.pc.repo, "rev-parse", "HEAD")
+        self.tree = self.pc.src / "acme-api-ABC-1"
+        self.hub = self.pc.hub()
+        self.addCleanup(self.hub.close)
+        self.params = {"project": "acme-api", "name": "w-pc", "reuse": False, "base": self.base}
+
+    def launch(self, name: str = "w-pc", pid: int = 999999999, lock: bool = True) -> None:
+        """What is left of a launch: its row, and with `lock` the ticket, the folder and the branch."""
+        self.hub.db.execute(
+            "INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, branch, argv, state, started_at, "
+            "supervisor_pid) VALUES (?, 'claude', 'orch', 'acme-api', 'ABC-1', 'ticket:ABC-1', ?, 'feature/ABC-1', '[]', "
+            "'starting', ?, ?)", (name, str(self.tree), self.hub._now(), pid))
+        if lock:
+            self.hub.claim(name, "ticket:ABC-1")
+            git(self.pc.repo, "worktree", "add", "-b", "feature/ABC-1", str(self.tree), self.base)
+
+    def undo(self) -> None:
+        with patch("asf_console.local.START_WAIT", 0):
+            self.assertIsNone(self.host.done_since("dispatch", self.params, time.time() - 60))
+
+    def branches(self, repo: Path) -> str:
+        return git(repo, "branch", "--list", "feature/ABC-1")
+
+    def test_its_own_folder_and_branch_go(self):
+        self.launch()
+        self.undo()
+        self.assertEqual((self.tree.exists(), self.branches(self.pc.repo)), (False, ""))
+
+    def test_the_branch_of_another_clone_with_the_same_folder_name_stays(self):
+        other = self.pc.home / "other" / "acme-api"
+        git(other, "branch", "feature/ABC-1")
+        self.launch()
+        self.undo()
+        self.assertIn("feature/ABC-1", self.branches(other))
+
+    def test_the_work_of_somebody_who_took_the_ticket_meanwhile_stays(self):
+        self.launch(lock=False)
+        self.launch("by-hand", pid=os.getpid())
+        self.undo()
+        self.assertTrue((self.tree / "a.txt").is_file())
+        self.assertIn("feature/ABC-1", self.branches(self.pc.repo))
+
+    def test_a_branch_that_has_commits_stays(self):
+        self.launch()
+        (self.tree / "b.txt").write_text("work")
+        git(self.tree, "add", ".")
+        git(self.tree, "commit", "-q", "-m", "work")
+        self.undo()
+        self.assertTrue((self.tree / "b.txt").is_file())
+        self.assertIn("feature/ABC-1", self.branches(self.pc.repo))
 
 
 class DispatchTest(Base):

@@ -5,6 +5,7 @@ import json
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from typing import Any
 
 from asf_hub import dispatch
@@ -102,36 +103,40 @@ class Fleet:
         if mirror is None:
             return self.machine(host).host.tell(worker, text, now=now, by=by)
         row = self._store.find(host, worker) or mirror.adopt(worker)
-        if row["state"] != "ended":
-            try:
-                return mirror.remote.tell(worker=worker, text=text, now=now, by=by)
-            finally:
-                mirror.wake()
-        with mirror.starting:
-            return self._resume_far(mirror, row["name"], text, now, by)
+        with mirror.starting if row["state"] == "ended" else nullcontext():
+            return self._tell_far(mirror, row["name"], text, now, by)
 
-    def _resume_far(self, mirror: Mirror, name: str, text: str, now: bool, by: str) -> dict:
-        """A finished worker takes its ticket again before it goes on; a ticket taken meanwhile refuses."""
-        row = self._store.worker(name) or {}
-        ended = row["state"] == "ended"  # another message may have resumed it since
-        mirror.launching.add(name)
-        try:
+    def _tell_far(self, mirror: Mirror, name: str, text: str, now: bool, by: str) -> dict:
+        """A finished worker takes its ticket again before it goes on; a ticket taken meanwhile refuses. One thought
+        live may have ended unseen: then it goes on all the same, and the mirror sees to the ticket."""
+        with mirror.turn:
+            row = self._store.worker(name) or {}
+            ended = row["state"] == "ended"  # another message may have resumed it since
             if ended:
                 self._claim(name, row["lock"], mirror)
-                self._store.save(name, state="launching", launched_at=self.clock(), renewed_at=self.clock(), unlocked=0)
+                self._store.save(name, state="launching", renewed_at=self.clock(), unlocked=0)
+            mirror.launching[name] += 1
+        try:
             out = mirror.remote.tell(worker=row["there"], text=text, now=now, by=by)
+            if out["how"] == "resume" and not ended:
+                self._store.save(name, state="launching", renewed_at=0)
         except HubError as exc:
-            launched = (self._store.worker(name) or {}).get("state") == "launching"
-            if ended and launched and not (isinstance(exc, Disconnected) and exc.sent):
+            if ended and not (isinstance(exc, Disconnected) and exc.sent):
                 self._release(name, row["lock"])
                 self._store.save(name, state="ended")
             raise
         finally:
-            mirror.launching.discard(name)
-            mirror.wake()
+            self._begun(mirror, name)
         if out["how"] == "resume" and row["orchestrator"] not in ("", by):
             self._post(by, f"resumed {name}: {text}", row)
         return out
+
+    def _begun(self, mirror: Mirror, name: str) -> None:
+        """The launch or message is over: looks that began before this moment say nothing about the worker."""
+        with mirror.turn:
+            self._store.save(name, launched_at=self.clock())
+            mirror.launching[name] -= 1
+        mirror.wake()
 
     def stop(self, host: str | None, worker: str, by: str = OWNER) -> dict:
         host, worker = self._find(host, worker)
@@ -227,9 +232,9 @@ class Fleet:
             raise HubError(f"{name} is already running on {mirror.host.name}: message it with tell or stop it first")
         mirror.step()  # the messages of the launch must come after the first number that is carried
         lock = self.machine(self.home).host.lock(project, key)
-        mirror.launching.add(name)
+        self._claim(name, lock, mirror, tool, repo.name, key)
+        mirror.launching[name] += 1
         try:
-            self._claim(name, lock, mirror, tool, repo.name, key)
             self._store.save(name, there=name, host=mirror.host.name, lock=lock, project=project, base=commit or "",
                              orchestrator=by, card=key, state="launching", launched_at=self.clock(),
                              renewed_at=self.clock(), unlocked=0, conflict="", collected="")
@@ -242,8 +247,7 @@ class Fleet:
                     self._store.save(name, state="ended")
                 raise
         finally:
-            mirror.launching.discard(name)
-            mirror.wake()
+            self._begun(mirror, name)
         self._post(by, f"launched {name} ({tool}) on {mirror.host.name}: {key}", {"project": repo.name, "card": key})
         return {"name": name}
 

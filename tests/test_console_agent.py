@@ -185,6 +185,12 @@ class LinkTest(unittest.TestCase):
         thread.join(5)
         self.assertEqual((len(slow), link.alive), (1, True))
 
+    def test_a_late_answer_is_not_given_as_the_reason_of_the_end(self):
+        link = self.link("(say({'id':'old'},ok=True,result='private text'),sys.exit(1))")
+        with self.assertRaises(Disconnected) as caught:
+            link.call("1", "state", {}, 5)
+        self.assertNotIn("private", str(caught.exception))
+
     def test_a_silent_computer_ends_the_connection(self):
         link = self.link("pass")
         with self.assertRaisesRegex(Disconnected, "did not answer"):

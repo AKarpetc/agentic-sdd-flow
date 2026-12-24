@@ -6,6 +6,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from asf_hub import redact
+
 from .store import Store
 
 
@@ -65,7 +67,7 @@ class Poller:
                 if self.store and (state["workers"] != self._state["workers"] or not self._known):
                     self.store.keep_state(self.name, state)
             except Exception as exc:  # whatever breaks one machine must not take the page down
-                state, error = None, str(exc) or type(exc).__name__
+                state, error = None, redact.scrub(str(exc)) or type(exc).__name__
             with self._changed:
                 self._error = error
                 if state is None:

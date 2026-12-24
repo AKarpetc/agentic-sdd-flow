@@ -377,7 +377,9 @@ class LocalHost:
                 name = params.get("name") or ""
                 run = self._run_since(h, name, at)
                 if run and not self._started(h, run["id"]):
-                    self._undo(h, run, made_tree=not params.get("reuse", True))
+                    if not params.get("reuse", True):
+                        self._remove_tree(h, run, params)
+                    h.db.execute("DELETE FROM runs WHERE id = ?", (run["id"],))
                     return None
                 return {"name": name} if run else None
             worker = str(params.get("worker") or params.get("to"))
@@ -389,7 +391,7 @@ class LocalHost:
                 return {"id": sent["id"]} if sent else None
             run = self._run_since(h, worker, at)
             if run and not self._started(h, run["id"]):
-                self._undo(h, run, made_tree=False)
+                h.db.execute("DELETE FROM runs WHERE id = ?", (run["id"],))
                 if sent:  # the repeat posts it again
                     h.db.execute("DELETE FROM messages WHERE id = ?", (sent["id"],))
                 return None
@@ -413,13 +415,21 @@ class LocalHost:
                 return False
             time.sleep(0.1)
 
-    def _undo(self, h: Hub, run: dict, made_tree: bool) -> None:
-        """Takes back a launch that died before its worker started. The launch had checked that the ticket's folder and
-        branch did not exist, so with `made_tree` both are its own."""
-        h.db.execute("DELETE FROM runs WHERE id = ?", (run["id"],))
-        repo = self.config.projects.get(next((name for name, folder in self.config.projects.items()
-                                              if folder.name == run["project"]), ""))
-        if made_tree and repo and run["branch"]:
-            for argv in (("worktree", "remove", "--force", "--force", run["cwd"]), ("branch", "-D", run["branch"])):
-                with suppress(HubError):  # it had not come that far
-                    self._git(repo, *argv)
+    def _remove_tree(self, h: Hub, run: dict, params: dict) -> None:
+        """Removes the folder and the branch of a launch that died before its worker started, and only what is surely
+        its own: the ticket is still held in its name, nobody else runs there and the branch is where it began. What
+        is left makes the repeated launch refuse."""
+        repo, base = self.config.projects.get(params.get("project", "")), params.get("base") or "HEAD"
+        held = any(lock["key"] == run["key"] and lock["owner"] == run["name"] for lock in h.locks())
+        others = h.db.execute("SELECT 1 FROM runs WHERE cwd = ? AND id != ? AND ended_at IS NULL LIMIT 1",
+                              (run["cwd"], run["id"])).fetchone()
+        if repo is None or not run["branch"] or not held or others:
+            return
+        branch = f"refs/heads/{run['branch']}"
+        with suppress(HubError):  # it had not come that far, or the branch has moved on
+            commit = self._git(repo, "rev-parse", "--verify", f"{base}^{{commit}}")
+            if self._git(repo, "rev-parse", "--verify", branch) != commit:
+                return
+            if Path(run["cwd"]).exists():
+                self._git(repo, "worktree", "remove", "--force", "--force", run["cwd"])
+            self._git(repo, "update-ref", "-d", branch, commit)

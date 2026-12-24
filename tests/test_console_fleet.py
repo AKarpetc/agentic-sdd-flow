@@ -394,6 +394,51 @@ class LockTest(Case):
             self.step()
         self.assertEqual(self.owner_of(), FAR)
 
+    def test_a_look_from_before_a_resume_of_a_worker_thought_live_does_not_free_the_ticket(self):
+        self.launch()
+        self.step()
+        self.end()  # not seen here yet
+        mirror = self.fleet.mirrors["pc"]
+        real = mirror.remote.sync
+
+        def slow(**kw):
+            got = real(**kw)
+            self.fleet.tell("pc", FAR, "Fix the test")
+            return got
+
+        with patch.object(mirror.remote, "sync", slow, create=True):
+            self.step()
+        self.assertEqual((self.owner_of(), self.fleet.store.worker(FAR)["state"]), (FAR, "launching"))
+        self.assertTrue(any(to == ORCH and text.startswith(f"resumed {FAR}") for _, to, text in self.feed()))
+
+    def test_a_look_that_began_during_a_resume_does_not_free_the_ticket(self):
+        self.launch()
+        self.step()
+        self.end()
+        self.step()
+        mirror = self.fleet.mirrors["pc"]
+        looked, told = threading.Event(), threading.Event()
+        sync, call = mirror.remote.sync, mirror.remote.call
+
+        def late(**kw):
+            got = sync(**{**kw, "names": [FAR]})
+            looked.set()
+            told.wait(20)
+            return got
+
+        def tell(method, **kw):
+            if method == "tell":
+                round_.start()
+                looked.wait(20)
+            return call(method, **kw)
+
+        round_ = threading.Thread(target=self.step)
+        with patch.object(mirror.remote, "sync", late, create=True), patch.object(mirror.remote, "call", tell):
+            self.fleet.tell("pc", FAR, "Fix the test", by=ORCH)
+            told.set()
+            round_.join(20)
+        self.assertEqual(self.owner_of(), FAR)
+
     def test_a_worker_finished_there_before_it_was_seen_takes_the_ticket_to_go_on(self):
         self.step()
         self.by_hand("ABC-1")
