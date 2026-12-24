@@ -20,7 +20,7 @@ from asf_console.hosts import HostConfig
 from asf_console.link import Disconnected, Link
 from asf_console.remote import RemoteHost
 from asf_hub.resources import NoRoom
-from asf_hub.store import HubError
+from asf_hub.store import BUSY, HubError
 
 
 class FakeHost:
@@ -99,7 +99,7 @@ class AgentTest(JournalCase):
             agent = self.make()
             with patch("asf_console.agent.os.getpid", return_value=-2):
                 agent.answer({"id": "r-2", "method": "dispatch", "params": {"name": "w-pc", "reuse": False}})
-            self.assertEqual(agent.host.calls, [("dispatch", {"name": "w-pc", "reuse": True})])
+            self.assertEqual(agent.host.calls, [("dispatch", {"name": "w-pc", "reuse": False})])
 
     def test_a_repeat_waits_for_the_first_one_that_is_still_at_work(self):
         self.agent.host.gate.clear()
@@ -119,6 +119,20 @@ class AgentTest(JournalCase):
         source = ["rubbish\n", "[1]\n", json.dumps(self.hello()) + "\n"]
         serve(source, sink, Agent(Journal(self.path), {}, FakeHost))
         self.assertEqual([json.loads(line)["id"] for line in sink.getvalue().splitlines()], ["h"])
+
+    def test_a_busy_database_is_not_the_answer_for_good(self):
+        self.agent.host.error = HubError(BUSY)
+        request = {"id": "r-1", "method": "post", "params": {"to": "w"}}
+        self.assertEqual(self.agent.answer(request)["kind"], "later")
+        self.agent.host.error = None
+        self.assertTrue(self.agent.answer(request)["ok"])
+
+    def test_half_an_emoji_does_not_silence_the_answer(self):
+        self.agent.host.config = None
+        sink = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        source = [json.dumps({"id": "1", "method": "state", "params": {"text": "\ud83d"}}) + "\n"]
+        serve(source, sink, self.agent)
+        self.assertEqual(json.loads(sink.buffer.getvalue())["result"]["text"], "\ud83d")
 
     def test_an_unknown_method_and_a_secret_in_an_error(self):
         self.assertIn("no method", self.agent.answer({"id": "1", "method": "done_since", "params": {}})["error"])
@@ -153,6 +167,23 @@ class LinkTest(unittest.TestCase):
         with self.assertRaisesRegex(Disconnected, "pc ended: .*(Permission denied|Welcome)") as caught:
             link.call("1", "state", {}, 5)
         self.assertTrue(caught.exception.sent)
+
+    def test_one_slow_answer_does_not_end_a_connection_that_answers_others(self):
+        link = self.link("(say(r,ok=True,result=1) if r['method']=='quick' else None)")
+        slow: list[Exception] = []
+
+        def ask() -> None:
+            try:
+                link.call("1", "slow", {}, 0.5)
+            except Disconnected as exc:
+                slow.append(exc)
+
+        thread = threading.Thread(target=ask)
+        thread.start()
+        time.sleep(0.2)
+        self.assertEqual(link.call("2", "quick", {}, 5), 1)
+        thread.join(5)
+        self.assertEqual((len(slow), link.alive), (1, True))
 
     def test_a_silent_computer_ends_the_connection(self):
         link = self.link("pass")
@@ -284,6 +315,30 @@ class ProcessTest(unittest.TestCase):
                     if "still stopping" not in str(exc) or time.monotonic() > end:
                         raise
                     time.sleep(0.1)
+
+    def broken_off(self, method: str, params: dict, computer: Computer) -> dict:
+        """Asks an agent that dies in the middle of its launch, then a new one with the same number."""
+        hook = computer.repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text("#!/bin/sh\np=$PPID\n"
+                        "while [ $p -gt 1 ]; do case $(ps -o args= -p $p) in *asf-console.py*) kill -9 $p; exit;; esac\n"
+                        "p=$(ps -o ppid= -p $p | tr -d ' '); done\n")
+        hook.chmod(0o755)
+        host = RemoteHost(computer.config(), sleep=lambda s: hook.unlink(missing_ok=True) or time.sleep(0.1))
+        self.addCleanup(host.close)
+        return host.call(method, **params)
+
+    def test_a_launch_that_died_midway_is_done_again(self):
+        computer = self.computer()
+        name = "acme-api-abc-1-claude-pc"
+        got = self.broken_off("dispatch", {"project": "acme-api", "key": "ABC-1", "brief": "Do it", "tool": "claude",
+                                           "by": "orch", "name": name, "reuse": False}, computer)
+        self.assertEqual(got, {"name": name})
+        end = time.monotonic() + 10
+        while not computer.rows("SELECT pid FROM runs")[-1]["pid"] and time.monotonic() < end:
+            time.sleep(0.05)
+        [run] = computer.rows("SELECT state, cwd FROM runs")
+        self.assertEqual(run["state"], "running")
+        self.assertTrue((Path(run["cwd"]) / "a.txt").is_file())
 
     def test_a_computer_without_the_plugin_says_so(self):
         computer = self.computer()

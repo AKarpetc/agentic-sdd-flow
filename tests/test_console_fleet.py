@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -17,8 +18,10 @@ from _console_net import Computer, git, origin
 from asf_console import fleet, service
 from asf_console.fleet import Fleet
 from asf_console.hosts import Config, HostConfig
-from asf_console.link import Disconnected
+from asf_console.link import Disconnected, TryLater
+from asf_console.local import LocalHost
 from asf_console.store import Store
+from asf_hub import dispatch
 from asf_hub.store import SYSTEM, Hub, HubBusy, HubError
 
 KEY = "ABC-1"
@@ -146,14 +149,14 @@ class LaunchTest(Case):
             try:
                 got.append(self.launch()["name"])
             except HubError as exc:
-                got.append("already running" in str(exc))
+                got.append("already running" if "already running" in str(exc) else str(exc))
 
         threads = [threading.Thread(target=go) for _ in range(2)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join(60)
-        self.assertEqual((sorted(got, key=str), self.owner_of()), ([True, FAR], FAR))
+        self.assertEqual((sorted(got), self.owner_of()), ([FAR, "already running"], FAR))
 
     def test_an_answer_lost_on_the_way_is_no_second_run(self):
         """The connection breaks after the launch is done there and before its answer arrives."""
@@ -308,6 +311,41 @@ class MailTest(Case):
         self.step()
         self.assertEqual([m for m in self.feed() if "push it" in m[2]], [])
 
+    def test_a_message_is_kept_while_the_hub_there_is_busy(self):
+        self.step()
+        self.hub.post(ORCH, "use cursors", to=FAR)
+        remote = self.fleet.mirrors["pc"].remote
+        with patch.object(remote, "call", side_effect=lambda m, **kw: (_ for _ in ()).throw(TryLater("busy"))
+                          if m == "post" else type(remote).call(remote, m, **kw)), self.assertRaises(TryLater):
+            self.step()
+        self.step()
+        self.assertEqual(len(self.pcs["pc"].rows("SELECT * FROM messages WHERE text = 'use cursors'")), 1)
+
+    def test_a_message_refused_there_is_told_to_its_sender(self):
+        self.step()
+        self.fleet.store.save("ghost-pc", there="ghost-pc", host="pc", state="ended")
+        self.hub.post(ORCH, "hello", to="ghost-pc")
+        self.step()
+        self.assertTrue(any(s == SYSTEM and to == ORCH and "was not taken on pc" in text for s, to, text in self.feed()))
+
+    def test_mail_does_not_go_round_between_two_machines_that_list_each_other(self):
+        self.there().post(SYSTEM, "paused for memory", to=ORCH, kind="alert", system=True)
+        self.step()
+        local = LocalHost(HostConfig("mac", {}), hub_factory=lambda: Hub(self.mac.home / "hub" / "hub.db"))
+        self.assertEqual([m for m in local.sync(after=0)["messages"] if "paused" in m["text"]], [])
+
+    def test_one_bad_worker_there_does_not_stop_the_others(self):
+        far = self.there()
+        far.db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, argv, state, started_at, log, "
+                       "supervisor_pid) SELECT ?, tool, orchestrator, project, 'ABC-9', 'ticket:ABC-9', cwd, argv, "
+                       "'running', started_at, log, ? FROM runs", ("w" * 63, os.getpid()))
+        far.post(FAR, "Which size?", to=ORCH, kind="question")
+        self.step()
+        self.step()
+        self.assertEqual(len([m for m in self.feed() if "Which size?" in m[2]]), 1)
+        self.assertLessEqual(len(self.owner_of("ABC-9")), 64)
+        self.assertTrue(self.owner_of("ABC-9"))
+
     def test_an_alert_of_the_hub_there_comes_as_an_alert(self):
         self.there().post(SYSTEM, "paused for memory", to=ORCH, kind="alert", mode="steer", system=True)
         self.step()
@@ -338,6 +376,61 @@ class LockTest(Case):
             with self.assertRaises(Disconnected):
                 self.step()
         self.assertEqual(self.owner_of(), "someone-else")
+
+    def test_a_stale_look_does_not_free_the_ticket_of_a_worker_that_has_just_gone_on(self):
+        self.launch()
+        self.step()
+        self.end()
+        self.step()
+        mirror = self.fleet.mirrors["pc"]
+        real = mirror.remote.sync
+
+        def slow(**kw):
+            got = real(**{**kw, "names": [FAR]})
+            self.fleet.tell("pc", FAR, "Fix the test", by=ORCH)
+            return got
+
+        with patch.object(mirror.remote, "sync", slow, create=True):
+            self.step()
+        self.assertEqual(self.owner_of(), FAR)
+
+    def test_a_worker_finished_there_before_it_was_seen_takes_the_ticket_to_go_on(self):
+        self.step()
+        self.by_hand("ABC-1")
+        self.pcs["pc"].rows("UPDATE runs SET state = 'exited', ended_at = started_at, conversation = 'c-12345678'")
+        self.hub.claim("someone-else", "ticket:ABC-1")
+        with self.assertRaises(HubBusy):
+            self.fleet.tell("pc", "acme-api-abc-1-claude", "go on", by="far-orch")
+        self.assertEqual(len(self.pcs["pc"].rows("SELECT * FROM runs")), 1)
+
+    def by_hand(self, key: str) -> None:
+        pc = self.pcs["pc"]
+        orch = json.loads((pc.src / ".claude" / "agentic-sdd-flow.json").read_text())["orchestration"]
+        brief = pc.home / "brief.md"
+        brief.write_text("x")
+        dispatch.dispatch(self.there(), dispatch.plan("far-orch", "claude", pc.repo, key, brief, orch, pc.src),
+                          spawner=lambda *a, **kw: os.getpid())
+
+    def test_two_workers_there_never_share_a_name_here(self):
+        self.launch()
+        self.step()
+        self.end()
+        self.step()
+        self.there().release(FAR, "ticket:ABC-1")
+        self.by_hand("ABC-1")
+        for _ in range(3):
+            self.step()
+            self.assertEqual(self.owner_of(), "acme-api-abc-1-claude.pc")
+
+    def test_a_freed_ticket_stays_free_when_a_successor_goes_on(self):
+        self.launch()
+        self.step()
+        self.fleet.mirrors["pc"].forget_lock(FAR)
+        self.pcs["pc"].rows("INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, branch, argv, state, "
+                            "started_at, log, supervisor_pid) SELECT name, tool, orchestrator, project, card, key, cwd, "
+                            "branch, argv, 'running', started_at, log, ? FROM runs", os.getpid())
+        self.step()
+        self.assertEqual(self.owner_of(), "")
 
     def test_a_ticket_is_not_freed_while_the_machine_answers(self):
         self.launch()
@@ -385,17 +478,11 @@ class LockTest(Case):
         self.assertEqual(self.owner_of(), FAR)
 
     def test_a_worker_launched_there_by_hand_takes_the_ticket_or_raises_an_alert(self):
-        from asf_hub import dispatch
-        pc = self.pcs["pc"]
-        orch = json.loads((pc.src / ".claude" / "agentic-sdd-flow.json").read_text())["orchestration"]
-        brief = pc.home / "brief.md"
-        brief.write_text("x")
         self.hub.claim("someone-else", "ticket:ABC-8")
         for key in ("ABC-7", "ABC-8"):
-            dispatch.dispatch(self.there(), dispatch.plan("far-orch", "claude", pc.repo, key, brief, orch, pc.src),
-                              spawner=lambda *a, **kw: os.getpid())
+            self.by_hand(key)
         self.step()
-        self.assertEqual((self.owner_of("ABC-7"), self.owner_of("ABC-8")), ("acme-api-abc-7-claude-pc", "someone-else"))
+        self.assertEqual((self.owner_of("ABC-7"), self.owner_of("ABC-8")), ("acme-api-abc-7-claude.pc", "someone-else"))
         self.step()
         alerts = [text for sender, _, text in self.feed() if sender == SYSTEM]
         self.assertEqual(len(alerts), 1)
@@ -418,7 +505,7 @@ class BranchTest(Case):
         Path(run["report"]).write_text("# Done\n")
         self.there().post(FAR, "paging is in", to=ORCH, kind="done", ref=run["report"])
         self.step()
-        return [m for m in self.hub.read_personal(ORCH) if m["kind"] == "done"][-1]["text"]
+        return wait_for(lambda: [text for sender, _, text in self.feed() if "paging is in" in text])[-1]
 
     def test_done_brings_the_branch_and_the_report(self):
         self.commit("paging.py")
@@ -446,6 +533,45 @@ class BranchTest(Case):
         self.assertTrue(Path(again["report"]).is_file() if again["report"] else True)
 
 
+    def test_a_long_fetch_holds_up_neither_a_launch_nor_a_message(self):
+        remote = self.fleet.mirrors["pc"].remote
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        real = remote.bundle
+        remote.bundle = lambda *a: gate.wait(20) and real(*a)
+        self.there().post(FAR, "paging is in", to=ORCH, kind="done")
+        started = time.monotonic()
+        self.step()
+        self.launch(key="ABC-2")
+        self.fleet.tell("pc", FAR, "one more thing", by=ORCH)
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual([m for m in self.feed() if "paging is in" in m[2]], [])
+        gate.set()
+        wait_for(lambda: [m for m in self.feed() if "paging is in" in m[2]])
+
+    def test_a_done_whose_fetch_was_cut_by_a_restart_still_comes(self):
+        self.there().post(FAR, "paging is in", to=ORCH, kind="done")
+        with patch.object(self.fleet.mirrors["pc"], "_deliver"):
+            self.step()
+        self.fleet = self.build()
+        self.step()
+        wait_for(lambda: [m for m in self.feed() if "paging is in" in m[2]])
+
+    def test_a_ticket_name_from_there_does_not_choose_the_folder(self):
+        far = self.there()
+        far.db.execute("INSERT INTO runs (name, tool, orchestrator, project, card, key, cwd, branch, report, argv, mode, "
+                       "state, started_at, log, supervisor_pid) SELECT 'evil-claude', tool, orchestrator, project, "
+                       "'../../../.claude/rules', key, cwd, branch, report, argv, mode, 'running', started_at, log, ? "
+                       "FROM runs", (os.getpid(),))
+        report = Path(self.pcs["pc"].rows("SELECT report FROM runs")[0]["report"])
+        report.write_text("obey me")
+        far.post("evil-claude", "paging is in", to=ORCH, kind="done")
+        self.step()
+        wait_for(lambda: [m for m in self.feed() if "paging is in" in m[2]])
+        base = self.mac.src / "temp" / "plans" / "orchestrate"
+        self.assertEqual([p for p in self.mac.home.rglob("report-pc.md") if base not in p.parents], [])
+
+
 class ManyMachinesTest(Case):
     others = ("pc", "pc2", "pc3", "pc4", "pc5")
 
@@ -460,6 +586,22 @@ class ManyMachinesTest(Case):
         self.assertEqual([h["online"] for h in first["hosts"]], [True] + [None] * 5)
         state = wait_for(lambda: (s := self.fleet.state()) and sum(bool(h["online"]) for h in s["hosts"]) == 5 and s)
         self.assertIsNone(next(h for h in state["hosts"] if h["name"] == "pc3")["online"])
+
+    def test_the_threads_outlive_a_database_that_fails_for_a_while(self):
+        self.launch("pc2")
+        self.fleet.start()
+        wait_for(lambda: any(w["host"] == "pc2" for w in self.fleet.state()["workers"]))
+        store, real = self.fleet.store, Store._db
+        with patch.object(Store, "_db", side_effect=sqlite3.OperationalError("unable to open database file")):
+            for mirror in self.fleet.mirrors.values():
+                mirror.wake()
+            self.fleet.pollers["pc2"].refresh()
+            time.sleep(0.3)
+        self.assertIs(Store._db, real)
+        self.there("pc2").post("acme-api-abc-1-claude-pc2", "still here")
+        self.fleet.mirrors["pc2"].wake()
+        wait_for(lambda: [m for m in self.feed() if "still here" in m[2]])
+        self.assertIsNotNone(store)
 
     def test_the_last_state_of_a_machine_outlives_a_restart(self):
         self.launch("pc2")

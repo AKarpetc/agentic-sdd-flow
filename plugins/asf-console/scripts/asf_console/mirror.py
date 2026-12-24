@@ -2,29 +2,31 @@
 from __future__ import annotations
 
 import base64
-import binascii
+import hashlib
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 import asf_config
 from asf_hub import dispatch
-from asf_hub.store import CLAIM_TTL, KINDS, MAX_TEXT, OWNER, STATES, SYSTEM, Hub, HubBusy, HubError
+from asf_hub.store import BUSY, CLAIM_TTL, KINDS, MAX_TEXT, OWNER, STATES, SYSTEM, Hub, HubBusy, HubError
 
 from .hosts import HostConfig
-from .link import Disconnected
+from .link import Disconnected, TryLater
 from .store import Store
 
 RENEW_SECONDS = 300
 LAUNCH_SECONDS = 300
 GIT_TIMEOUT = 120
 BUSY_PAUSE, QUIET_PAUSE = 3.0, 15.0
+MAX_NAME = 64
 
 
 class Mirror:
@@ -39,6 +41,7 @@ class Mirror:
         self.starting = threading.Lock()  # one launch or resume at a time: the loser must not free the winner's ticket
         self._step = threading.Lock()
         self._collect = threading.Lock()
+        self._delivering: set[int] = set()
         self._wake = threading.Event()
         self._closed = False
         self._said = ""
@@ -54,12 +57,13 @@ class Mirror:
 
     def _watch(self) -> None:
         while not self._closed:
+            busy = True
             try:
                 self.step()
                 self._report("")
+                busy = any(w["state"] != "ended" for w in self.store.workers(self.host.name))
             except Exception as exc:  # the next round tries again; the log keeps each new reason once
                 self._report(str(exc) or type(exc).__name__)
-            busy = any(w["state"] != "ended" for w in self.store.workers(self.host.name))
             self._wake.wait(BUSY_PAUSE if busy else QUIET_PAUSE)
             self._wake.clear()
 
@@ -77,6 +81,7 @@ class Mirror:
         """Locks first: they must hold while the machine is unreachable, and after a long sleep of this one."""
         with self._step:
             hub = self.hub_factory()
+            began = self.clock()
             try:
                 self._renew(hub)
                 tracked = [w["there"] for w in self.store.workers(self.host.name) if w["state"] != "ended"]
@@ -84,13 +89,15 @@ class Mirror:
                     self.store.set_cursor(self.host.name, "out", hub.last_id())
                 after = self.store.cursor(self.host.name, "in")
                 got = self.remote.sync(after=after, names=tracked)
-                self._follow(hub, got["workers"], tracked)
+                self._follow(hub, got["workers"], tracked, began)
                 for message in got["messages"]:
-                    self._bring(hub, message)
+                    with self._apart(f"message #{message['id']}"):
+                        self._bring(hub, message)
                     self.store.set_cursor(self.host.name, "in", message["id"])
                 if got["cursor"] < (after or 0):
                     self.store.forget_copies(self.host.name, got["cursor"])
                 self.store.set_cursor(self.host.name, "in", got["cursor"])
+                self._deliver()
                 self._send(hub)
             finally:
                 hub.close()
@@ -99,7 +106,20 @@ class Mirror:
         now = self.clock()
         for worker in self.store.workers(self.host.name):
             if worker["state"] != "ended" and now - worker["renewed_at"] >= RENEW_SECONDS:
-                self._lock(hub, worker)
+                with self._apart(worker["name"]):
+                    self._lock(hub, worker)
+
+    @contextmanager
+    def _apart(self, what: str) -> Iterator[None]:
+        """One worker or message that cannot be taken is told in the log and must not stop the others."""
+        try:
+            yield
+        except (Disconnected, TryLater):
+            raise
+        except (HubError, ValueError, KeyError, TypeError) as exc:
+            if str(exc) == BUSY:
+                raise
+            print(f"{self.host.name}: {what}: {exc}", file=sys.stderr, flush=True)
 
     def _lock(self, hub: Hub, worker: dict) -> None:
         """Takes or extends the ticket's lock; a ticket somebody else holds is told once."""
@@ -124,49 +144,87 @@ class Mirror:
                  ref=worker["card"], mode="steer", system=True)
 
     def home_name(self, there: str) -> str:
-        """The worker's name in this hub: a worker of this machine may have the same one."""
-        return there if there.endswith(f"-{self.host.name}") else f"{there}-{self.host.name}"
+        """The worker's name in this hub, one for each name there. A worker launched there by hand gets `.pc`, one
+        launched from here ends with `-pc` already; workers of this machine have neither."""
+        name = there if there.endswith(f"-{self.host.name}") else f"{there}.{self.host.name}"
+        if len(name) <= MAX_NAME:
+            return name
+        tail = f"-{hashlib.sha1(there.encode()).hexdigest()[:8]}.{self.host.name}"
+        return name[:MAX_NAME - len(tail)] + tail
 
-    def _follow(self, hub: Hub, seen: list[dict], tracked: list[str]) -> None:
+    def adopt(self, there: str) -> dict:
+        """Takes up a worker of that machine that this one has not followed yet."""
+        for seen in self.remote.sync(after=None, names=[there])["workers"]:
+            if seen["name"] == there:
+                self._add(seen, "live" if seen["live"] else "ended")
+        row = self.store.find(self.host.name, there)
+        if row is None:
+            raise HubError(f'no runs of worker "{there}" on {self.host.name}')
+        return row
+
+    def _add(self, there: dict, state: str) -> dict:
+        """The row of a worker launched there. Its ticket and lock name files and locks here, so they are checked."""
+        card = str(there["card"])
+        card = card if dispatch.KEY_RE.match(card) and card[0].isalnum() else ""
+        lock = there["key"] if card and str(there["key"]).endswith(f":{card}") else ""
+        name = self.home_name(there["name"])
+        self.store.save(name, there=there["name"], host=self.host.name, state=state, lock=lock, card=card,
+                        project=there["project"], branch=there["branch"], orchestrator=there["orchestrator"],
+                        launched_at=0)
+        return self.store.worker(name) or {}
+
+    def _follow(self, hub: Hub, seen: list[dict], tracked: list[str], began: float) -> None:
         """Workers seen there become sessions here; a worker that ended gives its ticket back."""
         for there in seen:
-            name = self.home_name(there["name"])
-            worker = self.store.worker(name)
-            if worker is None:
-                if not there["live"]:
-                    continue
-                self.store.save(name, there=there["name"], host=self.host.name, state="launching", lock=there["key"], project=there["project"],
-                                branch=there["branch"], orchestrator=there["orchestrator"], card=there["card"],
-                                launched_at=self.clock())
-                worker = self.store.worker(name) or {}
-            session = json.dumps([there["state"], there["status"]], ensure_ascii=False)
-            if there["live"] and (worker["state"] != "live" or worker["run"] != there["id"]):
-                self.store.save(name, state="live", run=there["id"], branch=there["branch"], unlocked=0)
-                hub.join(name, there["tool"], there["project"], f"{there['card']} on {self.host.name}")
-                self._lock(hub, self.store.worker(name) or {})
-            if session != worker["session"]:
-                state = there["state"] if there["state"] in STATES else "working"
-                hub.set_status(name, state, there["status"])
-                self.store.save(name, session=session)
-            if not there["live"] and worker["state"] != "ended" and name not in self.launching:
-                self._unlock(hub, worker)
-                self.store.save(name, state="ended", run=there["id"])
-        for name in {self.home_name(n) for n in set(tracked) - {there["name"] for there in seen}} - self.launching:
-            worker = self.store.worker(name)
-            if worker and self.clock() - worker["launched_at"] > LAUNCH_SECONDS:
+            with self._apart(str(there["name"])):
+                self._follow_one(hub, there, began)
+        for there_name in set(tracked) - {there["name"] for there in seen}:
+            worker = self.store.find(self.host.name, there_name)
+            name = worker["name"] if worker else ""
+            if worker and name not in self.launching and self.clock() - worker["launched_at"] > LAUNCH_SECONDS:
                 self._unlock(hub, worker)
                 self.store.save(name, state="ended")
                 self._alert(hub, worker, f"{name} did not start on {self.host.name}; the ticket is free again")
 
+    def _follow_one(self, hub: Hub, there: dict, began: float) -> None:
+        worker = self.store.find(self.host.name, there["name"])
+        if worker is None:
+            if not there["live"]:
+                return
+            worker = self._add(there, "launching")
+        name = worker["name"]
+        if not there["live"] and (name in self.launching or worker["launched_at"] >= began):
+            return  # looked at before it was launched or resumed
+        if there["live"] and (worker["state"] != "live" or worker["run"] != there["id"]):
+            self.store.save(name, state="live", run=there["id"], branch=there["branch"])
+            hub.join(name, there["tool"], there["project"], f"{worker['card']} on {self.host.name}")
+            self._lock(hub, self.store.worker(name) or {})
+        session = json.dumps([there["state"], there["status"]])
+        if session != worker["session"]:
+            hub.set_status(name, there["state"] if there["state"] in STATES else "working", there["status"])
+            self.store.save(name, session=session)
+        if not there["live"] and worker["state"] != "ended":
+            self._unlock(hub, worker)
+            self.store.save(name, state="ended", run=there["id"], unlocked=0)
+
     # ---------- mail ----------
 
     def _bring(self, hub: Hub, message: dict) -> None:
-        """Copies one message of a worker, or of the hub about one, into this hub; twice is as good as once."""
-        sender = message["sender"] if message["sender"] == SYSTEM else self.home_name(message["sender"])
-        mark = f"[{self.host.name}#{message['id']}]"
-        worker = self.store.worker(sender) if sender != SYSTEM else None
-        if sender != SYSTEM and (worker is None or worker["host"] != self.host.name):
+        """Takes one message of a worker, or of the hub about one; a `done` waits for its branch beside the round."""
+        if message["sender"] == SYSTEM:
+            self._copy(hub, message, SYSTEM)
             return
+        worker = self.store.find(self.host.name, message["sender"])
+        if worker is None:
+            return
+        if message["kind"] == "done":
+            self.store.add_finished(self.host.name, message)
+        else:
+            self._copy(hub, message, worker["name"])
+
+    def _copy(self, hub: Hub, message: dict, sender: str, tail: str = "", ref: str | None = None) -> None:
+        """Posts the copy into this hub; twice is as good as once."""
+        mark = f"[{self.host.name}#{message['id']}]"
         begun = self.store.begin_copy(self.host.name, message["id"])
         if begun == "done":
             return
@@ -176,18 +234,36 @@ class Mirror:
             if row:
                 self.store.end_copy(self.host.name, message["id"], row["id"])
                 return
-        text, ref = message["text"], message["ref"]
-        if message["kind"] == "done" and worker:
-            result = self.collect(sender)
-            tail = f"\n{describe(result, self.host.name)}"
-            text, ref = text[:MAX_TEXT - len(mark) - len(tail) - 1] + tail, result.get("report") or ""
-        to = message["recipient"]
-        if self.store.worker(self.home_name(to)):
-            to = self.home_name(to)
-        copy = hub.post(sender, f"{mark} {text}", to=to, project=message["project"],
-                        kind=message["kind"] if message["kind"] in KINDS else "update", ref=ref,
+        to = self.store.find(self.host.name, message["recipient"])
+        text = message["text"][:MAX_TEXT - len(mark) - len(tail) - 1] + tail
+        copy = hub.post(sender, f"{mark} {text}", to=to["name"] if to else message["recipient"],
+                        project=message["project"], kind=message["kind"] if message["kind"] in KINDS else "update",
+                        ref=message["ref"] if ref is None else ref,
                         mode="steer" if message["mode"] != "queue" else "queue", system=sender == SYSTEM)
         self.store.end_copy(self.host.name, message["id"], copy["id"])
+
+    def _deliver(self) -> None:
+        """Brings the branch of every finished worker in a thread of its own: a big one takes minutes."""
+        for message in self.store.finished(self.host.name):
+            if message["id"] not in self._delivering:
+                self._delivering.add(message["id"])
+                threading.Thread(target=self._deliver_one, args=(message,), name=f"branch-{self.host.name}",
+                                 daemon=True).start()
+
+    def _deliver_one(self, message: dict) -> None:
+        try:
+            worker = self.store.find(self.host.name, message["sender"]) or {}
+            result = self.collect(worker["name"])
+            hub = self.hub_factory()
+            try:
+                self._copy(hub, message, worker["name"], f"\n{describe(result, self.host.name)}", result["report"])
+            finally:
+                hub.close()
+            self.store.drop_finished(self.host.name, message["id"])
+        except Exception as exc:  # it stays among the finished ones and the next round takes it again
+            print(f"{self.host.name}: done #{message['id']}: {exc}", file=sys.stderr, flush=True)
+        finally:
+            self._delivering.discard(message["id"])
 
     def _send(self, hub: Hub) -> None:
         """Takes this hub's messages for workers there; the request number keeps a repeat from posting twice."""
@@ -201,10 +277,12 @@ class Mirror:
                     self.remote.call("post", request=f"mail-{self.local.name}-{m['id']}-{m['at']}", sender=m["sender"],
                                      to=names[m["recipient"]], text=m["text"], kind=m["kind"], ref=m["ref"], mode=m["mode"],
                                      project=m["project"])
-                except Disconnected:
+                except (Disconnected, TryLater):
                     raise
                 except HubError as exc:  # refused there: waiting would hold up the rest
-                    self._report(f"message #{m['id']} was not taken: {exc}")
+                    if m["sender"] != SYSTEM:
+                        hub.post(SYSTEM, f"message #{m['id']} to {m['recipient']} was not taken on {self.host.name}: "
+                                 f"{exc}", to=m["sender"], project=m["project"], kind="alert", ref=m["ref"], system=True)
             self.store.set_cursor(self.host.name, "out", m["id"])
 
     # ---------- the branch and the report ----------
@@ -226,7 +304,7 @@ class Mirror:
                     result["report"] = str(self._save_report(worker, repo, got["report"]))
                 if got["bundle"]:
                     result["ref"] = self._fetch(repo, got["branch"], got["bundle"])
-            except (HubError, OSError, KeyError, TypeError, binascii.Error) as exc:
+            except (HubError, OSError, KeyError, TypeError, ValueError, sqlite3.Error) as exc:
                 result["error"] = str(exc) or type(exc).__name__
             self.store.save(name, collected=json.dumps(result, ensure_ascii=False))
             return result
@@ -235,7 +313,10 @@ class Mirror:
         root = Path(asf_config.find_project_root(str(repo)))
         orch = asf_config.orchestration_config(asf_config.load_config(str(root))) or {}
         folder = Path(orch.get("dir") or "temp/plans/orchestrate").expanduser()
-        path = (folder if folder.is_absolute() else root / folder) / worker["card"] / f"report-{self.host.name}.md"
+        base = folder if folder.is_absolute() else root / folder
+        path = base / (worker["card"] or worker["name"]) / f"report-{self.host.name}.md"
+        if base.resolve() not in path.resolve().parents:
+            raise HubError(f"the report of {worker['name']} would leave {base}")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path

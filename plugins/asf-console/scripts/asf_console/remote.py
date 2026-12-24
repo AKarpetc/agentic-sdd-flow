@@ -17,6 +17,7 @@ from .link import Disconnected, Link
 
 HELLO_TIMEOUT = 40  # a sleeping WSL starts first
 READ_TIMEOUT = 15
+CHECK_TIMEOUT = 150  # it may have to fetch the commit first
 WRITE_TIMEOUT = 175
 BUNDLE_TIMEOUT = 600
 RETRY_SECONDS = 40
@@ -66,6 +67,7 @@ class RemoteHost:
     def call(self, method: str, request: str | None = None, **params: Any) -> Any:
         """One request; an action (`WRITES`) is repeated while the connection breaks, under the same number."""
         write = method in WRITES
+        timeout = WRITE_TIMEOUT if write else CHECK_TIMEOUT if method == "check" else READ_TIMEOUT
         request = request or uuid.uuid4().hex
         end = self._clock() + RETRY_SECONDS
         sent = False
@@ -73,7 +75,7 @@ class RemoteHost:
             link = None
             try:
                 link = self._connected(now=write)
-                return link.call(request, method, params, WRITE_TIMEOUT if write else READ_TIMEOUT)
+                return link.call(request, method, params, timeout)
             except Disconnected as exc:
                 sent = sent or exc.sent
                 unreachable = link is None and not sent

@@ -62,6 +62,8 @@ class Poller:
             all_finished = time.monotonic() - self._all_at < self.idle
             try:
                 state, error = self.host.state(all_finished=all_finished), ""
+                if self.store and (state["workers"] != self._state["workers"] or not self._known):
+                    self.store.keep_state(self.name, state)
             except Exception as exc:  # whatever breaks one machine must not take the page down
                 state, error = None, str(exc) or type(exc).__name__
             with self._changed:
@@ -69,8 +71,6 @@ class Poller:
                 if state is None:
                     self._since = self._since or datetime.now(timezone.utc).isoformat(timespec="seconds")
                 else:
-                    if self.store and (state["workers"] != self._state["workers"] or not self._known):
-                        self.store.keep_state(self.name, state)
                     self._state, self._since, self._all, self._known = state, None, all_finished, True
 
     def refresh_within(self, seconds: float) -> None:
@@ -85,7 +85,7 @@ class Poller:
             self._changed.notify_all()
 
     def _wake(self) -> None:
-        if self._thread is None and not self._closed:
+        if (self._thread is None or not self._thread.is_alive()) and not self._closed:
             self._thread = threading.Thread(target=self._loop, name=f"poll-{self.name}", daemon=True)
             self._thread.start()
 

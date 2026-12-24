@@ -220,6 +220,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.ask("POST", "/api/stop", b"x" * (service.MAX_BODY + 1))[0], 413)
         self.assertEqual(self.host.calls, [])
 
+    def test_half_an_emoji_does_not_break_the_state(self):
+        self.host.rows = [{"name": "w1", "old": False, "text": "\ud83d"}]
+        self.assertEqual(self.ask("GET", "/api/state")[1]["workers"][0]["text"], "\ud83d")
+
     def test_an_error_carries_no_secret(self):
         self.host.error = HubError("git: https://bob:hunter2@example.com is gone")
         status, body = self.ask("POST", "/api/stop", {"host": "mac", "worker": "w1"})

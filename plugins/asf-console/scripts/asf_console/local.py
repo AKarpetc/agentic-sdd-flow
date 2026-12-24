@@ -4,9 +4,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
@@ -14,7 +16,7 @@ from pathlib import Path
 
 import asf_config
 from asf_hub import dispatch, events, permits, redact, resources
-from asf_hub.store import OWNER, SYSTEM, Hub, HubError
+from asf_hub.store import MAX_TEXT, OWNER, SYSTEM, Hub, HubError
 
 from . import transcript
 from .hosts import HostConfig
@@ -28,6 +30,8 @@ GIT_TIMEOUT = 120
 SYNC_MESSAGES = 200
 MAX_BUNDLE = 200 * 1024 * 1024
 MAX_REPORT = 200_000
+START_WAIT = 5.0
+CARRIED_RE = re.compile(r"\[[a-z0-9][a-z0-9-]{0,15}#\d+\] ")
 
 
 class _Said:
@@ -327,7 +331,8 @@ class LocalHost:
                 return {"workers": workers, "messages": [], "cursor": last}
             rows = [dict(r) for r in h.db.execute("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?",
                                                   (after, SYNC_MESSAGES))]
-            said = [m for m in rows if m["sender"] in latest or (m["sender"] == SYSTEM and m["recipient"] not in latest)]
+            said = [m for m in rows if m["sender"] in latest or (
+                m["sender"] == SYSTEM and m["recipient"] not in latest and not CARRIED_RE.match(m["text"]))]
             return {"workers": workers, "messages": said, "cursor": rows[-1]["id"] if rows else last}
 
     def post(self, sender: str, to: str, text: str, kind: str = "update", ref: str = "", mode: str = "queue",
@@ -365,22 +370,56 @@ class LocalHost:
         return out
 
     def done_since(self, method: str, params: dict, since: float) -> dict | None:
-        """What a broken-off request had already done here; None when nothing."""
+        """What a broken-off request had already done here; None when nothing, after a half-made launch is undone."""
         at = datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds")
         with self._hub() as h:
             if method == "dispatch":
                 name = params.get("name") or ""
-                row = h.db.execute("SELECT name FROM runs WHERE name = ? AND started_at >= ?", (name, at)).fetchone()
-                return {"name": row["name"]} if row else None
-            worker = params.get("worker") or params.get("to")
+                run = self._run_since(h, name, at)
+                if run and not self._started(h, run["id"]):
+                    self._undo(h, run, made_tree=not params.get("reuse", True))
+                    return None
+                return {"name": name} if run else None
+            worker = str(params.get("worker") or params.get("to"))
             if method == "stop":
-                run = dispatch.last_run(h, worker)
-                return {"name": worker, "state": "stopped"} if run["state"] == "stopped" else None
+                return {"name": worker, "state": "stopped"} if dispatch.last_run(h, worker)["state"] == "stopped" else None
             sent = h.db.execute("SELECT id FROM messages WHERE recipient = ? AND at >= ? AND text = ? AND kind != 'event'",
-                                (worker, at, params["text"].strip())).fetchone()
-            if not sent:
-                return None
+                                (worker, at, params["text"].strip()[:MAX_TEXT])).fetchone()
             if method == "post":
-                return {"id": sent["id"]}
-            resumed = h.db.execute("SELECT 1 FROM runs WHERE name = ? AND started_at >= ?", (worker, at)).fetchone()
-            return {"how": "resume" if resumed else "message", "name": worker}
+                return {"id": sent["id"]} if sent else None
+            run = self._run_since(h, worker, at)
+            if run and not self._started(h, run["id"]):
+                self._undo(h, run, made_tree=False)
+                if sent:  # the repeat posts it again
+                    h.db.execute("DELETE FROM messages WHERE id = ?", (sent["id"],))
+                return None
+            return {"how": "resume" if run else "message", "name": worker} if sent else None
+
+    @staticmethod
+    def _run_since(h: Hub, name: str, at: str) -> dict | None:
+        row = h.db.execute("SELECT * FROM runs WHERE name = ? AND started_at >= ? ORDER BY id DESC LIMIT 1",
+                           (name, at)).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def _started(h: Hub, run_id: int) -> bool:
+        """Whether the run got its supervisor: one that has just started writes the worker's pid in a moment."""
+        end = time.monotonic() + START_WAIT
+        while True:
+            run = dispatch.run_row(h, run_id)
+            if run["pid"] or run["ended_at"] or dispatch.is_alive(run["supervisor_pid"]):
+                return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.1)
+
+    def _undo(self, h: Hub, run: dict, made_tree: bool) -> None:
+        """Takes back a launch that died before its worker started. The launch had checked that the ticket's folder and
+        branch did not exist, so with `made_tree` both are its own."""
+        h.db.execute("DELETE FROM runs WHERE id = ?", (run["id"],))
+        repo = self.config.projects.get(next((name for name, folder in self.config.projects.items()
+                                              if folder.name == run["project"]), ""))
+        if made_tree and repo and run["branch"]:
+            for argv in (("worktree", "remove", "--force", "--force", run["cwd"]), ("branch", "-D", run["branch"])):
+                with suppress(HubError):  # it had not come that far
+                    self._git(repo, *argv)

@@ -8,6 +8,7 @@ import queue
 import signal
 import subprocess
 import threading
+import time
 from collections import deque
 from typing import Any
 
@@ -16,7 +17,10 @@ from asf_hub.store import HubBusy, HubError
 
 NOISE_LINES = 5
 END_SECONDS = 3
-ERRORS = {"room": NoRoom, "busy": HubBusy}
+
+
+class TryLater(HubError):
+    """The other machine could not do it now, for example because its hub is busy; nothing was decided."""
 
 
 class Disconnected(HubError):
@@ -27,12 +31,16 @@ class Disconnected(HubError):
         self.sent = sent
 
 
+ERRORS = {"room": NoRoom, "busy": HubBusy, "later": TryLater}
+
+
 class Link:
     """Starts `argv`, writes `script` to its shell and then talks to the program the script starts."""
 
     def __init__(self, name: str, argv: list[str], script: str):
         self.name = name
         self.reason = ""
+        self._heard = time.monotonic()
         self._waiting: dict[str, queue.Queue] = {}
         self._lock = threading.Lock()
         self._noise: deque[str] = deque(maxlen=NOISE_LINES)
@@ -53,17 +61,24 @@ class Link:
         return not self.reason
 
     def call(self, request: str, method: str, params: dict, timeout: float) -> Any:
-        """The result of one request; a silent computer ends the connection."""
+        """The result of one request. A computer that said nothing at all meanwhile ends the connection; one that
+        answered others is only slow with this."""
+        asked = time.monotonic()
         box: queue.Queue[dict | None] = queue.Queue(1)
         with self._lock:
             if self.reason:
                 raise Disconnected(self.reason)
             self._waiting[request] = box
-        self._out.put(json.dumps({"id": request, "method": method, "params": params}, ensure_ascii=False) + "\n")
+        self._out.put(json.dumps({"id": request, "method": method, "params": params}) + "\n")
         try:
             answer = box.get(timeout=timeout)
         except queue.Empty:
-            self.close(f"{self.name} did not answer within {timeout:g} s")
+            slow = f"{self.name} did not answer {method} within {timeout:g} s"
+            if self._heard >= asked:
+                with self._lock:
+                    self._waiting.pop(request, None)
+                raise Disconnected(slow, sent=True) from None
+            self.close(slow)
             answer = None
         if answer is None:
             raise Disconnected(self.reason, sent=True)
@@ -107,6 +122,7 @@ class Link:
         pipe = self._proc.stdout
         assert pipe is not None
         for line in pipe:
+            self._heard = time.monotonic()
             try:
                 answer = json.loads(line)
             except ValueError:

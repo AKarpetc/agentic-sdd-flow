@@ -236,6 +236,28 @@ class ActionTest(Base):
         self.assertEqual(stop.call_args.args[1:], (WORKER, "owner"))
 
 
+class BrokenOffTest(Base):
+    def since(self) -> float:
+        return self.clock().timestamp()
+
+    def test_a_long_message_is_recognised_although_the_hub_cut_it(self):
+        self.running()
+        self.clock.tick(minutes=1)
+        text = "x" * 5000
+        self.host.tell(WORKER, text)
+        self.assertEqual(self.host.done_since("tell", {"worker": WORKER, "text": text}, self.since())["how"], "message")
+
+    def test_a_resume_whose_supervisor_never_started_is_undone(self):
+        self.end(self.running())
+        self.clock.tick(minutes=1)
+        self.host.tell(WORKER, "Add a test")
+        self.hub.db.execute("UPDATE runs SET supervisor_pid = 999999999 WHERE state = 'starting'")
+        with patch("asf_console.local.START_WAIT", 0):
+            self.assertIsNone(self.host.done_since("tell", {"worker": WORKER, "text": "Add a test"}, self.since()))
+        self.assertEqual(self.hub.db.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 1)
+        self.assertEqual(self.hub.db.execute("SELECT COUNT(*) FROM messages WHERE text = 'Add a test'").fetchone()[0], 0)
+
+
 class DispatchTest(Base):
     def briefs(self) -> list[str]:
         return sorted(str(p.relative_to(self.repo.parent)) for p in self.repo.parent.rglob("brief*.md"))

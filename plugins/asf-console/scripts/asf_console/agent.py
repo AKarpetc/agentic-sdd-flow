@@ -18,7 +18,7 @@ from typing import IO, Any
 
 from asf_hub import dispatch, redact
 from asf_hub.resources import NoRoom
-from asf_hub.store import HubBusy, HubError
+from asf_hub.store import BUSY, Hub, HubBusy, HubError
 
 from .hosts import HostConfig
 from .local import LocalHost
@@ -29,6 +29,7 @@ WRITES = ("tell", "stop", "dispatch", "post")
 KEEP_SECONDS = 7 * 24 * 3600
 WAIT_SECONDS = 170
 THREADS = 8
+SILENCE_SECONDS = 1800
 
 
 class Journal:
@@ -77,12 +78,19 @@ class Journal:
 
     def finish(self, request: str, answer: dict) -> None:
         with self._db() as db:
-            db.execute("UPDATE requests SET answer = ? WHERE id = ?", (json.dumps(answer, ensure_ascii=False), request))
+            db.execute("UPDATE requests SET answer = ? WHERE id = ?", (json.dumps(answer), request))
+        self._mine.discard(request)
+
+    def leave(self, request: str) -> None:
+        """Nothing was decided: a repeat looks at what is there and tries again."""
+        with self._db() as db:
+            db.execute("UPDATE requests SET pid = 0 WHERE id = ?", (request,))
         self._mine.discard(request)
 
 
 def _failure(exc: Exception) -> dict:
-    kind = "room" if isinstance(exc, NoRoom) else "busy" if isinstance(exc, HubBusy) else \
+    later = isinstance(exc, sqlite3.OperationalError) or str(exc) == BUSY
+    kind = "later" if later else "room" if isinstance(exc, NoRoom) else "busy" if isinstance(exc, HubBusy) else \
         "hub" if isinstance(exc, HubError) else "internal"
     if kind == "internal":
         traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
@@ -95,6 +103,7 @@ class Agent:
     def __init__(self, journal: Journal, versions: dict[str, str], make_host: Callable[[HostConfig], Any] = LocalHost):
         self.journal, self.versions, self.make_host = journal, versions, make_host
         self.host: Any = None
+        self.heard = time.monotonic()
 
     def answer(self, request: dict) -> dict:
         method, params, asked = request.get("method"), request.get("params"), str(request.get("id") or "")
@@ -130,12 +139,13 @@ class Agent:
             return before
         try:
             done = self.host.done_since(method, params, since) if since is not None else None
-            if done is None and since is not None and method == "dispatch":
-                params = {**params, "reuse": True}  # the broken-off attempt may have made the worktree
             body = {"ok": True, "result": getattr(self.host, method)(**params) if done is None else done}
         except Exception as exc:  # the refusal is the answer, for a repeat too
             body = _failure(exc)
-        self.journal.finish(asked, body)
+        if body.get("kind") == "later":
+            self.journal.leave(asked)
+        else:
+            self.journal.finish(asked, body)
         return body
 
 
@@ -150,14 +160,22 @@ def serve(source: IO[str], sink: IO[str], agent: Agent) -> None:
             return
         if not isinstance(request, dict):
             return
-        text = json.dumps(agent.answer(request), ensure_ascii=False)
+        text = json.dumps(agent.answer(request))  # ASCII: half an emoji in a log does not fit into UTF-8
         with lock, contextlib.suppress(OSError, ValueError):  # the other side is gone: the journal keeps the answer
             sink.write(text + "\n")
             sink.flush()
 
     with ThreadPoolExecutor(THREADS) as pool:
         for line in source:
+            agent.heard = time.monotonic()
             pool.submit(reply, line)
+
+
+def _end_when_silent(agent: Agent) -> None:
+    """The home machine asks every few seconds: after half an hour without a word the connection is dead."""
+    while time.monotonic() - agent.heard < SILENCE_SECONDS:
+        time.sleep(60)
+    os._exit(0)
 
 
 def run(versions: dict[str, str], journal: Path) -> None:
@@ -165,4 +183,7 @@ def run(versions: dict[str, str], journal: Path) -> None:
     sink = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     os.environ.pop("CLAUDE_PROJECT_DIR", None)
-    serve(sys.stdin, sink, Agent(Journal(journal), versions))
+    Hub().close()  # makes the database before requests come side by side
+    agent = Agent(Journal(journal), versions)
+    threading.Thread(target=_end_when_silent, args=(agent,), daemon=True).start()
+    serve(sys.stdin, sink, agent)

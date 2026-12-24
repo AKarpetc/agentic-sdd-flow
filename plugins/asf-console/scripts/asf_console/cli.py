@@ -5,6 +5,7 @@ import argparse
 import errno
 import hmac
 import http.client
+import io
 import json
 import os
 import secrets
@@ -254,6 +255,8 @@ def _add_worker_commands(commands: argparse._SubParsersAction) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")  # half an emoji of a worker's text
     try:
         if os.environ.get("ASF_HUB_WORKER"):
             raise ConsoleError("a worker does not use the console: it acts for the owner")

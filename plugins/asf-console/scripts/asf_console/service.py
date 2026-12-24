@@ -206,7 +206,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return body
 
     def _json(self, status: int, body: dict) -> None:
-        self._send(status, "application/json", json.dumps(body, ensure_ascii=False).encode())
+        self._send(status, "application/json", json.dumps(body).encode())
 
     def _send(self, status: int, kind: str, data: bytes) -> None:
         try:

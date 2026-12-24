@@ -71,7 +71,7 @@ class Fleet:
         mirror = self.mirrors.get(worker.get("host", ""))
         if mirror is None or self.store is None:
             return worker
-        row = self.store.worker(mirror.home_name(worker["name"]))
+        row = self.store.find(mirror.host.name, worker["name"])
         if row is None:
             return worker
         return {**worker, "collected": json.loads(row["collected"]) if row["collected"] else None,
@@ -101,33 +101,35 @@ class Fleet:
         mirror = self.mirrors.get(host)
         if mirror is None:
             return self.machine(host).host.tell(worker, text, now=now, by=by)
-        with mirror.starting:
-            return self._tell_far(mirror, worker, text, now, by)
-
-    def _tell_far(self, mirror: Mirror, there: str, text: str, now: bool, by: str) -> dict:
-        """A finished worker takes its ticket again before it goes on; a ticket taken meanwhile refuses."""
-        name = mirror.home_name(there)
-        row = self._store.worker(name)
-        ended = row is not None and row["state"] == "ended"
-        if row is not None and ended:
-            mirror.launching.add(name)
+        row = self._store.find(host, worker) or mirror.adopt(worker)
+        if row["state"] != "ended":
             try:
-                self._claim(name, row["lock"], mirror)
-            except HubError:
-                mirror.launching.discard(name)
-                raise
-            self._store.save(name, state="launching", launched_at=self.clock(), renewed_at=self.clock(), unlocked=0)
+                return mirror.remote.tell(worker=worker, text=text, now=now, by=by)
+            finally:
+                mirror.wake()
+        with mirror.starting:
+            return self._resume_far(mirror, row["name"], text, now, by)
+
+    def _resume_far(self, mirror: Mirror, name: str, text: str, now: bool, by: str) -> dict:
+        """A finished worker takes its ticket again before it goes on; a ticket taken meanwhile refuses."""
+        row = self._store.worker(name) or {}
+        ended = row["state"] == "ended"  # another message may have resumed it since
+        mirror.launching.add(name)
         try:
-            out = mirror.remote.tell(worker=there, text=text, now=now, by=by)
+            if ended:
+                self._claim(name, row["lock"], mirror)
+                self._store.save(name, state="launching", launched_at=self.clock(), renewed_at=self.clock(), unlocked=0)
+            out = mirror.remote.tell(worker=row["there"], text=text, now=now, by=by)
         except HubError as exc:
-            if ended and row is not None and not (isinstance(exc, Disconnected) and exc.sent):
+            launched = (self._store.worker(name) or {}).get("state") == "launching"
+            if ended and launched and not (isinstance(exc, Disconnected) and exc.sent):
                 self._release(name, row["lock"])
                 self._store.save(name, state="ended")
             raise
         finally:
             mirror.launching.discard(name)
             mirror.wake()
-        if out["how"] == "resume" and row is not None and row["orchestrator"] not in ("", by):
+        if out["how"] == "resume" and row["orchestrator"] not in ("", by):
             self._post(by, f"resumed {name}: {text}", row)
         return out
 
@@ -147,15 +149,21 @@ class Fleet:
     def collect(self, host: str | None, worker: str) -> dict:
         host, worker = self._find(host, worker)
         mirror = self._mirror(host, "its branch is already here")
-        return mirror.collect(mirror.home_name(worker))
+        return mirror.collect(self._row(host, worker)["name"])
 
     def unlock(self, host: str | None, worker: str) -> dict:
         host, worker = self._find(host, worker)
         mirror = self._mirror(host, "free its ticket with asf-hub release")
         if mirror.remote.connected:
             raise HubError(f"{host} answers: stop the worker instead, its ticket is free when it ends")
-        mirror.forget_lock(mirror.home_name(worker))
+        mirror.forget_lock(self._row(host, worker)["name"])
         return {"name": worker}
+
+    def _row(self, host: str, there: str) -> dict:
+        row = self._store.find(host, there)
+        if row is None:
+            raise HubError(f"{there} is not known on {host} yet")
+        return row
 
     def _mirror(self, host: str, hint: str) -> Mirror:
         mirror = self.mirrors.get(host)

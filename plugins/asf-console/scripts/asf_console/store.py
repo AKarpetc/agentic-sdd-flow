@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS workers (
     conflict TEXT NOT NULL DEFAULT '', collected TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS forwarded (
     host TEXT NOT NULL, message INTEGER NOT NULL, copy INTEGER, PRIMARY KEY (host, message));
+CREATE TABLE IF NOT EXISTS finished (
+    host TEXT NOT NULL, message INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (host, message));
 CREATE TABLE IF NOT EXISTS cursors (host TEXT NOT NULL, way TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY (host, way));
 CREATE TABLE IF NOT EXISTS states (host TEXT PRIMARY KEY, state TEXT NOT NULL);
 """
@@ -48,6 +50,26 @@ class Store:
             row = db.execute("SELECT * FROM workers WHERE name = ?", (name,)).fetchone()
         return dict(row) if row else None
 
+    def find(self, host: str, there: str) -> dict | None:
+        """The worker by its name on its machine."""
+        with self._db() as db:
+            row = db.execute("SELECT * FROM workers WHERE host = ? AND there = ?", (host, there)).fetchone()
+        return dict(row) if row else None
+
+    def add_finished(self, host: str, message: dict) -> None:
+        """A `done` that waits for its branch; it is kept until the copy with the branch is posted."""
+        with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO finished VALUES (?, ?, ?)", (host, message["id"], json.dumps(message)))
+
+    def finished(self, host: str) -> list[dict]:
+        with self._db() as db:
+            rows = db.execute("SELECT body FROM finished WHERE host = ? ORDER BY message", (host,)).fetchall()
+        return [json.loads(row["body"]) for row in rows]
+
+    def drop_finished(self, host: str, message: int) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM finished WHERE host = ? AND message = ?", (host, message))
+
     def workers(self, host: str | None = None) -> list[dict]:
         with self._db() as db:
             rows = db.execute("SELECT * FROM workers WHERE ? IS NULL OR host = ?", (host, host)).fetchall()
@@ -77,7 +99,7 @@ class Store:
 
     def set_cursor(self, host: str, way: str, message: int) -> None:
         with self._db() as db:
-            db.execute("INSERT INTO cursors VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET id = excluded.id",
+            db.execute("INSERT INTO cursors VALUES (?, ?, ?) ON CONFLICT(host, way) DO UPDATE SET id = excluded.id",
                        (host, way, message))
 
     def begin_copy(self, host: str, message: int) -> str:
@@ -105,5 +127,5 @@ class Store:
     def keep_state(self, host: str, state: dict) -> None:
         """The last known state of the machine, shown after a restart while it is unreachable."""
         with self._db() as db:
-            db.execute("INSERT INTO states VALUES (?, ?) ON CONFLICT DO UPDATE SET state = excluded.state",
-                       (host, json.dumps(state, ensure_ascii=False)))
+            db.execute("INSERT INTO states VALUES (?, ?) ON CONFLICT(host) DO UPDATE SET state = excluded.state",
+                       (host, json.dumps(state)))
