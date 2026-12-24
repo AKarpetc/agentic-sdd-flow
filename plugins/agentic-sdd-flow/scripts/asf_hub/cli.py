@@ -539,7 +539,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except sqlite3.Error as exc:
-        print(f"error: hub database {store.db_path()}: {exc}", file=sys.stderr)
+        name, path = ("memory", memory.memory_dir() / "memory.db") if args.action == "memory" else \
+            ("hub", store.db_path())
+        print(f"error: {name} database {path}: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)

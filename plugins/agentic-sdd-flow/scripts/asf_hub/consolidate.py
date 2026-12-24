@@ -16,8 +16,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import redact
-from .memory import (MAX_KEYWORDS, MAX_TEXT, Memory, Scope, _scope_sql, looks_like_instruction, memory_dir,
-                     normalize, owned)
+from .memory import (MAX_KEYWORDS, MAX_TEXT, Memory, MemoryStoreError, Scope, _scope_sql, looks_like_instruction,
+                     memory_dir, normalize, owned)
 
 LOG_LIMIT = 1_000_000
 OPS_SCHEMA: dict = {
@@ -63,16 +63,16 @@ def run_claude(argv: list[str], cwd: Path, timeout: float, env: dict) -> str:
     return out.stdout
 
 
-def parse(stdout: str) -> list[dict]:
-    """The operations from the CLI's JSON envelope: structured_output, else the result text."""
+def parse(stdout: str, field: str = "ops") -> list[dict]:
+    """The answer's list under `field` from the CLI's JSON envelope: structured_output, else the result text."""
     envelope = json.loads(stdout)
     data = envelope.get("structured_output") if isinstance(envelope, dict) else None
     if data is None and isinstance(envelope, dict) and isinstance(envelope.get("result"), str):
         data = json.loads(envelope["result"])
-    ops = data.get("ops") if isinstance(data, dict) else None
-    if not isinstance(ops, list) or not all(isinstance(o, dict) for o in ops):
-        raise ValueError("the model's answer has no ops list")
-    return ops
+    items = data.get(field) if isinstance(data, dict) else None
+    if not isinstance(items, list) or not all(isinstance(o, dict) for o in items):
+        raise ValueError(f"the model's answer has no {field} list")
+    return items
 
 
 def build_prompt(candidates: list[dict], shown: dict[int, list[dict]]) -> str:
@@ -267,39 +267,61 @@ def _keyworded(mem: Memory) -> set[int]:
 
 def fill_keywords(mem: Memory, runner: Runner = run_claude, batch_size: int = 20, limit: int = 1000,
                   timeout: float = 120.0) -> dict:
-    """Russian and English keywords for active non-owner records the model has not seen yet (imported notes, records
-    from before keywords), one model call and one undoable KEYWORDS operation per batch."""
-    updated = seen = 0
+    """Russian and English keywords for active records without any and for imported notes, each asked about until the
+    model answers; one model call and one undoable KEYWORDS operation per batch. Skipped while another pass runs."""
+    with open(mem.path.parent / "consolidate.lock", "a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"updated": 0, "seen": 0, "skipped": BUSY}
+        updated = 0
+        asked: set[int] = set()
+        while len(asked) < limit:
+            skip = _keyworded(mem) | asked
+            rows = mem.db.execute("SELECT * FROM records WHERE status = 'active' AND source != 'owner' AND "
+                                  "(keywords = '' OR source LIKE 'import:%') ORDER BY id").fetchall()
+            batch = [dict(r) for r in rows if r["id"] not in skip][:min(batch_size, limit - len(asked))]
+            if not batch:
+                break
+            asked.update(r["id"] for r in batch)
+            updated += _write_keywords(mem, batch, _ask_keywords(mem, batch, runner, timeout))
+        return {"updated": updated, "seen": len(asked), "skipped": None}
+
+
+def _ask_keywords(mem: Memory, batch: list[dict], runner: Runner, timeout: float) -> dict[int, str]:
+    """The model's keywords by record id, for records of the batch only; any failure is a MemoryStoreError."""
+    prompt = KEYWORDS_PROMPT + "\n".join(f"[m:{r['id']}] {r['text']}" for r in batch)
     env = {k: v for k, v in os.environ.items() if k != "ASF_HUB_SESSION"}
     env["ASF_MEMORY_CONSOLIDATING"] = "1"
-    while seen < limit:
-        done = _keyworded(mem)
-        rows = [dict(r) for r in mem.db.execute("SELECT * FROM records WHERE status = 'active' AND source != 'owner' "
-                                                "ORDER BY id")]
-        batch = [r for r in rows if r["id"] not in done][:min(batch_size, limit - seen)]
-        if not batch:
-            break
-        prompt = KEYWORDS_PROMPT + "\n".join(f"[m:{r['id']}] {r['text']}" for r in batch)
-        envelope = json.loads(runner(claude_argv(prompt, KEYWORDS_SCHEMA), mem.path.parent, timeout, env))
-        data = envelope.get("structured_output") if isinstance(envelope, dict) else None
-        if data is None and isinstance(envelope, dict) and isinstance(envelope.get("result"), str):
-            data = json.loads(envelope["result"])
-        answers = {a["id"]: a for a in (data or {}).get("records", []) if isinstance(a, dict) and type(a.get("id")) is int}
-        ids = {r["id"] for r in batch}
-        before = {}
-        with mem.tx() as db:
-            for r in batch:
-                words = " ".join(str((answers.get(r["id"]) or {}).get("keywords") or "").split())
-                if not words or redact.contains_secret(words) or looks_like_instruction(words):
-                    continue
-                merged = " ".join(dict.fromkeys((words + " " + r["keywords"]).split()))[:MAX_KEYWORDS]
-                before[str(r["id"])] = r
-                db.execute("UPDATE records SET keywords = ? WHERE id = ?", (merged, r["id"]))
-            mem.journal("KEYWORDS", "consolidator", f"keywords for {len(before)} of {len(ids)} records",
-                        before=before, after={"processed": sorted(ids)})
-        updated += len(before)
-        seen += len(batch)
-    return {"updated": updated, "seen": seen}
+    try:
+        answers = parse(runner(claude_argv(prompt, KEYWORDS_SCHEMA), mem.path.parent, timeout, env), "records")
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise MemoryStoreError(f"no keywords from the model: {exc}") from exc
+    ids = {r["id"] for r in batch}
+    return {a["id"]: " ".join(a["keywords"].split()) for a in answers
+            if type(a.get("id")) is int and a["id"] in ids and isinstance(a.get("keywords"), str)}
+
+
+def _write_keywords(mem: Memory, batch: list[dict], answers: dict[int, str]) -> int:
+    """Adds the keywords to the records still as the model saw them; journals the answered ids."""
+    before: dict[str, dict] = {}
+    processed = []
+    with mem.tx() as db:
+        for shown in batch:
+            now = mem.get(shown["id"])
+            if shown["id"] not in answers or not now or (now["status"], now["text"]) != ("active", shown["text"]):
+                continue
+            processed.append(now["id"])
+            words = answers[now["id"]]
+            if not words or redact.contains_secret(words) or looks_like_instruction(words):
+                continue
+            merged = " ".join(dict.fromkeys((words + " " + now["keywords"]).split()))[:MAX_KEYWORDS]
+            before[str(now["id"])] = now
+            db.execute("UPDATE records SET keywords = ? WHERE id = ?", (merged, now["id"]))
+        if processed:
+            mem.journal("KEYWORDS", "consolidator", f"keywords for {len(before)} of {len(batch)} records",
+                        before=before, after={"processed": processed})
+    return len(before)
 
 
 def spawn_background(env: dict | None = None) -> None:

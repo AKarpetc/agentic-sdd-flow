@@ -21,6 +21,11 @@ def _scope(args: argparse.Namespace) -> memory.Scope:
     return memory.scope_for(os.getcwd(), getattr(args, "repo", None))
 
 
+def _is_query(item: object) -> bool:
+    return (isinstance(item, dict) and isinstance(item.get("q"), str) and isinstance(item.get("expect"), list)
+            and all(isinstance(e, str) for e in item["expect"]))
+
+
 def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> None:
     """The memory subcommands under `asf-hub memory`."""
     help_ = "the shared agent memory: recall, add, list, show, forget, consolidate, ops, undo, context, ingest-run, verify, import-claude, eval, keywords"
@@ -150,6 +155,8 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
     def import_claude(args: argparse.Namespace) -> int:
         if not _owner(args):
             raise memory.MemoryStoreError("importing notes is the owner's: add --as owner")
+        if not Path(args.folder).is_dir():
+            raise memory.MemoryStoreError(f"no folder {args.folder}")
         mem = memory.Memory()
         try:
             out = mem.import_claude(Path(args.folder), dry_run=args.dry_run)
@@ -168,11 +175,13 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
             queries = json.loads(Path(args.file).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise memory.MemoryStoreError(f"cannot read the queries {args.file}: {exc}") from exc
+        if not isinstance(queries, list) or not all(_is_query(q) for q in queries):
+            raise memory.MemoryStoreError(f'{args.file}: a list of {{"q": "words", "expect": ["claude:note.md"]}}')
         mem = memory.Memory.open_existing()
         if mem is None:
             raise memory.MemoryStoreError("no memory yet: nothing to measure")
         try:
-            out = mem.evaluate(queries if isinstance(queries, list) else [], memory.Scope(args.repo or "", ""), args.k)
+            out = mem.evaluate(queries, memory.Scope(args.repo or "", ""), args.k)
         finally:
             mem.close()
         lines = [f"recall@{out['k']} {out['recall']:.2f} ({out['hits']}/{out['total']})"]
@@ -193,7 +202,7 @@ def register(sub: argparse._SubParsersAction, command: Callable, emit: Emit) -> 
             out = consolidate.fill_keywords(mem, limit=args.limit)
         finally:
             mem.close()
-        emit(args, out, [f"keywords for {out['updated']} of {out['seen']} records"], "")
+        emit(args, out, [out["skipped"] or f"keywords for {out['updated']} of {out['seen']} records"], "")
         return 0
 
     c = command(msub, "keywords", "keywords [--limit N]: Russian and English keywords for records the consolidator "

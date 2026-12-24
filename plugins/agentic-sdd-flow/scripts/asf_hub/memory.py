@@ -376,7 +376,7 @@ class Memory:
         self.has_trigram = False
         try:
             self.db.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
-            self.db.execute("PRAGMA journal_mode = WAL")
+            self._use_wal()
             self._migrate()
         except BaseException:
             self.db.close()
@@ -385,15 +385,23 @@ class Memory:
     def close(self) -> None:
         self.db.close()
 
+    def _use_wal(self) -> None:
+        """Switches a database to WAL once, under the migration lock: the switch itself ignores busy_timeout."""
+        if self.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+            return
+        with open(self.path.parent / "migrate.lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.db.execute("PRAGMA journal_mode = WAL")
+
     def _migrate(self) -> None:
         """Creates or upgrades the schema under a file lock, so two processes opening an old database at once do not
         both migrate it; the trigram index follows what this SQLite supports."""
-        self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         if self._version() == SCHEMA_VERSION and self._trigram_ready():
             self.has_trigram = trigram_supported()
             return
         with open(self.path.parent / "migrate.lock", "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
             version = self._version()
             if version > SCHEMA_VERSION:
                 raise MemoryStoreError(f"memory database schema {version} is newer than this plugin "
@@ -412,6 +420,8 @@ class Memory:
             self.has_trigram = True
 
     def _version(self) -> int:
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone():
+            return 0
         row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         version = int(row[0]) if row else 0
         if version > SCHEMA_VERSION:

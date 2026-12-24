@@ -740,6 +740,96 @@ class FillKeywordsTest(MemoryCase):
         owner = [r for r in self.mem.records(API) if r["source"] == "owner"][0]
         self.assertEqual(owner["keywords"], "")
 
+    def test_records_that_already_have_keywords_are_not_asked_about_unless_imported(self):
+        with self.mem.tx():
+            self.mem.insert_record("Kiosk needs a stand", "semantic", API, "agent:s1", 0.7, keywords="киоск стенд")
+            bare = self.mem.insert_record("Builds need the VPN", "semantic", API, "agent:s1", 0.7)
+        runner = self.keyword_runner("сборка")
+        self.assertEqual(consolidate.fill_keywords(self.mem, runner=runner)["updated"], 1)
+        self.assertIn(f"[m:{bare}]", runner.prompts[0])
+        self.assertNotIn("Kiosk", runner.prompts[0])
+
+    def test_a_record_the_model_left_out_is_asked_about_on_the_next_run(self):
+        with self.mem.tx():
+            first = self.mem.insert_record("Builds need the VPN", "semantic", API, "agent:s1", 0.7)
+            second = self.mem.insert_record("Tests need Docker", "semantic", API, "agent:s1", 0.7)
+
+        def only_first(argv, cwd, timeout, env):
+            return json.dumps({"structured_output": {"records": [{"id": first, "keywords": "сборка"}]}})
+        self.assertEqual(consolidate.fill_keywords(self.mem, runner=only_first)["updated"], 1)
+        runner = self.keyword_runner("докер")
+        consolidate.fill_keywords(self.mem, runner=runner)
+        self.assertEqual(len(runner.prompts), 1)
+        self.assertIn(f"[m:{second}]", runner.prompts[0])
+        self.assertNotIn(f"[m:{first}]", runner.prompts[0])
+
+    def test_a_record_changed_while_the_model_was_thinking_keeps_the_change(self):
+        with self.mem.tx():
+            gone = self.mem.insert_record("Builds need the VPN", "semantic", API, "agent:s1", 0.7)
+
+        def archives_first(argv, cwd, timeout, env):
+            self.mem.forget(gone, "obsolete", "s2")
+            return json.dumps({"structured_output": {"records": [{"id": gone, "keywords": "сборка"}]}})
+        self.assertEqual(consolidate.fill_keywords(self.mem, runner=archives_first)["updated"], 0)
+        self.assertEqual((self.mem.get(gone)["status"], self.mem.get(gone)["keywords"]), ("archived", ""))
+
+    def test_it_waits_for_no_other_consolidation(self):
+        import fcntl
+        self.mem.import_claude(ImportClaudeTest.notes(self))
+        runner = self.keyword_runner("комментарий")
+        with open(self.dir / "consolidate.lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            out = consolidate.fill_keywords(self.mem, runner=runner)
+        self.assertEqual((out["updated"], out["skipped"], runner.prompts), (0, consolidate.BUSY, []))
+
+    def test_a_bad_answer_or_a_failed_call_is_one_clear_error(self):
+        self.mem.import_claude(ImportClaudeTest.notes(self))
+
+        def fails(argv, cwd, timeout, env):
+            raise RuntimeError("claude exited with 1: not logged in")
+        with self.assertRaisesRegex(memory.MemoryStoreError, "not logged in"):
+            consolidate.fill_keywords(self.mem, runner=fails)
+        for answer in ("not json", "[]", '{"result": "sorry"}', '{"structured_output": {"records": 5}}',
+                       '{"structured_output": []}'):
+            with self.subTest(answer=answer), self.assertRaisesRegex(memory.MemoryStoreError, "keywords"):
+                consolidate.fill_keywords(self.mem, runner=lambda *a, answer=answer: answer)
+
+
+class CliErrorsTest(MemoryCase):
+    def fails(self, *argv: str) -> str:
+        from contextlib import redirect_stderr
+        err = io.StringIO()
+        with patch.dict("os.environ", {"ASF_MEMORY_DIR": str(self.dir)}), redirect_stderr(err), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["memory", *argv]), 1)
+        return err.getvalue()
+
+    def test_a_failed_keywords_call_prints_one_line(self):
+        self.mem.import_claude(ImportClaudeTest.notes(self))
+
+        def fails(argv, cwd, timeout, env):
+            raise RuntimeError("claude exited with 1")
+        with patch.object(consolidate.fill_keywords, "__defaults__",
+                          (fails, *consolidate.fill_keywords.__defaults__[1:])):
+            self.assertIn("claude exited with 1", self.fails("keywords"))
+
+    def test_queries_of_a_wrong_shape_are_refused(self):
+        queries = self.dir / "queries.json"
+        for body in ('{"q": "vpn"}', '[{"q": "vpn", "expect": [1]}]', '[{"q": "vpn"}]'):
+            queries.write_text(body, encoding="utf-8")
+            with self.subTest(body=body):
+                self.assertIn("expect", self.fails("eval", str(queries)))
+
+    def test_a_missing_notes_folder_is_an_error(self):
+        self.assertIn("no-such", self.fails("import-claude", str(self.dir / "no-such"), "--as", "owner"))
+
+    def test_a_broken_memory_database_is_named_as_the_memory(self):
+        self.mem.close()
+        for name in ("memory.db", "memory.db-wal", "memory.db-shm"):
+            (self.dir / name).unlink(missing_ok=True)
+        (self.dir / "memory.db").write_text("not a database" * 100, encoding="utf-8")
+        self.assertIn(str(self.dir / "memory.db"), self.fails("list"))
+
 
 if __name__ == "__main__":
     unittest.main()
