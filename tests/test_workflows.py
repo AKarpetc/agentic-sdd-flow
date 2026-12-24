@@ -275,6 +275,15 @@ class PlanMode(unittest.TestCase):
             {"file": "src/C.cs", "summary": "lost update", "kind": "defect", "severity": "important",
              "verdict": "real", "role": "pack:rev", "evidence": "seen"}])
 
+    def test_a_verifier_that_returns_nothing_leaves_no_verdict_for_the_memory(self):
+        final = {"approved": False, "addressed": [], "findings": [finding("F9", file="src/B.cs")]}
+        result, _ = self.run_workflow(SDD, self.args(mode="light"), {
+            "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED],
+            "agentic-sdd-flow:findings-verifier": [None],
+        }, by_label={"final-review": [final]})
+        self.assertEqual(result["verified"], [])
+        self.assertIn("verifier returned nothing", json.dumps(result["rulings"]))
+
     def test_analyze_reuses_the_cached_repository_map_and_saves_it(self):
         _, calls = self.run_workflow(SDD, self.args(mode="light", coreRoot="/core"), {
             "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
@@ -291,7 +300,7 @@ class PlanMode(unittest.TestCase):
         _, calls = self.run_workflow(SDD, self.args(mode="light", coreRoot="/core"), {
             "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
         prompt = [c["prompt"] for c in calls if c["label"] == "analyze"][0]
-        self.assertIn("/core/bin/asf-hub memory recall", prompt)
+        self.assertIn("/core/bin/asf-hub memory recall --k 8 '", prompt)
         self.assertIn("**Memory**", prompt)
         _, calls = self.run_workflow(SDD, self.args(mode="light"), {
             "default": [self.analysis(task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})

@@ -102,6 +102,70 @@ class MapCacheTest(unittest.TestCase):
         found = self.run_cache("find")
         self.assertEqual((found["status"], found["sha"]), ("fresh", head))
 
+    def test_a_renamed_source_makes_it_stale(self):
+        self.save()
+        git(self.repo, "mv", "src/acme/orders.py", "src/acme/sales.py")
+        self.commit("rename")
+        self.assertEqual(self.run_cache("find")["changed"], ["src/acme/orders.py"])
+
+    def test_an_added_or_removed_manifest_or_rule_file_makes_it_stale(self):
+        self.save()
+        for name in ("web/package.json", ".claude/rules/api.md"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("{}\n", encoding="utf-8")
+        found = self.run_cache("find")
+        self.assertEqual((found["status"], found["changed"]), ("stale", [".claude/rules/api.md", "web/package.json"]))
+        self.commit("web")
+        self.assertEqual(self.run_cache("find")["changed"], [".claude/rules/api.md", "web/package.json"])
+        self.save()
+        self.assertEqual(self.run_cache("find")["status"], "fresh")
+        (self.repo / "web" / "package.json").unlink()
+        self.commit("no web")
+        self.assertEqual(self.run_cache("find")["changed"], ["web/package.json"])
+
+    def test_a_source_with_a_non_ascii_name_is_compared(self):
+        name = "src/acme/заказы.py"
+        (self.repo / name).write_text("x\n", encoding="utf-8")
+        self.commit("add")
+        self.run_cache("save", "--pack", str(self.pack), "--sources", name)
+        (self.repo / name).write_text("y\n", encoding="utf-8")
+        self.commit("change")
+        self.assertEqual(self.run_cache("find")["changed"], [name])
+
+    def test_a_dirty_tree_is_not_saved_but_the_runs_own_folder_does_not_count(self):
+        (self.repo / ".superpowers" / "sdd").mkdir(parents=True)
+        (self.repo / ".superpowers" / "sdd" / "journal.md").write_text("x\n", encoding="utf-8")
+        self.assertEqual(self.save()["status"], "saved")
+        (self.repo / "pyproject.toml").write_text("y\n", encoding="utf-8")
+        self.commit("build file")
+        (self.repo / "src" / "acme" / "orders.py").write_text("y\n", encoding="utf-8")
+        self.assertEqual(self.save()["status"], "dirty")
+        self.assertEqual(self.run_cache("find")["changed"], ["pyproject.toml", "src/acme/orders.py"])
+
+    def test_the_closest_ancestor_wins_whatever_the_commit_dates_say(self):
+        self.save()
+        (self.repo / "tests" / "test_orders.py").write_text("y\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit",
+                        "-q", "-m", "older date"], check=True, timeout=10,
+                       env=dict(os.environ, GIT_COMMITTER_DATE="2001-01-01T00:00:00Z"))
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.save()
+        self.assertEqual(self.run_cache("find")["sha"], head)
+
+    def test_two_projects_of_one_repository_keep_their_own_maps(self):
+        self.save()
+        out = subprocess.run([sys.executable, str(SCRIPT), "find", "--project-dir", str(self.repo / "src")],
+                             capture_output=True, text=True, env=dict(os.environ, ASF_MAP_DIR=str(self.tmp / "maps")),
+                             timeout=30)
+        self.assertEqual(json.loads(out.stdout)["status"], "none")
+
+    def test_a_broken_map_file_is_passed_over(self):
+        folder = Path(self.save()["path"]).parent
+        for i, body in enumerate(("[]", "{", '{"sha": 5}', '{"sha": "../../x", "format": "f"}', '{"format": null}')):
+            (folder / f"bad{i}.json").write_text(body, encoding="utf-8")
+        self.assertEqual(self.run_cache("find")["status"], "fresh")
+
     def test_a_pack_without_markers_is_refused(self):
         self.pack.write_text("# no markers\n", encoding="utf-8")
         env = dict(os.environ, ASF_MAP_DIR=str(self.tmp / "maps"))
