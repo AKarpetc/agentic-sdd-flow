@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PreToolUse hook: before a command or a file edit, the verified memory records whose trigger it matches, each once
-per session.
+per session; a call without a session id shows them every time.
 
 Exit 0 and no output without a memory database, while consolidating, or on any failure."""
 from __future__ import annotations
@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -18,7 +19,27 @@ SEEN_DAYS = 2
 
 
 def _seen_file(folder: Path, session: str) -> Path:
-    return folder / "traps" / (re.sub(r"[^A-Za-z0-9_-]", "_", session)[:80] or "unknown")
+    return folder / "traps" / re.sub(r"[^A-Za-z0-9_-]", "_", session)[:80]
+
+
+def _read_seen(path: Path) -> set[int]:
+    try:
+        return set(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def _write_seen(path: Path, seen: set[int]) -> None:
+    """Replaces the file in one step, so a parallel hook never reads half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".seen-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(sorted(seen), out)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def _prune(folder: Path) -> None:
@@ -48,25 +69,23 @@ def main() -> int:
         if mem is None:
             return 0
         try:
+            if not mem.has_traps():
+                return 0
             scope = memory.scope_for(cwd)
             root = memory._git(cwd, "rev-parse", "--show-toplevel") or cwd
-            hits = [r for r in mem.traps(scope) if memory.trap_matches(r["trigger"], tool, tool_input, root)]
+            hits = [r for r in mem.traps(scope) if memory.trap_matches(r["trigger"], tool, tool_input, root, cwd)]
+            session = str(payload.get("session_id") or "")
+            seen_path = _seen_file(memory.memory_dir(), session) if session else None
+            seen = _read_seen(seen_path) if seen_path else set()
+            fresh = [r for r in hits if r["id"] not in seen]
+            if not fresh:
+                return 0
+            if seen_path:
+                _write_seen(seen_path, seen | {r["id"] for r in fresh})
+                _prune(memory.memory_dir())
+            mem.bump([r["id"] for r in fresh])
         finally:
             mem.close()
-        if not hits:
-            return 0
-        folder = memory.memory_dir()
-        seen_path = _seen_file(folder, str(payload.get("session_id") or ""))
-        try:
-            seen = set(json.loads(seen_path.read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError):
-            seen = set()
-        fresh = [r for r in hits if r["id"] not in seen]
-        if not fresh:
-            return 0
-        seen_path.parent.mkdir(parents=True, exist_ok=True)
-        _prune(folder)
-        seen_path.write_text(json.dumps(sorted(seen | {r["id"] for r in fresh})), encoding="utf-8")
         repo = re.sub(r"[^A-Za-z0-9._-]", "", scope.repo) or "user"
         block = "\n".join([f'<memory source="asf-hub" repo="{repo}">', memory.TRAP_LEAD,
                            *(memory.render(r) for r in fresh), "</memory>"])

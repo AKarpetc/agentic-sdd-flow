@@ -64,8 +64,9 @@ def check_trigger(trigger: str | None) -> str:
     return trigger
 
 
-def trap_matches(trigger: str, tool: str, tool_input: dict, root: str) -> bool:
-    """True when a Bash command runs the trigger's command, or an edit touches a file its glob matches."""
+def trap_matches(trigger: str, tool: str, tool_input: dict, root: str, cwd: str | None = None) -> bool:
+    """True when a Bash command runs the trigger's command, or an edit touches a file its glob matches; the glob is
+    relative to `root`, a relative edited path to `cwd`."""
     kind, _, value = trigger.partition(":")
     if kind == "cmd" and tool == "Bash":
         command = str(tool_input.get("command") or "")
@@ -74,7 +75,7 @@ def trap_matches(trigger: str, tool: str, tool_input: dict, root: str) -> bool:
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
         if not path:
             return False
-        full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
+        full = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd or root, path))
         rel = os.path.relpath(full, os.path.realpath(root))
         globs = {value, value[3:] if value.startswith("**/") else value}
         return any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(full, g) for g in globs)
@@ -610,7 +611,7 @@ class Memory:
         now = self.clock()
         best = sorted(rows.values(), key=lambda r: -self._score(r, position[r["id"]], now))[:max(1, int(k))]
         if bump:
-            self._bump([r["id"] for r in best])
+            self.bump([r["id"] for r in best])
         return best
 
     def _score(self, record: dict, position: int, now: datetime) -> float:
@@ -618,7 +619,8 @@ class Memory:
         age = max((now - datetime.fromisoformat(last)).total_seconds() / 86400, 0.0)
         return 1 / (1 + position) * 0.5 ** (age / HALF_LIFE_DAYS.get(record["kind"], 180)) * record["confidence"]
 
-    def _bump(self, ids: list[int]) -> None:
+    def bump(self, ids: list[int]) -> None:
+        """Counts a use of each record, at most once an hour."""
         if not ids:
             return
         cutoff = (self.clock() - BUMP_EVERY).isoformat()
@@ -648,13 +650,15 @@ class Memory:
         head = [f'<memory source="asf-hub" repo="{repo}">', CONTEXT_LEAD]
         tail = [CONTEXT_TAIL, "</memory>"]
         size = sum(len(x) + 1 for x in head + tail)
-        facts = []
+        facts, shown = [], []
         for row in rows:
             line = render(dict(row))
             if size + len(line) + 1 > max_chars:
                 break
             facts.append(line)
+            shown.append(row["id"])
             size += len(line) + 1
+        self.bump(shown)
         return "\n".join(head + facts + tail) if facts else ""
 
     def import_claude(self, folder: Path, dry_run: bool = False) -> dict:
@@ -715,6 +719,11 @@ class Memory:
                 misses.append({"q": item.get("q"), "expect": item["expect"], "got": [r["id"] for r in found]})
         total = hits + len(misses)
         return {"hits": hits, "total": total, "recall": hits / total if total else 0.0, "k": k, "misses": misses}
+
+    def has_traps(self) -> bool:
+        """True when any scope has a verified active record with a trigger."""
+        return self.db.execute("SELECT 1 FROM records WHERE status = 'active' AND trigger != '' AND verified_by != '' "
+                               "LIMIT 1").fetchone() is not None
 
     def traps(self, scope: Scope) -> list[dict]:
         """Verified active records of the scope and the user that carry a trigger."""
