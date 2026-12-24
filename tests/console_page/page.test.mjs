@@ -243,8 +243,8 @@ describe("other machines", () => {
   });
   const far = (over = {}) => worker("F", { host: "pc", collected: null, locked: "ticket:F", ...over });
   const openFar = async (page) => {
-    await page.click('.worker:has-text("F")');
-    await page.waitForSelector(".head .branch");
+    await page.click('[data-key="worker pc/F"]');
+    await page.waitForSelector(".head .branch", { state: "attached" });
   };
 
   it("fetches the branch of a worker there and shows what came", async (t) => {
@@ -290,5 +290,127 @@ describe("other machines", () => {
     const { page } = await open(t, { workers: [worker("A")], others: [{ name: "pc2", online: null, since: null, error: "" }] });
     assert.match(await page.textContent('[data-key="host pc2"]'), /connecting/);
     assert.equal(await page.locator(".machine.offline").count(), 0);
+  });
+
+  const away = (over = {}) => pc({ online: false, since: new Date().toISOString(), error: "no route to pc", ...over });
+
+  it("keeps the typed launch while machines come and go, and the project while it fits", async (t) => {
+    const { page, service } = await open(t, { workers: [worker("A")], others: [pc()] });
+    await page.click("#launch");
+    await page.selectOption('[name="project"]', "shop");
+    await page.selectOption('[name="host"]', "pc");
+    assert.equal(await page.inputValue('[name="project"]'), "shop");
+    await page.fill('[name="key"]', "F-1");
+    await page.fill('[name="brief"]', "Do it");
+    await page.click("#launch-dialog .cancel");
+    service.others = [away()];
+    await page.waitForSelector(".machine.offline");
+    await page.click("#launch");
+    assert.deepEqual([await page.inputValue('[name="key"]'), await page.inputValue('[name="brief"]')], ["F-1", "Do it"]);
+    assert.equal(await page.locator('[name="host"] option[value="pc"]').count(), 0);
+  });
+
+  it("does not free a ticket of a machine that is connecting or has come back", async (t) => {
+    const { page, service } = await open(t, { workers: [far()], others: [pc({ online: null })] });
+    await openFar(page);
+    assert.equal(await page.locator('[data-key="unlock"]').count(), 0);
+    service.others = [away()];
+    await page.click('[data-key="unlock"]');
+    service.others = [pc()];
+    await page.waitForFunction(() => !document.querySelector(".machine.offline"));
+    await page.click("#ask-yes");
+    await page.waitForFunction(() => document.querySelector(".composer .error").textContent.includes("pc"));
+    assert.equal(service.posts("/api/unlock").length, 0);
+  });
+
+  it("stops a worker while its branch is being fetched", async (t) => {
+    const slow = gate();
+    const { page, service } = await open(t, {
+      workers: [far()], others: [pc()], answer: (path) => (path === "/api/collect" ? slow.promise : undefined),
+    });
+    await openFar(page);
+    await page.click('[data-key="collect"]');
+    await page.click(".head .stop");
+    await page.click("#ask-yes");
+    await page.waitForFunction(() => !document.querySelector("#ask-dialog").open);
+    await page.waitForTimeout(100);
+    assert.equal(service.posts("/api/stop").length, 1);
+    slow.open({ ref: "refs/remotes/pc/feature/F", commits: 1, dirty: 0, report: "", error: "" });
+    await page.waitForSelector('.said:has-text("fetched")');
+  });
+
+  it("goes on polling while a conversation does not come, and says so in its pane", async (t) => {
+    const never = gate();
+    const { page, service } = await open(t, {
+      workers: [worker("A"), far()], others: [pc()],
+      answer: (path) => (path === "/api/transcript" ? never.promise : undefined),
+    });
+    await openFar(page);
+    service.workers = [worker("A", { state: "waiting", text: "Which size?" }), far()];
+    await page.waitForSelector('.worker:has-text("Which size?")');
+    never.open({ error: "pc: no route" });
+    await page.waitForSelector('.talk-error:has-text("no route")');
+    assert.equal(await page.isHidden("#notice"), true);
+  });
+
+  it("keeps the typing and the focus over a short loss of connection", async (t) => {
+    const { page, service } = await open(t, { workers: [far()], others: [pc()] });
+    await openFar(page);
+    await page.click(input);
+    await page.keyboard.type("hello ");
+    service.others = [away()];
+    await page.waitForSelector(".machine.offline");
+    await page.keyboard.type("dear ");
+    await page.keyboard.press("Meta+Enter");
+    service.others = [pc()];
+    await page.waitForFunction(() => !document.querySelector(".machine.offline"));
+    await page.keyboard.type("worker");
+    assert.equal(await page.inputValue(input), "hello dear worker");
+    assert.equal(service.posts("/api/tell").length, 0);
+  });
+
+  it("shows what was fetched from a worker that has left the list", async (t) => {
+    const { page, service } = await open(t, {
+      workers: [worker("A"), far()], others: [pc()],
+      answer: (path) => (path === "/api/collect"
+        ? { ref: "", commits: 0, dirty: 2, report: "/here/report-pc.md", error: "git fetch failed" } : undefined),
+    });
+    await openFar(page);
+    service.workers = [worker("A")];
+    await page.waitForFunction(() => document.querySelectorAll(".worker").length === 1);
+    await page.click('[data-key="collect"]');
+    await page.waitForSelector('.branch:has-text("git fetch failed")');
+    const text = await page.textContent(".branch");
+    assert.match(text, /report-pc\.md/);
+    assert.match(text, /left there: 2/);
+    assert.equal(await page.textContent(".composer .error"), "");
+  });
+
+  it("drops the filter of a machine that is gone and shows why another is away", async (t) => {
+    const { page, service } = await open(t, { workers: [worker("A"), far()], others: [pc()] });
+    await page.click('[data-key="host pc"]');
+    await page.waitForFunction(() => document.querySelectorAll(".worker").length === 1);
+    service.workers = [worker("A")];
+    service.others = [];
+    await page.waitForSelector('.worker:has-text("A")');
+    service.others = [away({ name: "pc2", error: "update the plugins on both" })];
+    await page.waitForSelector('[data-key="host pc2"]:has-text("update the plugins on both")');
+  });
+
+  it("keeps the conversation readable under a long reason at 390 px", async (t) => {
+    const { page } = await open(t, {
+      workers: [far({ collected: { ref: "", commits: 0, dirty: 0, report: "/r.md", error: "because ".repeat(150) } })],
+      others: [pc()], width: 390,
+    });
+    await openFar(page);
+    assert.ok(await page.evaluate(() => document.querySelector(".talk").clientHeight) > 200);
+  });
+
+  it("says that machines are away instead of that there are no projects", async (t) => {
+    const { page, service } = await open(t, { workers: [worker("A")], others: [away()] });
+    service.host.projects = [];
+    await page.waitForTimeout(3200);
+    await page.click("#launch");
+    assert.match(await page.textContent("#no-projects"), /not connected/);
   });
 });

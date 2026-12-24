@@ -147,14 +147,13 @@ class Fleet:
     def collect(self, host: str | None, worker: str) -> dict:
         host, worker = self._find(host, worker)
         mirror = self._mirror(host, "its branch is already here")
-        result = mirror.collect(mirror.home_name(worker))
-        if result["error"]:
-            raise HubError(result["error"])
-        return result
+        return mirror.collect(mirror.home_name(worker))
 
     def unlock(self, host: str | None, worker: str) -> dict:
         host, worker = self._find(host, worker)
         mirror = self._mirror(host, "free its ticket with asf-hub release")
+        if mirror.remote.connected:
+            raise HubError(f"{host} answers: stop the worker instead, its ticket is free when it ends")
         mirror.forget_lock(mirror.home_name(worker))
         return {"name": worker}
 

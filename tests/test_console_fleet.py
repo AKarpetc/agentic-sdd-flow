@@ -330,6 +330,7 @@ class LockTest(Case):
                 with self.assertRaises(HubBusy):
                     hub.claim("someone-else", "ticket:ABC-1")
                 hub.close()
+            mirror.remote.close()
             self.fleet.unlock("pc", FAR)
             hub = mirror.hub_factory()
             hub.claim("someone-else", "ticket:ABC-1")
@@ -337,6 +338,13 @@ class LockTest(Case):
             with self.assertRaises(Disconnected):
                 self.step()
         self.assertEqual(self.owner_of(), "someone-else")
+
+    def test_a_ticket_is_not_freed_while_the_machine_answers(self):
+        self.launch()
+        self.step()
+        with self.assertRaisesRegex(HubError, "pc answers"):
+            self.fleet.unlock("pc", FAR)
+        self.assertEqual(self.owner_of(), FAR)
 
     def test_the_ticket_is_free_when_the_worker_ends_and_taken_again_when_it_goes_on(self):
         self.launch()
@@ -433,8 +441,9 @@ class BranchTest(Case):
         git(self.mac.repo, "remote", "add", "pc", "/nowhere")
         text = self.done()
         self.assertIn("still on pc: the repository has a git remote \"pc\"", text)
-        with self.assertRaisesRegex(HubError, "git remote"):
-            self.fleet.collect("pc", FAR)
+        again = self.fleet.collect("pc", FAR)
+        self.assertIn("git remote", again["error"])
+        self.assertTrue(Path(again["report"]).is_file() if again["report"] else True)
 
 
 class ManyMachinesTest(Case):

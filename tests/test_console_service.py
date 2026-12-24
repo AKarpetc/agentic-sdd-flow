@@ -197,6 +197,12 @@ class ServiceTest(unittest.TestCase):
             ("permit", (4, False), {}),
             ("dispatch", ("acme", "A-1", "b", "claude"), {"model": None, "by": "owner", "base": "HEAD"})])
 
+    def test_a_launch_by_auto_refreshes_the_machine_that_took_it(self):
+        with patch.object(self.server.fleet, "dispatch", return_value={"host": "mac", "name": "w2"}):
+            self.ask("POST", "/api/dispatch", {"host": "auto", "project": "acme", "key": "A-1", "brief": "b",
+                                               "tool": "claude"})
+        self.assertEqual(self.host.polls, 1)
+
     def test_wrong_input_is_refused_by_its_field(self):
         cases = [("/api/tell", {"host": "mac", "worker": "w1"}, "text"),
                  ("/api/tell", {"host": "mac", "worker": "w1", "text": "x", "now": "yes"}, "now"),

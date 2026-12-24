@@ -48,7 +48,7 @@ export async function open(t, { workers, events = {}, hidden = [], others = [], 
     const given = await service.answer(url.pathname, body, url.searchParams);
     const out = given ?? ({ "/api/state": state, "/api/transcript": transcript }[url.pathname]?.(url.searchParams)
       ?? { how: "message", name: "NEW", host: "mac" });
-    response.writeHead(out.error ? 400 : 200, { "Content-Type": "application/json" });
+    response.writeHead(out.error && !("commits" in out) ? 400 : 200, { "Content-Type": "application/json" });
     return response.end(JSON.stringify(out));
   });
   const state = (query) => {

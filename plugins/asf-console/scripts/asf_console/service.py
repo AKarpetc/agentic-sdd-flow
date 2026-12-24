@@ -175,10 +175,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if action is None:
             raise _Refused(404, "no such address")
         body = self._body()
+        host = body.get("host")
         try:
             answer = action(self.server.fleet, body)
+            host = answer.get("host", host)
         finally:
-            self._refresh(body.get("host"))
+            self._refresh(host)
         return answer
 
     def _refresh(self, host: object) -> None:

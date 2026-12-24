@@ -172,6 +172,8 @@ def _stop(args: argparse.Namespace) -> None:
 
 def _collect(args: argparse.Namespace) -> None:
     out = _ask("/api/collect", {"worker": args.worker})
+    if out["error"]:
+        raise ConsoleError(f"the branch is still there: {out['error']}")
     parts = [f"{out['ref']}, {out['commits']} commits" if out["ref"] else "no commits"]
     parts += [f"report {out['report']}"] if out["report"] else []
     parts += [f"{out['dirty']} uncommitted files stay there"] if out["dirty"] else []

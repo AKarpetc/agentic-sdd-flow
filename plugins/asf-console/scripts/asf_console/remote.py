@@ -94,6 +94,10 @@ class RemoteHost:
     def permit(self, perm_id: int, allow: bool) -> dict:
         raise HubError(f"{self.config.name}: only workers of this machine ask permission")
 
+    @property
+    def connected(self) -> bool:
+        return bool(self._link and self._link.alive)
+
     def close(self) -> None:
         with self._lock:
             if self._link:

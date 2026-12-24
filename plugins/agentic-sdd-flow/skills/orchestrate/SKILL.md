@@ -159,8 +159,10 @@ Only when `asf-console team --json` answers and names more than one machine; oth
 can then run elsewhere:
 
 - Room: `asf-console team` shows it for every machine; count it in step 3.
+- The user decides where: "only on this machine" → plain `asf-hub dispatch`, a machine by name → `--host <name>`,
+  nothing said → `--host auto`. A project that `hosts.json` lists for one machine runs only there.
 - Launch: `asf-console dispatch --as <orch> --project <name in hosts.json> --key <KEY> --brief <brief.md>` picks the
-  machine; `--host <name>` names one. The base commit must be on `origin`: when it refuses, give `--base` a pushed one or
+  machine. The base commit must be on `origin`: when it refuses, give `--base` a pushed one or
   tell the user, never push yourself. Antigravity keys stay on this machine.
 - The brief must not lean on files of this machine: put what the worker needs into its text.
 - Messages come into this hub as usual, marked `[<machine>#<n>]`. Answer, fix and stop with `asf-console tell` and

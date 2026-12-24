@@ -114,8 +114,8 @@ what is missing. A machine's name must not be that of a git remote of a project.
 - **Launch.** `auto` takes the machine with the most room, this one last. The worker starts from the commit of the clone
   here, which must be on `origin`, or from `--base`. Its brief gets a section about the other computer; `.env` files are
   not copied. A branch or folder of the ticket that is already there refuses the launch, unless `--reuse`.
-- **Ticket.** This hub holds the ticket's lock while the worker runs there, also while the machine is unreachable. "Free
-  the ticket" on the page gives it up.
+- **Ticket.** This hub holds the ticket's lock while the worker runs there, also while the machine is unreachable. While
+  it does not answer, "Free the ticket" on the page gives it up.
 - **Mail.** Messages of the workers there come into this hub marked `[pc#123]`, with their state; messages to them go
   there. Nobody there can write as the owner or as a worker of this machine.
 - **Branch.** On `done` the branch arrives as `refs/remotes/pc/<branch>` of the clone here and the report as
