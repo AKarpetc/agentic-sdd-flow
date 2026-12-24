@@ -188,6 +188,19 @@ class ReviewTest(RepoCase):
                 self.assertEqual((got["status"], got.get("unparsed")), ("ok", True))
         self.assertEqual(am.outages(), {})
 
+    def test_a_short_review_is_a_review_too(self):
+        for text in ('src/auth.py:12 returns 200 with "please sign in" instead of 401. Must be fixed.',
+                     'src/limit.py answers 500 instead of "Too many requests".\n```json\n{"findings": [{"line": 4}]}\n```'):
+            with self.subTest(text=text):
+                self.answers(text)
+                self.assertTrue(am.review(NEON, self.repo, self.base).get("unparsed"))
+        self.assertEqual(am.outages(), {})
+
+    def test_a_quota_that_ends_in_the_middle_of_a_review_is_noticed(self):
+        self.answers("I am reading the change and its tests. " * 20, 0, QUOTA)
+        self.assertEqual(am.review(NEON, self.repo, self.base)["why"], "quota")
+        self.assertIn(NEON, am.outages())
+
     def test_a_finding_that_cannot_be_read_never_becomes_an_approval(self):
         for raw in ({"approved": True, "findings": [{"severity": "critical", "description": "loses data"}]},
                     {"approved": "false", "findings": []}):

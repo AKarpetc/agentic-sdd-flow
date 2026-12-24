@@ -40,12 +40,12 @@ class Config:
     port: int
     hosts: tuple[HostConfig, ...]
     placement: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    known: tuple[str, ...] = ()  # every project some machine has, whether it may run there or not
 
     @property
     def strangers(self) -> tuple[str, ...]:
         """Names in `placement` that no machine knows: most likely a slip, and the project falls under `*`."""
-        known = {project for host in self.hosts for project in (*host.projects, *host.wanted)}
-        return tuple(project for project in self.placement if project != "*" and project not in known)
+        return tuple(project for project in self.placement if project != "*" and project not in self.known)
 
     def machines_of(self, project: str) -> tuple[str, ...]:
         """Where the project may run: by its own rule, else by the one for `*`, else where hosts.json lists it."""
@@ -140,7 +140,8 @@ def _with_wanted(config: Config) -> Config:
             host = replace(host, projects={p: host.projects[p] for p in allowed if p in host.projects},
                            wanted={p: clones.address(clones.origin(home[p])) for p in allowed if p not in host.projects})
         found.append(host)
-    return replace(config, hosts=tuple(found))
+    known = {project for host in config.hosts for project in host.projects}
+    return replace(config, hosts=tuple(found), known=tuple(sorted(known)))
 
 
 def load() -> Config:
@@ -170,9 +171,8 @@ def place(project: str, machines: list[str]) -> None:
     """Changes the rule of a project, or of `*`, in hosts.json; a rule that does not hold leaves the file as it was."""
     write_default()
     config = load()
-    known = {name for host in config.hosts for name in (*host.projects, *host.wanted)}
-    if project != "*" and project not in known:
-        raise ConsoleError(f'no project "{project}": hosts.json knows {", ".join(sorted(known))}')
+    if project != "*" and project not in config.known:
+        raise ConsoleError(f'no project "{project}": hosts.json knows {", ".join(config.known)}')
     if ALL in machines and len(machines) > 1:
         raise ConsoleError(f'"{ALL}" stands alone: it already means every machine')
     rule: object = ALL if machines == [ALL] else machines

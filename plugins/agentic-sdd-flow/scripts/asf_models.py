@@ -18,12 +18,13 @@ CLAUDE_MODELS = ("opus", "sonnet", "haiku", "fable", "inherit")
 SPEC_RE = re.compile(r"(claude|agy):([A-Za-z0-9][A-Za-z0-9._-]*)\Z")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*\Z")
 RESET_RE = re.compile(r"[Rr]esets in ((?:\d+[dhms])+)")
-QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|quota reached|limit reached|too many requests", re.IGNORECASE)
+QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|quota reached|limit (?:reached|exceeded)|too many requests", re.IGNORECASE)
 SIGN_IN_RE = re.compile(r"not (?:logged|signed) in|please (?:log|sign) in|authentication required|UNAUTHENTICATED",
                         re.IGNORECASE)
 UNKNOWN_RESET = timedelta(hours=1)
 REVIEW_SECONDS = 1500
-SHORT_ANSWER = 400  # a complaint of the tool; anything longer is a review, whatever words it uses
+SHORT_ANSWER = 400  # the length of a complaint of the tool
+PLACE_RE = re.compile(r"```json|[\w/-]+\.\w+:\d+")  # what a review has and a complaint has not
 SEVERITIES = ("critical", "important", "minor")
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
@@ -301,15 +302,15 @@ def _ask(spec: str, model: str, prompt: str, tree: Path, bundle: Path, runner: R
     found = parse(text)
     if found is not None:
         return {"status": "ok", **found}
-    if out.returncode == 0 and len(text.strip()) > SHORT_ANSWER:
-        return {"status": "ok", "text": text.strip(), "unparsed": True}
-    said = f"{noise}\n{text}"
+    # The words of a review may name quotas and sign-ins themselves: its text counts only when it looks like a complaint.
+    complaint = len(text.strip()) <= SHORT_ANSWER and not PLACE_RE.search(text)
+    said = f"{noise}\n{text}" if complaint else noise
     if QUOTA_RE.search(said):
         return mark(spec, "quota", reset_time(said))
     if SIGN_IN_RE.search(said):
         return {"why": "agy is not signed in", "until": None}
     if out.returncode != 0 or not text.strip():
-        return {"status": "failed", "why": ((said.strip().splitlines() or ["no answer"])[-1])[:300]}
+        return {"status": "failed", "why": ((f"{text}\n{noise}".strip().splitlines() or ["no answer"])[-1])[:300]}
     return {"status": "ok", "text": text.strip(), "unparsed": True}
 
 

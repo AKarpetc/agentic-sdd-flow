@@ -1640,6 +1640,35 @@ class Stages(unittest.TestCase):
         _, calls = self.branch({"finalReview": stage("finalReview", [NEON, OPUS], "and")})
         self.assertNotIn("final-facts", [c["label"] for c in calls])
 
+    def test_a_stage_whose_models_all_fall_silent_stops_and_asks(self):
+        out = {**self.OK, "skipped": {"why": "quota", "until": "2026-12-25T15:14:00+05:00"}}
+        for entry, answers in ((stage("finalReview", [NEON]), {"default": [out]}),
+                               (stage("finalReview", [OPUS], "and", reviewers=["team"]), {"pack:rev": [None], "team": [self.OK]})):
+            with self.subTest(run=entry["run"]):
+                result, _ = self.branch({"finalReview": entry}, answers)
+                self.assertEqual((result["status"], result["finalVerdict"]), ("blocked", None))
+                self.assertIn("finalReview", result["openQuestions"][-1]["question"])
+        fine = {"approved": True, "findings": [], "summary": "", "skipped": {"why": "quota"}}
+        result, calls = self.plan_review(stage("planReview", [NEON]), {"default": [PlanMode.analysis(self, task(1)), fine]})
+        self.assertEqual((result["status"], [c for c in calls if c["label"].startswith("impl")]), ("blocked", []))
+
+    def test_a_finding_two_reviewers_made_belongs_to_the_first(self):
+        same = {**self.OK, "approved": False, "findings": [finding("F1")]}
+        result, _ = self.run_workflow(SDD, self.args(extensions={"extraReviewers": ["team"]}), {
+            "pack:rev": [same], "team": [same], "agentic-sdd-flow:findings-verifier": [
+                {"real": False, "confidence": "high", "evidence": "no"}]})
+        self.assertEqual([v["role"] for v in result["verified"]], ["pack:rev"])
+
+    def test_an_early_stop_keeps_the_patch_of_an_unfinished_task(self):
+        result, _ = self.run_workflow(SDD, PlanMode.args(self, stages={"code": stage("code", [])}, resume={
+            "approved": [{"id": 1, "commits": ["c1"]}], "head": "h1", "base": "b0", "patches": {"2": "/p/task-2.patch"}}), {})
+        self.assertIn({"id": 2, "status": "blocked", "commits": [], "patch": "/p/task-2.patch"}, result["tasks"])
+
+    def test_a_writer_that_answers_on_the_second_call_took_part(self):
+        result, _ = self.run_workflow(SDD, PlanMode.args(self, stages={"code": stage("code", [SONNET])}), {
+            "default": [PlanMode.analysis(self, task(1))], "pack:impl": [None, report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
+        self.assertNotIn("skippedModels", result)
+
     def test_a_writer_that_gives_no_answer_makes_way_for_the_next(self):
         result, calls = self.run_workflow(SDD, PlanMode.args(self, stages=self.CODE()), {
             "default": [PlanMode.analysis(self, task(1))], "pack:impl": [None, report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})

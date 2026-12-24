@@ -28,7 +28,7 @@ def address(url: str) -> str:
 
 def public(url: str) -> str:
     """The address without the user and password of an http(s) one."""
-    return re.sub(r"^(https?://)[^/@]*@", r"\1", url.strip())
+    return re.sub(r"^(https?://)[^/]*@", r"\1", url.strip())
 
 
 def over_https(url: str) -> str:
@@ -75,7 +75,9 @@ def by_origin(roots: tuple[Path, ...], wanted: dict[str, str]) -> dict[str, list
     found: dict[str, list[Path]] = {}
     for root in roots if wanted else ():
         for repo in _repositories(root):
-            found.setdefault(address(origin(repo)), []).append(repo)
+            repos = found.setdefault(address(origin(repo)), [])
+            if repo not in repos:  # roots may lie inside each other
+                repos.append(repo)
     out = {}
     for project, key in wanted.items():
         repos = found.get(key, []) if key else []

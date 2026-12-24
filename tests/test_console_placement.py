@@ -100,9 +100,16 @@ class CloneTest(Case):
 
     def test_credentials_stay_out_of_an_address(self):
         self.assertEqual(clones.public("https://bob:ghp_x@github.com/Acme/api.git"), "https://github.com/Acme/api.git")
+        self.assertEqual(clones.public("https://bob:p@ss@github.com/a/b"), "https://github.com/a/b")
         self.assertEqual(clones.public("git@github.com:Acme/api.git"), "git@github.com:Acme/api.git")
         for url in ("git@github.com:Acme/api.git", "ssh://git@github.com:22/Acme/api.git"):
             self.assertEqual(clones.over_https(url), "https://github.com/Acme/api.git")
+
+    def test_a_clone_under_two_roots_is_one_clone(self):
+        repo = self.tmp / "src" / "w" / "solo"
+        git(self.tmp, "init", "-q", str(repo))
+        git(repo, "remote", "add", "origin", "https://x/y/solo")
+        self.assertEqual(clones.by_origin((self.tmp / "src", self.tmp / "src" / "w"), {"p": "x/y/solo"}), {"p": [repo]})
 
     def test_two_clones_with_one_folder_name_are_left_to_the_explicit_list(self):
         for group in ("one", "two"):
@@ -212,6 +219,14 @@ class HomeTest(Case):
         self.write(placement={"*": "all", "acme-ap": ["mac"]}, hosts={"mac": {"projects": {"acme-api": "/a"}}})
         self.assertEqual(hosts.load().strangers, ("acme-ap",))
         self.assertIn("acme-ap: no such project", self.main("projects")[1])
+
+    def test_a_project_of_another_machine_can_be_placed_back(self):
+        self.write(hosts={"mac": {"projects": {"a": "/a"}}, "pc": {"ssh": SSH, "projects": {"only-pc": "/far"}}})
+        with patch.object(launchd, "restart", return_value=True):
+            self.assertEqual(self.main("projects", "place", "*", "mac")[0], 0)
+            self.assertIn("only-pc: mac", self.main("projects")[1])
+            self.assertEqual(self.main("projects", "place", "only-pc", "pc")[0], 0)
+        self.assertEqual((hosts.load().strangers, hosts.load().others[0].projects), ((), {"only-pc": Path("/far")}))
 
     def test_a_first_rule_makes_the_file(self):
         with patch.object(launchd, "restart", return_value=True):

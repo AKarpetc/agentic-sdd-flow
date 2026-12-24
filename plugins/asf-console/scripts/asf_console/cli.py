@@ -206,8 +206,7 @@ def _check_hosts(args: argparse.Namespace) -> None:
 
 def _projects(args: argparse.Namespace) -> None:
     config = hosts.load()
-    known = {project for host in config.hosts for project in (*host.projects, *host.wanted)}
-    table = {project: list(config.machines_of(project)) for project in sorted(known)}
+    table = {project: list(config.machines_of(project)) for project in config.known}
     lines = [f"{project}: {', '.join(names) or 'nowhere'}" for project, names in table.items()]
     lines += [f"{project}: no such project, its rule holds for nobody" for project in config.strangers]
     _show(args, table, "\n".join(lines))

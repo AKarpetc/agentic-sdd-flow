@@ -27,7 +27,7 @@ Russian: [models.ru.md](models.ru.md).
 |---|---|---|---|
 | `context` | agents that only look things up | an agent on this model | read by no route yet |
 | `plan` | brainstorming and the plan | the session itself; on another model it says so | no |
-| `planReview` | the route writes a plan | an agent in a fresh context | read-only |
+| `planReview` | on the `standard` and `deep` routes | an agent in a fresh context | read-only |
 | `code` | a change of more than one file | an agent, one plan task at a time | a worker in its own worktree, see [orchestrate.md](orchestrate.md) |
 | `review` | after a task on the routes that review tasks | an agent | read-only |
 | `finalReview` | once, when the branch is finished; without an entry it goes like `review` | an agent | read-only |

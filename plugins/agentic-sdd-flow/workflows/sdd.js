@@ -327,13 +327,17 @@ for (const [stage, entry] of Object.entries(stageArgs)) {
   if (stageOf(stage)) for (const s of entry.skipped || []) noteSkip(stage, s.model, s.why, s.until)
 }
 for (const spec of codeSpecs) if (!claudeModel(spec)) noteSkip('code', spec, 'writes code only as a worker of the orchestrator')
+const nobodyFor = (name) => {
+  const why = skippedModels.filter(s => s.stage === name).map(s => `${s.model}: ${s.why}${s.until ? ` until ${s.until}` : ''}`).join('; ')
+  return { task: 0, question: `Nobody can work on the stage ${name} now (${why}). Which model takes it?` }
+}
 const neededStages = [...(reviewOnly ? [] : ['code', ...(skipPlanReview ? [] : ['planReview']), ...(light ? [] : ['review'])]), 'finalReview']
 const emptyStages = neededStages.filter(name => stageOf(name) && (!stageOf(name).run.length || (name === 'code' && !writers.length)))
 if (emptyStages.length) {
-  const why = (name) => skippedModels.filter(s => s.stage === name).map(s => `${s.model}: ${s.why}${s.until ? ` until ${s.until}` : ''}`).join('; ')
   log(`nobody can work on: ${emptyStages.join(', ')}`)
-  return { status: 'blocked', mode: light ? 'light' : 'standard', done: [], rulings: [], deferred: [], openQuestions: emptyStages.map(name => ({ task: 0, question: `Nobody can work on the stage ${name} now (${why(name)}). Which model takes it?` })), finalVerdict: null, range: stopRange(resumeArgs.head), ...runState(resumeArgs.head),
-           tasks: (Array.isArray(resumeArgs.approved) ? resumeArgs.approved : []).map(a => ({ id: a.id, status: 'approved', commits: a.commits || [] })) }
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done: [], rulings: [], deferred: [], openQuestions: emptyStages.map(nobodyFor), finalVerdict: null, range: stopRange(resumeArgs.head), ...runState(resumeArgs.head),
+           tasks: (Array.isArray(resumeArgs.approved) ? resumeArgs.approved : []).map(a => ({ id: a.id, status: 'approved', commits: a.commits || [] }))
+             .concat(Object.entries(resumeArgs.patches || {}).map(([id, patch]) => ({ id: Number(id), status: 'blocked', commits: [], patch }))) }
 }
 
 // Fallback only: the SHA normally rides along on the report of the agent that just committed.
@@ -375,15 +379,16 @@ const handedOut = new Set()
 const mergeVerdicts = (verdicts, roles) => {
   const given = verdicts.filter(Boolean)
   if (!given.length) return null
-  verdicts.forEach((v, i) => {
-    for (const f of (v && v.findings) || []) if (roles[i] !== AGENT.reviewer && !foundBy.has(placeOf(f))) foundBy.set(placeOf(f), roles[i])
-  })
-  if (verdicts.length === 1) return given[0]
+  if (verdicts.length === 1) {
+    for (const f of given[0].findings || []) foundBy.set(placeOf(f), roles[0])
+    return given[0]
+  }
   const findings = [], addressed = new Map()
   verdicts.forEach((v, i) => {
     if (!v) return
     for (const f of v.findings || []) {
       if (findings.some(g => sameFinding(g, f))) continue
+      foundBy.set(placeOf(f), roles[i])
       findings.push({ ...f, id: i && !String(f.id).startsWith('X') && !handedOut.has(f.id) ? `X${i}-${f.id}` : f.id })
     }
     for (const a of v.addressed || []) addressed.set(a.id, Boolean(addressed.get(a.id)) || a.addressed)
@@ -406,7 +411,8 @@ const askAgy = async (stage, model, what, label, schema) => {
   return null
 }
 // Everybody of a stage side by side: its models, then its agents. `ask(type, model, label)` gets one answer; with `or` the
-// next model is asked when one gives none. Whoever stays silent is named. `claude` tells whether a Claude model answered.
+// next model is asked when one gives none. Whoever stays silent is named. Without the answer of a single model there is no
+// verdict, whatever the agents said: `parked` keeps their findings. `claude` tells whether a Claude model answered.
 const gather = async (stage, entry, type, agents, label, ask) => {
   const specs = [...entry.run]
   const named = async (role, spec, tag) => {
@@ -422,7 +428,9 @@ const gather = async (stage, entry, type, agents, label, ask) => {
     if (verdicts[0]) break
   }
   const roles = [...specs.map(spec => (claudeModel(spec) ? type : spec)), ...agents]
-  return { verdict: mergeVerdicts(verdicts, roles), claude: specs.some((spec, i) => claudeModel(spec) && verdicts[i]) }
+  const verdict = mergeVerdicts(verdicts, roles)
+  if (!specs.some((_, i) => verdicts[i])) return { verdict: null, parked: verdict ? verdict.findings : [], claude: false }
+  return { verdict, claude: specs.some((spec, i) => claudeModel(spec) && verdicts[i]) }
 }
 // A review by the reviewers of a stage. Without an entry: the pack's reviewer and `extraReviewers`, and no verdict when
 // the pack's reviewer gives none. With one, a scoped re-review of a fix takes one Claude reviewer.
@@ -437,7 +445,8 @@ const review = async (stage, prompt, opts, what) => {
     : agent(prompt, { ...opts, ...asModel(spec), agentType: type, label }))
   if (what.scoped) return ask(AGENT.reviewer, [...entry.run, ...(entry.fallback || [])].find(claudeModel) || '', opts.label)
   const agents = [...new Set([...EXTRA_REVIEWERS, ...(entry.reviewers || [])])]
-  const { verdict, claude } = await gather(stage, entry, AGENT.reviewer, agents, opts.label, ask)
+  const { verdict, claude, parked } = await gather(stage, entry, AGENT.reviewer, agents, opts.label, ask)
+  if (parked && parked.length) rulings.push({ stage: stage === 'finalReview' ? 'final' : 'review', status: 'unstable', parked })
   return verdict && !claude && what.facts ? what.facts(verdict) : verdict
 }
 // Another model does not see the gate gaps and does not run the trace: without a Claude reviewer both are added here.
@@ -446,8 +455,9 @@ const addFacts = async (verdict, label, measured, command) => {
     `Run in Bash \`${command}\` in ${projectDir}. Return every line it prints on stdout with exit code 1 as one finding: severity important, kind defect, area traceability, file ${spec || plan}, id A1, A2, …, the line itself as the issue. ${TRACE_EXIT} Judge nothing yourself; approved is true only when there are no findings.`,
     { schema: FACTS, label, model: 'haiku', effort: 'low' }) : { findings: [] }
   if (!traced) rulings.push({ stage: 'trace', status: 'not run', reason: 'the agent gave no answer' })
-  const added = [...measured, ...((traced && traced.findings) || [])].filter(f => !verdict.findings.some(g => g.id === f.id || sameFinding(g, f)))
-  return { ...verdict, approved: verdict.approved && !added.length, findings: [...verdict.findings, ...added] }
+  const added = [...measured, ...((traced && traced.findings) || [])].filter(f => !verdict.findings.some(g => sameFinding(g, f)))
+  const own = verdict.findings.map(f => (added.some(g => g.id === f.id) ? { ...f, id: `X0-${f.id}` } : f))
+  return { ...verdict, approved: verdict.approved && !added.length, findings: [...own, ...added] }
 }
 const reviewerOf = (f) => foundBy.get(placeOf(f)) || AGENT.reviewer
 // A verifier that returned nothing judged nothing, so the memory gets no verdict from it.
@@ -549,12 +559,13 @@ const tracing = Boolean(spec && coreRoot && (reviewOnly || specIds.length))
 
 // The plan is reviewed by its own reviewer before any code exists; critical or important findings send it back to the author.
 let planVerdict = null
+let planStage = null
 if (!skipPlanReview && !reviewOnly) {
   phase('Plan review')
   const planPrompt = `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Plan: ${plan}. ${spec ? 'Spec: ' + spec + '.' : 'No spec file was given: review against the plan\'s own Goal/Context sections.'}
      Review the plan per your agent instructions and return the JSON verdict.${tracing ? `
      Acceptance traceability: run in Bash \`${tracePlan()}\`. Every line it prints (such as "AC-4 is not referenced by any task") is a blocking finding: return it with severity important, area traceability and the printed line as the issue, and approved=false. ${TRACE_EXIT}` : ''}`
-  const planStage = modelArgs.planReviewer ? null : stageOf('planReview')
+  planStage = modelArgs.planReviewer ? null : stageOf('planReview')
   if (!planStage) {
     planVerdict = await agent(planPrompt, { agentType: AGENT.planReviewer, ...modelOf('planReviewer'), schema: PLAN_VERDICT, label: 'plan-review' })
   } else {
@@ -564,6 +575,7 @@ if (!skipPlanReview && !reviewOnly) {
   }
   const blockingPlan = planVerdict ? planVerdict.findings.filter(f => f.severity !== 'minor') : []
   if (!planVerdict) rulings.push({ stage: 'plan-review', status: 'no_verdict' })
+  if (!planVerdict && planStage) return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [nobodyFor('planReview')], planVerdict, finalVerdict: null, range: stopRange(analysis.baseSha), ...runState(analysis.baseSha) }
   if (blockingPlan.length) {
     log(`plan review: ${blockingPlan.length} blocking finding(s) — returning the plan to its author`)
     return { status: 'plan_rejected', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: blockingPlan.map(f => ({ task: f.task || 0, question: `[${f.id}] ${f.area}: ${f.issue}` })), planVerdict, finalVerdict: null, range: stopRange(analysis.baseSha), ...runState(analysis.baseSha) }
@@ -659,7 +671,7 @@ async function runTask(t, ctx) {
          ${previous && previous.status === 'escalate_model' ? 'A prior run returned escalate_model; this run has higher effort — read the report file first.' : ''}`,
         { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, silent), schema: REPORT, label: `impl#${t.id}`, effort: previous && previous.status === 'escalate_model' ? 'high' : undefined })
       if (r && r.status === 'escalate_model' && attempt === 0) { log(`task ${t.id}: escalate_model → retry with effort high`); previous = r; failures += (codeStage && codeStage.escalateAfter) || 1; continue }
-      if (!r && writers.length && !modelArgs.implementer) {
+      if (!r && writers.length && !modelArgs.implementer && writerSpec(t.files, failures, silent) !== writerSpec(t.files, failures, silent + 1)) {
         noteSkip('code', writerSpec(t.files, failures, silent), 'gave no answer')
         silent += 1
       }
@@ -1156,6 +1168,12 @@ ${dismissed.map(d => `${describe(d)} · verifier: ${d.evidence}`).join('\n')}` :
   }
   if (!finalVerdict) {
     rulings.push({ stage: 'final', status: 'no_verdict' })
+    if (stageOf('finalReview')) {
+      // Nobody has reviewed the branch: what the gates measured stays open, and the user says who takes the stage.
+      if (gateFindings.length) rulings.push({ stage: 'final', status: 'unstable', parked: gateFindings })
+      openQuestions.push(nobodyFor('finalReview'))
+      aborted = true
+    }
   } else {
     // Accumulated minor defects are fixed here, with the blocking findings when there are any and alone when there are none.
     const blocking = finalVerdict.findings.filter(f => f.severity !== 'minor')
