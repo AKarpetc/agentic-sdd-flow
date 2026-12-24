@@ -1,0 +1,229 @@
+"""Models by stage: the config block, a request for this time, quotas and a review by Antigravity."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import _paths
+
+sys.path.insert(0, str(Path(_paths.CORE_ROOT) / "bin"))
+import asf_models as am  # noqa: E402
+import models as cli  # noqa: E402
+
+NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+NEON, OPUS, SONNET = "agy:gemini-4-neon-high", "claude:opus", "claude:sonnet"
+QUOTA = "error: Individual quota reached. Please upgrade your subscription. Resets in 21h37m53s."
+FINDING = {"id": "F1", "file": "a.py", "line": 3, "severity": "important", "kind": "defect", "issue": "breaks", "fix": "mend"}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.agy = self.tmp / "agy"
+        env = patch.dict(os.environ, {"ASF_MODELS_STATE": str(self.tmp / "models.json"), "AGY": str(self.agy)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
+
+    def config(self, **stages: dict) -> dict:
+        return {"models": stages}
+
+
+class CheckTest(Case):
+    def test_a_full_block_is_fine(self):
+        self.assertEqual(am.check({
+            "context": {"models": [SONNET]}, "plan": {"operator": "or", "models": [OPUS]},
+            "planReview": {"operator": "and", "models": [NEON, OPUS]},
+            "code": {"operator": "or", "models": [SONNET, OPUS, NEON], "escalateAfter": 2, "risky": OPUS},
+            "finalReview": {"operator": "and", "models": [NEON, OPUS], "reviewers": ["team-reviewer", "x:y"]}}), [])
+
+    def test_every_mistake_names_its_place(self):
+        cases = {
+            "models.reveiw": {"reveiw": {"models": [OPUS]}}, "models.code.operator": {"code": {"operator": "xor", "models": [OPUS]}},
+            "models.code.models": {"code": {"models": []}}, 'models.code.models: "opus"': {"code": {"models": ["opus"]}},
+            "claude has": {"code": {"models": ["claude:gpt"]}}, "made in the session": {"plan": {"models": [NEON]}},
+            "one model writes": {"code": {"operator": "and", "models": [OPUS, SONNET]}},
+            "models.code.escalateAfter": {"code": {"models": [OPUS], "escalateAfter": 0}},
+            "models.plan.risky": {"plan": {"models": [OPUS], "risky": OPUS}},
+            "models.code.risky": {"code": {"models": [OPUS], "risky": "x"}},
+            "models.review.reviewers": {"review": {"models": [OPUS], "reviewers": "ivan"}},
+            "twice": {"review": {"models": [OPUS, OPUS]}}, "models must be": [],
+        }
+        for text, block in cases.items():
+            with self.subTest(text=text):
+                self.assertIn(text, "; ".join(am.check(block)))
+
+
+class ResolveTest(Case):
+    def test_or_takes_the_first_that_can_work(self):
+        config = self.config(code={"operator": "or", "models": [SONNET, OPUS], "escalateAfter": 2, "risky": OPUS})
+        got = am.resolve("code", config, now=NOW)
+        self.assertEqual((got["run"], got["fallback"], got["escalateAfter"], got["risky"]), ([SONNET], [OPUS], 2, OPUS))
+        am.mark(SONNET, "usage limit", NOW + timedelta(hours=3), NOW)
+        got = am.resolve("code", config, now=NOW)
+        self.assertEqual((got["run"], got["skipped"]),
+                         ([OPUS], [{"model": SONNET, "why": "usage limit", "until": "2026-12-24T15:00:00+00:00"}]))
+        self.assertEqual(am.resolve("code", config, now=NOW + timedelta(hours=4))["run"], [SONNET])
+
+    def test_and_takes_everybody_who_can_and_names_the_others(self):
+        config = self.config(review={"operator": "and", "models": [NEON, OPUS], "reviewers": ["team"]})
+        self.assertEqual(am.resolve("review", config, now=NOW)["run"], [NEON, OPUS])
+        am.mark(NEON, "quota", NOW + timedelta(hours=1), NOW)
+        got = am.resolve("review", config, now=NOW)
+        self.assertEqual((got["run"], [s["model"] for s in got["skipped"]], got["blocked"], got["reviewers"]),
+                         ([OPUS], [NEON], False, ["team"]))
+
+    def test_nobody_left_is_said(self):
+        am.mark(NEON, "quota", now=NOW)
+        got = am.resolve("review", self.config(review={"models": [NEON]}), now=NOW)
+        self.assertEqual((got["run"], got["blocked"]), ([], True))
+
+    def test_a_request_wins_once_and_leaves_the_config(self):
+        config = self.config(code={"models": [SONNET, OPUS], "escalateAfter": 2, "risky": OPUS})
+        got = am.resolve("code", config, use=[NEON], now=NOW)
+        self.assertEqual((got["source"], got["run"], got["fallback"], got["risky"]), ("request", [NEON], [], None))
+        self.assertEqual(am.resolve("code", config, now=NOW)["run"], [SONNET])
+        self.assertEqual(am.resolve("review", {}, use=[NEON, OPUS], now=NOW)["operator"], "and")
+        with self.assertRaisesRegex(am.ModelsError, "made in the session"):
+            am.resolve("plan", config, use=[NEON])
+
+    def test_without_a_block_the_stage_goes_as_before(self):
+        got = am.resolve("review", {}, now=NOW)
+        self.assertEqual((got["source"], got["run"], got["blocked"]), ("none", [], False))
+
+    def test_a_missing_agy_is_out(self):
+        with patch.object(am, "agy_command", return_value=None):
+            got = am.resolve("review", self.config(review={"models": [NEON, OPUS]}), now=NOW)
+        self.assertEqual((got["run"], got["skipped"][0]["why"]), ([OPUS], "agy is not installed here"))
+
+    def test_the_reset_time_of_agy(self):
+        self.assertEqual(am.reset_time(QUOTA, NOW), NOW + timedelta(hours=21, minutes=37, seconds=53))
+        self.assertIsNone(am.reset_time("quota reached", NOW))
+
+
+class ReviewTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        self.git("init", "-q", "-b", "main", str(self.repo), at=self.tmp)
+        (self.repo / "a.py").write_text("one\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "one")
+        self.base = self.git("rev-parse", "HEAD")
+        (self.repo / "a.py").write_text("two\n")
+        self.git("commit", "-q", "-am", "two")
+        self.seen = self.tmp / "seen"
+
+    def git(self, *argv: str, at: Path | None = None) -> str:
+        return subprocess.run(["git", "-C", str(at or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                               *argv], check=True, capture_output=True, text=True, timeout=20).stdout.strip()
+
+    def answers(self, text: str, code: int = 0, err: str = "") -> None:
+        self.agy.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {self.seen}\npwd >> {self.seen}\ncat a.py >> {self.seen}\n"
+                            f"cat <<'EOF'\n{text}\nEOF\ncat >&2 <<'EOF'\n{err}\nEOF\nexit {code}\n")
+        self.agy.chmod(0o755)
+
+    def test_findings_come_from_the_last_block_and_nothing_is_left_behind(self):
+        self.answers("```json\n{\"findings\": 1}\n```\nI looked.\n```json\n" + json.dumps(
+            {"approved": True, "findings": [FINDING, {"issue": "odd", "severity": "huge", "line": "x"}, "junk"]}) + "\n```")
+        got = am.review(NEON, self.repo, self.base)
+        self.assertEqual((got["status"], got["approved"], got["findings"][0]), ("ok", False, FINDING))
+        self.assertEqual({k: got["findings"][1][k] for k in ("id", "line", "severity")},
+                         {"id": "F2", "line": 0, "severity": "important"})
+        seen = self.seen.read_text()
+        for part in ("--mode\nplan", "--sandbox", "gemini-4-neon-high", "two"):
+            self.assertIn(part, seen)
+        self.assertNotIn(f"\n{self.repo}\n", seen)
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
+    def test_an_exhausted_quota_is_remembered(self):
+        self.answers("", 0, QUOTA)
+        got = am.review(NEON, self.repo, self.base)
+        self.assertEqual((got["status"], got["why"]), ("skipped", "quota"))
+        self.seen.unlink()
+        self.assertEqual(am.review(NEON, self.repo, self.base)["until"], got["until"])
+        self.assertFalse(self.seen.exists())
+
+    def test_findings_about_quotas_are_no_quota(self):
+        self.answers("```json\n" + json.dumps({"approved": False, "findings": [{**FINDING, "issue": "rate limit is lost"}]})
+                     + "\n```")
+        self.assertEqual(am.review(NEON, self.repo, self.base)["status"], "ok")
+        self.assertEqual(am.outages(), {})
+
+    def test_other_ends(self):
+        for text, code, err, want in (("", 1, "boom", ("failed", "boom")), ("", 1, "Please sign in", ("skipped", "agy is not signed in"))):
+            with self.subTest(err=err):
+                self.answers(text, code, err)
+                got = am.review(NEON, self.repo, self.base)
+                self.assertEqual((got["status"], got["why"]), want)
+        self.answers("Looks fine to me.")
+        got = am.review(NEON, self.repo, self.base)
+        self.assertEqual((got["status"], got["unparsed"], got["text"]), ("ok", True, "Looks fine to me."))
+
+    def test_a_plan_is_read_with_its_spec(self):
+        plan, spec = self.tmp / "plan.md", self.tmp / "spec.md"
+        plan.write_text("p")
+        spec.write_text("s")
+        self.answers("```json\n{\"approved\": true, \"findings\": []}\n```")
+        self.assertTrue(am.review(NEON, self.repo, plan=plan, context=[spec])["approved"])
+        self.assertIn("0-plan.md - the plan under review", self.seen.read_text())
+
+    def test_a_claude_model_is_not_asked_here(self):
+        with self.assertRaisesRegex(am.ModelsError, "only agy"):
+            am.review(OPUS, self.repo, self.base)
+
+
+class CommandTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.file = self.tmp / ".claude" / "agentic-sdd-flow.json"
+        self.file.parent.mkdir()
+        self.file.write_text(json.dumps({"docsLang": "ru", "models": {
+            "code": {"operator": "or", "models": [SONNET, OPUS], "escalateAfter": 2}}}, ensure_ascii=False))
+
+    def main(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["--project-dir", str(self.tmp), *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_set_changes_one_stage_for_good(self):
+        self.assertEqual(self.main("set", "code", "--models", f"{NEON}, {SONNET}")[0], 0)
+        self.assertEqual(self.main("set", "finalReview", "--models", f"{NEON},{OPUS}", "--operator", "and",
+                                   "--reviewers", "team")[0], 0)
+        raw = json.loads(self.file.read_text())
+        self.assertEqual((raw["docsLang"], raw["models"]["code"]),
+                         ("ru", {"operator": "or", "models": [NEON, SONNET], "escalateAfter": 2}))
+        self.assertEqual(raw["models"]["finalReview"]["reviewers"], ["team"])
+        self.main("unset", "code")
+        self.main("unset", "finalReview")
+        self.assertEqual(json.loads(self.file.read_text()), {"docsLang": "ru"})
+
+    def test_a_wrong_change_is_refused_and_the_file_stays(self):
+        before = self.file.read_text()
+        code, _, err = self.main("set", "code", "--models", "gemini")
+        self.assertEqual((code, self.file.read_text()), (2, before))
+        self.assertIn("claude:<model> or agy:<model>", err)
+
+    def test_resolve_and_show(self):
+        code, out, _ = self.main("resolve", "code", "--use", NEON)
+        self.assertEqual((code, json.loads(out)["run"]), (0, [NEON]))
+        self.assertIn(f"code: {SONNET} or {OPUS}; next after 2 failures", self.main("show")[1])
+        self.main("mark", SONNET, "--why", "limit")
+        self.main("mark", OPUS, "--why", "limit")
+        self.assertEqual(self.main("resolve", "code")[0], 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
