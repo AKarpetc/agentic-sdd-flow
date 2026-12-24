@@ -157,7 +157,7 @@ function newPane(id) {
     error: el("p", { class: "error", role: "alert" }),
   };
   const mine = {
-    id, host, name: rest.join("/"), parts, worker: null, sought: false, busy: false, fetching: false, reading: false, following: true, scroll: 0,
+    id, host, name: rest.join("/"), parts, worker: null, sought: false, busy: false, fetching: false, reading: false, following: true, scroll: 0, height: 0,
     version: null, start: null, wanted: null, asked: 0, events: [], full: new Set(), openSteps: new Set(),
   };
   parts.interruptLabel = el("label", {}, parts.interrupt, t("interrupt"));
@@ -169,14 +169,18 @@ function newPane(id) {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); send(mine); }
   });
   parts.talk.addEventListener("scroll", () => notePlace(mine));
-  new ResizeObserver(() => { if (mine === pane && mine.following) toEnd(mine); }).observe(parts.talk);
+  new ResizeObserver(() => {
+    if (mine === pane && mine.following) toEnd(mine);
+    mine.height = parts.talk.clientHeight;
+  }).observe(parts.talk);
   return mine;
 }
 
-/** Remembers where the reader is; at the end the conversation keeps following the worker. */
+/** Remembers where the reader is; at the end the conversation keeps following the worker. A scroll event that comes
+ * with a new height is not the reader's: the observer of the size deals with it. */
 function notePlace(mine) {
   const { talk } = mine.parts;
-  if (!talk.clientHeight) return;
+  if (!talk.clientHeight || talk.clientHeight !== mine.height) return;
   mine.scroll = talk.scrollTop;
   mine.following = talk.scrollHeight - talk.scrollTop - talk.clientHeight < AT_END;
 }

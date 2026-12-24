@@ -141,6 +141,19 @@ describe("polls", { concurrency: true }, () => {
     assert.equal(await page.evaluate(() => document.querySelector(".talk").scrollTop), 100);
   });
 
+  it("goes on following when a scroll event comes while the conversation shrinks", async (t) => {
+    const { page } = await open(t, { workers: AB(), events: { A: many(60) }, at: "A" });
+    await page.evaluate(() => {
+      const talk = document.querySelector(".talk");
+      talk.style.maxHeight = `${talk.clientHeight - 135}px`;
+      talk.dispatchEvent(new Event("scroll"));
+    });
+    await page.waitForFunction(() => {
+      const talk = document.querySelector(".talk");
+      return talk.scrollHeight - talk.scrollTop - talk.clientHeight < 5;
+    });
+  });
+
   it("keeps the place, the focus and a selection in the list when a row changes", async (t) => {
     const names = Array.from({ length: 30 }, (_, i) => `W${i}`);
     const { page, service } = await open(t, { workers: names.map((name) => worker(name)), events: { W0: many(2) }, at: "W0" });
