@@ -76,8 +76,9 @@ into your notes; the keys left out wait for step 6.
 
 When the config has a `models` block, `python3 "${CLAUDE_PLUGIN_ROOT}/bin/models.py" --project-dir <project root> resolve
 code` names who writes: launch with `--tool claude --model <model>` for `claude:<model>`, `--tool antigravity --model <name>`
-for `agy:<name>`. After `escalateAfter` fix rounds that did not hold, stop that worker and launch the key again on the
-next model in the same branch. Review with the models of `finalReview`. What the user says in this conversation wins
+for `agy:<name>`. After `escalateAfter` fix rounds that did not hold, stop that worker, free its
+ticket with `asf-hub release <lock of the key> --as <orch> --force` and launch the key again on the next model: it goes on in
+the same branch and folder (on another machine with `asf-console dispatch --reuse`). Review with the models of `finalReview`. What the user says in this conversation wins
 ([models.md](../feature/references/models.md)).
 
 ## 4. Write one brief per key

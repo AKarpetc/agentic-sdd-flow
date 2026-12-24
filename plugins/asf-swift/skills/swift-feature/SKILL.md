@@ -75,9 +75,11 @@ id in its name, `func test_AC3_…()`, or in a Swift Testing title, `@Test("AC-3
 2. `superpowers:brainstorming`, its design ending in `## Acceptance criteria`; when it concludes spike or bounded,
    `superpowers:test-driven-development` in this session: a failing test for each criterion (through the type or
    function a caller uses), then the code, then green, each test tagged with its id.
-3. No plugin agent and no workflow. The write gate reports what each write adds; sourcekit-lsp reports diagnostics
-   after edits. Fix both as you go. After adding, moving or deleting a file in an XcodeGen project, run
-   `xcodegen generate` and commit the regenerated project with the code.
+3. No plugin agent and no workflow — unless models by stage are in force (step 1): then `code` and `finalReview`
+   go to the agents `models.md` names, and the review comes before the report. The write gate reports what each
+   write adds; sourcekit-lsp reports diagnostics after edits. Fix both as you go. After adding, moving or
+   deleting a file in an XcodeGen project, run `xcodegen generate` and commit the regenerated project with the
+   code.
 4. Before the commit, one build at a time: `bash <packRoot>/scripts/swift-cmd.sh build <projectDir>`,
    `… test <projectDir>` (unit tests, or `swift test` in a package), `… lint <projectDir>`; UI tests
    (`… test <projectDir> ui`) when the change touches a screen a UI test drives.

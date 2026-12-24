@@ -38,7 +38,7 @@ config already, so only a request for this time needs it.
 
 - **context** — agents that only look things up run on this model.
 - **plan** — made in this session. When this session runs on another model, say so once, with `/model`, and go on.
-- **planReview** — only when the route writes a plan. Every model of `run`: a Claude one as the `planReviewer` role with
+- **planReview** — on `standard` and `deep`, in place of their one plan review; `quick`, `mix` and `light` have none. Every model of `run`: a Claude one as the `planReviewer` role with
   that `model`; an `agy` one as below with `--plan <plan> --context <spec>`. Put the findings that hold into the plan.
 - **code** — a change of one file you write here: handing it over costs more. Otherwise the `implementer` role with the
   stage's `model` writes, one plan task at a time, each in a fresh agent; without a plan the design file is its brief and
@@ -49,10 +49,11 @@ config already, so only a request for this time needs it.
     a fresh agent on the next model takes the task, with what was tried. A model that is out is no failure.
   - `agy:<model>` writes only as a worker in a worktree of its own: write the brief as the `orchestrate` skill says and
     launch one worker, `asf-hub dispatch --tool antigravity --model <model> …` (`orchestration` must be in the config).
-    Then wait, answer and review as that skill says.
+    Then wait, answer and review as that skill says. Its commits are on the branch of its worktree, not where you are:
+    every later step of the route takes that worktree as `projectDir` and the commit it started from as `base`.
 - **review** — after a task, where the route reviews tasks. The workflow does it.
 - **finalReview** — once, the very last: the branch is finished, tests are green, other findings are fixed. `mix` and the
-  agentic routes run it in the workflow. On `quick` run it yourself after the commit, unless the change is one file:
+  agentic routes run it in the workflow. On `quick` it comes between the commit and the report, unless the change is one file:
   every model of `run` as the `reviewer` role with that `model` or as below, and every agent in `reviewers`, by the steps
   the repository describes for it. Merge equal findings, send the serious ones through `findings-verifier`, fix what is
   real in one wave and let one Claude reviewer check the fix.

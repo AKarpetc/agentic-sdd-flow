@@ -74,8 +74,9 @@ id at the start of its title: `it("AC-1: …")`, or `it("AC-1, AC-3: …")` for 
    `superpowers:test-driven-development` in this session: a failing test for each criterion (through the public
    entry point: the route, the component, the handler), then the code, then green, each test title tagged with its
    id.
-3. No plugin agent and no workflow. The lint gate reports what each write adds; the language server reports type
-   errors after every edit. Fix both as you go.
+3. No plugin agent and no workflow — unless models by stage are in force (step 1): then `code` and `finalReview`
+   go to the agents `models.md` names, and the review comes before the report. The lint gate reports what each
+   write adds; the language server reports type errors after every edit. Fix both as you go.
 4. Before the commit, `npm run typecheck --if-present`, `npm run lint --if-present`, `npm test`.
 5. Stage the change and trace it before the commit (acceptance-criteria.md, *Trace before the commit*):
    `python3 <coreRoot>/bin/trace.py --spec <design file> --diff <base> …`; each `AC-n has no test` gets its test first.

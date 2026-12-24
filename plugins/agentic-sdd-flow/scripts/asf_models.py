@@ -18,11 +18,12 @@ CLAUDE_MODELS = ("opus", "sonnet", "haiku", "fable", "inherit")
 SPEC_RE = re.compile(r"(claude|agy):([A-Za-z0-9][A-Za-z0-9._-]*)\Z")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*\Z")
 RESET_RE = re.compile(r"[Rr]esets in ((?:\d+[dhms])+)")
-QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|quota reached|rate.?limit|usage limit", re.IGNORECASE)
+QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|quota reached|limit reached|too many requests", re.IGNORECASE)
 SIGN_IN_RE = re.compile(r"not (?:logged|signed) in|please (?:log|sign) in|authentication required|UNAUTHENTICATED",
                         re.IGNORECASE)
 UNKNOWN_RESET = timedelta(hours=1)
 REVIEW_SECONDS = 1500
+SHORT_ANSWER = 400  # a complaint of the tool; anything longer is a review, whatever words it uses
 SEVERITIES = ("critical", "important", "minor")
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
@@ -71,6 +72,8 @@ def _check_entry(stage: str, entry: dict) -> list[str]:
         found.append("escalateAfter must be a number from 1")
     if "risky" in entry and (text := _check_spec(stage, entry["risky"])):
         found.append(f"risky: {text}")
+    elif str(entry.get("risky", "")).startswith("agy:"):
+        found.append(f'risky: "{entry["risky"]}" must be a claude model')
     reviewers = entry.get("reviewers", [])
     if not isinstance(reviewers, list) or not all(isinstance(r, str) and NAME_RE.match(r) for r in reviewers):
         found.append("reviewers must be a list of agent names")
@@ -196,7 +199,10 @@ def resolve(stage: str, config: dict, use: list[str] | None = None, operator: st
     if stage == "code":
         got["escalateAfter"] = entry.get("escalateAfter")
         risky = entry.get("risky")
-        got["risky"] = risky if risky and not _outage(risky, out) else None
+        gone = _outage(risky, out) if risky else None
+        got["risky"] = None if gone else risky
+        if gone and all(s["model"] != risky for s in skipped):
+            skipped.append({"model": risky, **gone})
     return got
 
 
@@ -255,28 +261,28 @@ def review(spec: str, project_dir: Path, base: str = "", head: str = "HEAD", pla
     with tempfile.TemporaryDirectory(prefix="asf-review-") as tmp:
         bundle = Path(tmp) / "bundle"
         bundle.mkdir()
-        tree, names = project_dir, []
+        tree, names = Path(tmp) / "tree", []
         for source in ([plan] if plan else []) + [path for path in context or [] if path.is_file()]:
             copy = bundle / f"{len(names)}-{source.name}"
             shutil.copyfile(source, copy)
             names.append(f"- {copy}" + (" - the plan under review" if source == plan else " - requirements and rules"))
         try:
+            _git(runner, project_dir, "worktree", "add", "--quiet", "--detach", str(tree), head)
             if not plan:
-                tree = Path(tmp) / "tree"
-                _git(runner, project_dir, "worktree", "add", "--quiet", "--detach", str(tree), head)
-                (bundle / "changes.diff").write_text(_git(runner, project_dir, "diff", f"{base}...{head}"), encoding="utf-8")
+                _git(runner, project_dir, "diff", f"--output={bundle / 'changes.diff'}", f"{base}...{head}")
                 names.insert(0, f"- {bundle / 'changes.diff'} - the change under review; the code after it is in {tree}")
             what = "an implementation plan against its requirements and the code" if plan else "a change of a git branch"
             prompt = PROMPT.format(what=what, files="\n".join(names))
             return {**answer, **_ask(spec, match.group(2), prompt, tree, bundle, runner)}
         finally:
-            if tree != project_dir:
-                runner(["git", "-C", str(project_dir), "worktree", "remove", "--force", str(tree)], capture_output=True,
-                       text=True, timeout=120, check=False)
+            # Twice --force: a worktree whose making was cut off is locked.
+            runner(["git", "-C", str(project_dir), "worktree", "remove", "--force", "--force", str(tree)],
+                   capture_output=True, text=True, errors="replace", timeout=120, check=False)
 
 
 def _git(runner: Runner, folder: Path, *argv: str) -> str:
-    out = runner(["git", "-C", str(folder), *argv], capture_output=True, text=True, timeout=120, check=False)
+    out = runner(["git", "-C", str(folder), *argv], capture_output=True, text=True, errors="replace", timeout=120,
+                 check=False)
     if out.returncode != 0:
         raise ModelsError(f"git {argv[0]}: {((out.stderr or '').strip().splitlines() or ['failed'])[-1]}")
     return out.stdout
@@ -285,8 +291,8 @@ def _git(runner: Runner, folder: Path, *argv: str) -> str:
 def _ask(spec: str, model: str, prompt: str, tree: Path, bundle: Path, runner: Runner) -> dict:
     argv = [agy_command() or "agy", "-p", prompt, "--model", model, "--mode", "plan", "--sandbox", "--add-dir", str(bundle)]
     try:
-        out = runner(argv, cwd=str(tree), capture_output=True, text=True, timeout=REVIEW_SECONDS, check=False,
-                     stdin=subprocess.DEVNULL)
+        out = runner(argv, cwd=str(tree), capture_output=True, text=True, errors="replace", timeout=REVIEW_SECONDS,
+                     check=False, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return {"status": "failed", "why": f"no answer within {REVIEW_SECONDS // 60} min"}
     except OSError as exc:
@@ -295,6 +301,8 @@ def _ask(spec: str, model: str, prompt: str, tree: Path, bundle: Path, runner: R
     found = parse(text)
     if found is not None:
         return {"status": "ok", **found}
+    if out.returncode == 0 and len(text.strip()) > SHORT_ANSWER:
+        return {"status": "ok", "text": text.strip(), "unparsed": True}
     said = f"{noise}\n{text}"
     if QUOTA_RE.search(said):
         return mark(spec, "quota", reset_time(said))
@@ -306,7 +314,8 @@ def _ask(spec: str, model: str, prompt: str, tree: Path, bundle: Path, runner: R
 
 
 def parse(text: str) -> dict | None:
-    """The last json block of an answer as `{approved, findings}`; None when there is none that fits."""
+    """The last json block of an answer as `{approved, findings}`; None when there is none that fits, or when a finding
+    in it cannot be read: a lost finding must not turn into an approval."""
     for block in reversed(re.findall(r"```json\s*\n(.*?)```", text, re.DOTALL)):
         try:
             raw = json.loads(block)
@@ -314,15 +323,15 @@ def parse(text: str) -> dict | None:
             continue
         if not isinstance(raw, dict) or not isinstance(raw.get("findings"), list):
             continue
+        if not all(isinstance(f, dict) and f.get("issue") for f in raw["findings"]):
+            return None
         findings = []
         for i, f in enumerate(raw["findings"], 1):
-            if not isinstance(f, dict) or not f.get("issue"):
-                continue
             findings.append({
                 "id": str(f.get("id") or f"F{i}"), "file": str(f.get("file") or ""),
                 "line": f["line"] if isinstance(f.get("line"), int) and not isinstance(f["line"], bool) else 0,
                 "severity": f["severity"] if f.get("severity") in SEVERITIES else "important",
                 "kind": f["kind"] if f.get("kind") in ("defect", "convention", "style") else "defect",
                 "issue": str(f["issue"]), "fix": str(f.get("fix") or "")})
-        return {"approved": bool(raw.get("approved")) and not findings, "findings": findings}
+        return {"approved": raw.get("approved") is True and not findings, "findings": findings}
     return None

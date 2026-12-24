@@ -206,8 +206,11 @@ def _check_hosts(args: argparse.Namespace) -> None:
 
 def _projects(args: argparse.Namespace) -> None:
     config = hosts.load()
-    table = {project: list(config.machines_of(project)) for project in sorted(config.local.projects)}
-    _show(args, table, "\n".join(f"{project}: {', '.join(names) or 'nowhere'}" for project, names in table.items()))
+    known = {project for host in config.hosts for project in (*host.projects, *host.wanted)}
+    table = {project: list(config.machines_of(project)) for project in sorted(known)}
+    lines = [f"{project}: {', '.join(names) or 'nowhere'}" for project, names in table.items()]
+    lines += [f"{project}: no such project, its rule holds for nobody" for project in config.strangers]
+    _show(args, table, "\n".join(lines))
 
 
 def _place(args: argparse.Namespace) -> None:
@@ -225,7 +228,7 @@ def _clone(args: argparse.Namespace) -> None:
     repo = config.local.projects.get(args.project)
     if repo is None:
         raise ConsoleError(f'no project "{args.project}" on {config.home}')
-    url = clones.origin(repo)
+    url = clones.public(clones.origin(repo))
     if not url:
         raise ConsoleError(f"{repo} has no origin to clone from")
     out = checkup.clone(config, args.host, args.project, url)

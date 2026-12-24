@@ -97,9 +97,10 @@ are already in force through the hooks (the injected contract, the write gate on
    `## Acceptance criteria` list. When it concludes spike or bounded (it will, for a `quick` change),
    continue with `superpowers:test-driven-development` in this session — red test, code, green, refactor —
    for every criterion, including the entry point (endpoint, handler) once, each test tagged with its id.
-3. Dispatch **no** plugin agent: no implementer, no `tests-writer`, no reviewer, no workflow. The write gate
-   rejects a convention violation the moment it is written; the tests are yours to write, under the test
-   contract in your context.
+3. Dispatch **no** plugin agent: no implementer, no `tests-writer`, no reviewer, no workflow — unless models by
+   stage are in force (step 1): then `code` and `finalReview` go to the agents `models.md` names, and the review
+   comes before the report. The write gate rejects a convention violation the moment it is written; the tests
+   are yours to write, under the test contract in your context.
 4. Stage the change and trace it before the commit (acceptance-criteria.md, *Trace before the commit*):
    `python3 <coreRoot>/bin/trace.py --spec <design file> --diff <base> …`; each `AC-n has no test` gets its test first.
 5. Commit as `<TASK-KEY>: <Description>` on the current branch, report the branch and "not pushed", and stop.

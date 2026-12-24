@@ -12,14 +12,28 @@ TIMEOUT = 10
 PORT_RE = re.compile(r"^([^/:]+):\d+/")
 
 
-def address(url: str) -> str:
-    """host/owner/name in lower case, the same for https, ssh and the short git@host:path spelling."""
+def _place(url: str) -> str:
+    """host/owner/name of a repository address in any spelling."""
     text = url.strip()
     text = text.split("://", 1)[1] if "://" in text else text
     head, _, path = text.partition("/")
     text = f"{head.rsplit('@', 1)[-1]}/{path}" if path else text.rsplit("@", 1)[-1]
-    text = PORT_RE.sub(r"\1/", text).replace(":", "/")
-    return text.rstrip("/").removesuffix(".git").lower()
+    return PORT_RE.sub(r"\1/", text).replace(":", "/", 1).rstrip("/").removesuffix(".git")
+
+
+def address(url: str) -> str:
+    """What two addresses of one repository have in common, in lower case."""
+    return _place(url).lower()
+
+
+def public(url: str) -> str:
+    """The address without the user and password of an http(s) one."""
+    return re.sub(r"^(https?://)[^/@]*@", r"\1", url.strip())
+
+
+def over_https(url: str) -> str:
+    """The https spelling of an ssh address."""
+    return f"https://{_place(url)}.git"
 
 
 def origin(repo: Path) -> str:
@@ -56,10 +70,16 @@ def by_name(roots: tuple[Path, ...]) -> dict[str, Path]:
     return {name: repos[0] for name, repos in found.items() if len(set(repos)) == 1}
 
 
-def by_origin(roots: tuple[Path, ...], wanted: dict[str, str]) -> dict[str, Path]:
-    """The clone of every wanted project by the address of its origin; the first one found counts."""
-    found: dict[str, Path] = {}
+def by_origin(roots: tuple[Path, ...], wanted: dict[str, str]) -> dict[str, list[Path]]:
+    """The clones of every wanted project by the address of their origin; one named like the project stands alone."""
+    found: dict[str, list[Path]] = {}
     for root in roots if wanted else ():
         for repo in _repositories(root):
-            found.setdefault(address(origin(repo)), repo)
-    return {project: found[key] for project, key in wanted.items() if key and key in found}
+            found.setdefault(address(origin(repo)), []).append(repo)
+    out = {}
+    for project, key in wanted.items():
+        repos = found.get(key, []) if key else []
+        named = [repo for repo in repos if repo.name == project]
+        if repos:
+            out[project] = named if len(named) == 1 else repos
+    return out

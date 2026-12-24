@@ -28,7 +28,7 @@ PAGE_EVENTS = 200
 LOG_TAIL = 65536
 LIVE = ("waiting", "starting", "working")
 GIT_TIMEOUT = 120
-CLONE_TIMEOUT = 160
+CLONE_SECONDS = 160.0
 SYNC_MESSAGES = 200
 MAX_BUNDLE = 200 * 1024 * 1024
 MAX_REPORT = 200_000
@@ -56,11 +56,14 @@ class LocalHost:
         self.config = config
         self.hub_factory = hub_factory
         self.runner, self.spawner, self.probe = runner, spawner, probe
+        self.several: dict[str, list[Path]] = {}
         self._look_for_clones()
 
     def _look_for_clones(self) -> None:
         missing = {p: key for p, key in self.config.wanted.items() if p not in self.config.projects}
-        self.config.projects.update(clones.by_origin(self.config.roots, missing))
+        found = clones.by_origin(self.config.roots, missing)
+        self.config.projects.update({project: repos[0] for project, repos in found.items() if len(repos) == 1})
+        self.several = {project: repos for project, repos in found.items() if len(repos) > 1}
 
     @contextmanager
     def _hub(self) -> Iterator[Hub]:
@@ -199,11 +202,15 @@ class LocalHost:
             perm = permits.decide(h, perm_id, allow, OWNER)
             return {"id": perm["id"], "state": perm["state"]}
 
-    def _project(self, project: str, tool: str) -> tuple[Path, dict]:
+    def _project(self, project: str, tool: str, look: bool = True) -> tuple[Path, dict]:
         """The project's repository and its orchestration config, when this machine can run `tool` there."""
-        if project in self.config.wanted and project not in self.config.projects:
+        if look and project in self.config.wanted and project not in self.config.projects:
             self._look_for_clones()
         repo = self.config.projects.get(project)
+        if repo is None and project in self.several:
+            raise HubError(f"{len(self.several[project])} clones of {project} on {self.config.name}: "
+                           f"{', '.join(map(str, self.several[project]))}; name the right one in "
+                           f"hosts.{self.config.name}.projects")
         if repo is None and project in self.config.wanted:
             raise HubError(f"no clone of {project} on {self.config.name}: asf-console projects clone {project} "
                            f"--host {self.config.name}")
@@ -316,33 +323,41 @@ class LocalHost:
         """What to mend before workers can be launched here, one line each."""
         found = [f"{tool} is not on PATH" for tool in self.config.tools
                  if not shutil.which(dispatch.tool_command(tool, "claude" if tool == "claude" else "agy"))]
+        self._look_for_clones()
         for project in {**self.config.projects, **self.config.wanted}:
             try:
-                self._project(project, self.config.tools[0])
+                self._project(project, self.config.tools[0], look=False)
             except HubError as exc:
                 found.append(f"{project}: {exc}")
         return found
 
     def clone(self, project: str, url: str) -> dict:
-        """Clones a project that may run here into the first of the roots; an ssh address is also tried over https."""
-        if project not in self.config.wanted:
+        """Clones a project that may run here to its listed path, else into the first of the roots, with the git access
+        of this machine; an ssh address is also tried over https."""
+        listed = self.config.projects.get(project)
+        if listed is None and project not in self.config.wanted:
             raise HubError(f"{project} may not run on {self.config.name}")
-        if not self.config.roots:
+        if listed is None and not self.config.roots:
             raise HubError(f"hosts.{self.config.name}.roots in hosts.json must name the folder for clones")
-        root, key = self.config.roots[0], clones.address(url)
-        target = root / key.rsplit("/", 1)[-1]
+        target = listed or self.config.roots[0] / clones.address(url).rsplit("/", 1)[-1]
         if target.exists():
-            raise HubError(f"{target} is already there, but not a clone of {key}")
-        root.mkdir(parents=True, exist_ok=True)
+            raise HubError(f"{target} is already there")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        draft = target.with_name(f".{target.name}.{os.getpid()}")  # what breaks off is never taken for the clone
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
-        reasons = []
-        for source in dict.fromkeys((url, f"https://{key}.git" if "@" in url.split("/")[0] else url)):
-            code, _, err = self.runner(["git", "clone", "--quiet", "--", source, str(target)], None, env, CLONE_TIMEOUT, None)
+        end, reason = time.monotonic() + CLONE_SECONDS, ""
+        for source in dict.fromkeys((url, url if re.match(r"(https?|file)://|/", url) else clones.over_https(url))):
+            left = end - time.monotonic()
+            if left < 5:
+                break
+            code, _, err = self.runner(["git", "clone", "--quiet", "--", source, str(draft)], None, env, left, None)
             if code == 0:
+                draft.rename(target)
                 self.config.projects[project] = target
                 return {"folder": str(target)}
-            reasons.append(((err or "").strip().splitlines() or [f"exit code {code}"])[-1])
-        raise HubError(f"git clone: {reasons[-1]}")
+            shutil.rmtree(draft, ignore_errors=True)
+            reason = ((err or "").strip().splitlines() or [f"exit code {code}"])[-1]
+        raise HubError(f"git clone: {reason}; a big repository is better cloned by hand into {target}")
 
     def sync(self, after: int | None = None, names: list[str] | None = None) -> dict:
         """The live workers and those in `names`, and what workers and the hub itself said after message `after`;

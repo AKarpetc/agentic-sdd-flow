@@ -96,7 +96,13 @@ class CloneTest(Case):
         git(root / "group" / "shop", "worktree", "add", "-q", "-b", "x", str(root / "group" / "shop-x"))
         self.assertEqual(clones.by_name((root,)), {"shop": root / "group" / "shop"})
         self.assertEqual(clones.by_origin((root,), {"api": clones.address(str(bare)), "no": "x/y"}),
-                         {"api": root / "group" / "shop"})
+                         {"api": [root / "group" / "shop"]})
+
+    def test_credentials_stay_out_of_an_address(self):
+        self.assertEqual(clones.public("https://bob:ghp_x@github.com/Acme/api.git"), "https://github.com/Acme/api.git")
+        self.assertEqual(clones.public("git@github.com:Acme/api.git"), "git@github.com:Acme/api.git")
+        for url in ("git@github.com:Acme/api.git", "ssh://git@github.com:22/Acme/api.git"):
+            self.assertEqual(clones.over_https(url), "https://github.com/Acme/api.git")
 
     def test_two_clones_with_one_folder_name_are_left_to_the_explicit_list(self):
         for group in ("one", "two"):
@@ -140,6 +146,25 @@ class TwoComputersTest(Case):
         self.assertEqual(made.state()["hosts"][0]["projects"], [])
         self.assertEqual(made.dispatch("auto", "acme-api", "ABC-1", "Do it", "claude", by="orch")["host"], "pc")
 
+    def test_of_several_clones_the_one_named_like_the_project_is_taken_or_none(self):
+        for name in ("_old", "zz"):
+            git(self.tmp, "clone", "-q", str(self.bare), str(self.pc.src / name))
+        remote = RemoteHost(next(h for h in self.config({"*": "all"}).others))
+        self.addCleanup(remote.close)
+        self.assertRegex(remote.check(project="acme-api", tool="claude", commit=None)["problem"],
+                         "3 clones of acme-api.*_old.*hosts.pc.projects")
+        (self.pc.src / "zz").rename(self.pc.src / "acme-api")
+        again = RemoteHost(next(h for h in self.config({"*": "all"}).others))
+        self.addCleanup(again.close)
+        self.assertEqual(again.check(project="acme-api", tool="claude", commit=None)["repo"], str(self.pc.src / "acme-api"))
+
+    def test_a_clone_that_breaks_off_leaves_nothing(self):
+        host = LocalHost(HostConfig("pc", {}, wanted={"big": "x/y/big"}, roots=(self.tmp / "far",)), hub_factory=self.pc.hub,
+                         runner=lambda argv, *a: (Path(argv[-1]).mkdir(), (124, "", "timed out"))[1])
+        with self.assertRaisesRegex(HubError, "timed out"):
+            host.clone(project="big", url="https://x/y/big.git")
+        self.assertEqual(list((self.tmp / "far").iterdir()), [])
+
     def test_a_missing_clone_is_named_and_made(self):
         config = self.config({"*": "all"})
         git(self.mac.repo, "remote", "set-url", "origin", str(self.bare))
@@ -175,6 +200,24 @@ class TwoComputersTest(Case):
 
 
 class HomeTest(Case):
+    def test_one_clone_has_one_name(self):
+        git(self.tmp, "init", "-q", str(self.tmp / "src" / "acme-api"))
+        self.write(placement={"*": "all", "api": ["mac"]}, hosts={
+            "mac": {"roots": [str(self.tmp / "src")], "projects": {"api": str(self.tmp / "src" / "acme-api")}},
+            "pc": {"ssh": SSH, "roots": ["/x"]}})
+        config = hosts.load()
+        self.assertEqual((list(config.local.projects), config.others[0].wanted), (["api"], {}))
+
+    def test_a_rule_for_nobody_is_pointed_out(self):
+        self.write(placement={"*": "all", "acme-ap": ["mac"]}, hosts={"mac": {"projects": {"acme-api": "/a"}}})
+        self.assertEqual(hosts.load().strangers, ("acme-ap",))
+        self.assertIn("acme-ap: no such project", self.main("projects")[1])
+
+    def test_a_first_rule_makes_the_file(self):
+        with patch.object(launchd, "restart", return_value=True):
+            self.assertEqual(self.main("projects", "place", "*", "all")[0], 0)
+        self.assertEqual(self.read()["placement"], {"*": "all"})
+
     def test_this_machine_reads_its_roots_and_the_explicit_path_wins(self):
         for name in ("a", "b"):
             git(self.tmp, "init", "-q", str(self.tmp / "src" / name))

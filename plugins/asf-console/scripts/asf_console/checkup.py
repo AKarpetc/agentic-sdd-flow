@@ -32,7 +32,8 @@ def run(config: Config, versions: dict[str, str]) -> dict[str, list[str]]:
     for project, repo in config.local.projects.items():
         code, out, _ = subprocess_runner(["git", "-C", str(repo), "remote"], None, None, GIT_TIMEOUT)
         remotes[project] = out.split() if code == 0 else []
-    found = {config.home: LocalHost(config.local).doctor() + git_remote_clash(config, remotes)}
+    found = {config.home: LocalHost(config.local).doctor() + git_remote_clash(config, remotes) + [
+        f"placement.{project}: no such project" for project in config.strangers]}
     with ThreadPoolExecutor(8) as pool:
         found.update(zip((host.name for host in config.others), pool.map(ask, config.others)))
     return found

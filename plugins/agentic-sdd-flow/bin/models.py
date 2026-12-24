@@ -107,8 +107,8 @@ def _review_now(args: argparse.Namespace) -> int:
 
 
 def _set(args: argparse.Namespace) -> int:
-    entry: dict = {"operator": args.operator or "or", "models": _specs(args.models) or []}
     old = (_config(args).get("models") or {}).get(args.stage) or {}
+    entry: dict = {"operator": args.operator or old.get("operator") or "or", "models": _specs(args.models) or []}
     for key, value in (("escalateAfter", args.escalate_after), ("risky", args.risky), ("reviewers", _specs(args.reviewers))):
         value = old.get(key) if value is None else value
         if value is not None:
@@ -123,7 +123,7 @@ def _unset(args: argparse.Namespace) -> int:
 
 
 def _mark(args: argparse.Namespace) -> int:
-    until = datetime.fromisoformat(args.until) if args.until else None
+    until = datetime.fromisoformat(args.until.replace("Z", "+00:00")) if args.until else None
     if until and until.tzinfo is None:
         until = until.astimezone(timezone.utc)
     print(json.dumps(models.mark(args.model, args.why, until), ensure_ascii=False))
@@ -131,12 +131,12 @@ def _mark(args: argparse.Namespace) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="models.py", description=__doc__)
+    parser = argparse.ArgumentParser(prog="models.py", description=__doc__, allow_abbrev=False)
     parser.add_argument("--project-dir", default=None, help="a folder of the project (default: the current one)")
     commands = parser.add_subparsers(dest="command", required=True)
 
     def add(name: str, run, text: str) -> argparse.ArgumentParser:
-        c = commands.add_parser(name, help=text)
+        c = commands.add_parser(name, help=text, allow_abbrev=False)
         c.set_defaults(run=run)
         return c
 

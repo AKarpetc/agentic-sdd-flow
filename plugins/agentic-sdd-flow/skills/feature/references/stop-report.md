@@ -43,6 +43,9 @@ args = { ...state.call.args,
          skipPlanReview: true, answers, truth }
 ```
 
+Give a resumed run fresh `stages` (`workflowArgs.stages` of a new `bin/resolve.py` call, plus what the user asked for this
+ticket): the ones in `state.call.args` still count a quota as gone that may be back.
+
 `patches` hands a stopped task the work it left (`tasks[].patch`): the task applies it first and finishes from there.
 
 `args.answers` and `args.truth` come from the user's answer (below); leave out what is empty. Keep
@@ -77,6 +80,7 @@ session and the finish time of its newest record so the reader can tell.
 |---|---|---|
 | `done` | runs `superpowers:finishing-a-development-branch` (merge, push and PR declined), offers the extensions; ends with the branch and "not pushed" | — |
 | `blocked` | each of `openQuestions` with its task and its ruling from `rulings` | `T<id>: <answer>` |
+| `blocked` with `skippedModels` and task 0 | the stage nobody can work on, who is out and until when | `<stage>: <model>` → `stages` from `bin/models.py resolve <stage> --use <model>`, or `wait` → `--resume` after that time |
 | `blocked`, ruling `no_ac_ids` | the spec has no `AC-` ids | `number them` or `no AC` |
 | `blocked`, ruling `missing_commits` | the approved task whose commits left the branch | `restored` or `redo T<id>` |
 | `contradiction` | per entry of `reconciled`: `claim`, `observed`, `verdict`, `confidence`, `evidence`, `staleSources`, `questions` | `T<id>: brief` or `T<id>: code` |

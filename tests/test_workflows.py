@@ -1178,6 +1178,21 @@ class QualityGates(unittest.TestCase):
         self.assertEqual(result["range"], "b0..h2")
         self.assertEqual(result["status"], "done")
 
+    def test_an_open_gap_reaches_the_fix_wave_whoever_reviews(self):
+        survivor = {**GATE_PASS, "mutation": "fail",
+                    "survivors": [{"file": "src/A.cs", "line": 12, "mutator": "equality"}]}
+        gates = {"gates": [survivor], "gap-tests": [{"status": "done", "summary": "none added", "headSha": "h1"}],
+                 "final-fix": [report("h3", "/tmp/p/r.md")], "final-rereview": [APPROVED]}
+        plain, _ = self.run_one_task(self.args(), gates)
+        [gap] = plain["gates"]["findings"]
+        echo = {"approved": False, "addressed": [], "findings": [gap]}
+        for run, extra in (([NEON], {"final-review": [APPROVED]}),
+                           ([NEON, OPUS], {"final-review": [APPROVED], "final-review+x1": [echo]})):
+            with self.subTest(run=run):
+                _, calls = self.run_one_task(self.args(stages={"finalReview": stage("finalReview", run, "and")}), gates, extra)
+                self.assertIn(f"[{gap['id']}]", next(c["prompt"] for c in calls if c["label"] == "final-fix"))
+                self.assertNotIn("verify#final", [c["label"] for c in calls])
+
     def test_a_gap_wave_without_a_commit_skips_the_rerun_and_keeps_the_gap_with_its_explanation(self):
         survivor = {**GATE_PASS, "mutation": "fail",
                     "survivors": [{"file": "src/A.cs", "line": 12, "mutator": "equality"}]}
@@ -1580,6 +1595,62 @@ class Stages(unittest.TestCase):
         self.assertEqual(result["status"], "plan_rejected")
         self.assertEqual([c["model"] for c in calls if c["label"].startswith("plan-review")], ["haiku", "opus"])
         self.assertIn("--plan /tmp/p/plan.md", next(c["prompt"] for c in calls if c["label"].startswith("plan-review") and c["model"] == "haiku"))
+
+    def test_without_a_block_a_silent_pack_reviewer_is_no_verdict_whoever_else_answers(self):
+        result, _ = self.run_workflow(SDD, self.args(extensions={"extraReviewers": ["team"]}), {"team": [self.OK]})
+        self.assertEqual([r["status"] for r in result["rulings"] if r["stage"] == "final"], ["no_verdict"])
+
+    def test_the_first_model_gets_the_credit_of_its_finding(self):
+        noise = {"agentic-sdd-flow:findings-verifier": [{"real": False, "confidence": "high", "evidence": "no"}]}
+        found = {**self.OK, "approved": False, "findings": [finding("F1")]}
+        for run, fallback, answers in (([NEON, OPUS], [], {"default": [found]}), ([NEON], [], {"default": [found]}),
+                                       ([OPUS], [NEON], {"pack:rev": [None], "default": [found]})):
+            with self.subTest(run=run, fallback=fallback):
+                result, _ = self.branch({"finalReview": stage("finalReview", run, "or" if fallback else "and", fallback)},
+                                        {**noise, **answers})
+                self.assertEqual([v["role"] for v in result["verified"]], [NEON])
+
+    def test_everybody_silent_is_named(self):
+        result, _ = self.branch({"finalReview": stage("finalReview", [NEON, OPUS], "and", reviewers=["team"])},
+                                {"pack:rev": [None]})
+        self.assertEqual([(s["model"], s["why"]) for s in result["skippedModels"]],
+                         [(OPUS, "gave no answer"), ("team", "gave no answer")])
+
+    def plan_review(self, entry, answers):
+        return self.run_workflow(SDD, PlanMode.args(self, skipPlanReview=False, coreRoot="/core", stages={"planReview": entry}),
+                                 {"pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED], **answers})
+
+    def test_a_plan_review_goes_on_to_the_next_model_and_names_the_silent_one(self):
+        out = {"approved": True, "findings": [], "summary": "", "skipped": {"why": "quota"}}
+        bad = {"approved": False, "summary": "", "findings": [{"id": "P1", "severity": "critical", "area": "order", "issue": "x"}]}
+        result, _ = self.plan_review(stage("planReview", [NEON], fallback=[OPUS]), {
+            "default": [PlanMode.analysis(self, task(1)), out], "agentic-sdd-flow:plan-reviewer": [bad]})
+        self.assertEqual((result["status"], [s["model"] for s in result["skippedModels"]]), ("plan_rejected", [NEON]))
+        fine = {"approved": True, "findings": [], "summary": ""}
+        result, _ = self.plan_review(stage("planReview", [NEON, OPUS], "and"), {"default": [PlanMode.analysis(self, task(1)), fine]})
+        self.assertEqual([s["model"] for s in result["skippedModels"]], [OPUS])
+
+    def test_measured_gaps_and_the_trace_survive_a_review_without_claude(self):
+        gap = "AC-3 has no test"
+        result, calls = self.branch({"finalReview": stage("finalReview", [NEON], "and")}, {
+            "default": [self.OK], "pack:impl": [report("h2", "/tmp/p/r.md")]},
+            {"final-facts": [{"approved": False, "addressed": [], "findings": [finding("F1", file="/s.md", issue=gap)]}]})
+        self.assertIn("trace.py", next(c["prompt"] for c in calls if c["label"] == "final-facts"))
+        self.assertIn(gap, next(c["prompt"] for c in calls if c["label"] == "final-fix"))
+        _, calls = self.branch({"finalReview": stage("finalReview", [NEON, OPUS], "and")})
+        self.assertNotIn("final-facts", [c["label"] for c in calls])
+
+    def test_a_writer_that_gives_no_answer_makes_way_for_the_next(self):
+        result, calls = self.run_workflow(SDD, PlanMode.args(self, stages=self.CODE()), {
+            "default": [PlanMode.analysis(self, task(1))], "pack:impl": [None, report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
+        self.assertEqual([c["model"] for c in calls if c["label"] == "impl#1"], ["sonnet", "opus"])
+        self.assertEqual([(s["stage"], s["model"]) for s in result["skippedModels"]], [("code", SONNET)])
+
+    def test_a_stop_for_want_of_models_keeps_the_approved_work_of_a_resumed_run(self):
+        result, _ = self.run_workflow(SDD, PlanMode.args(self, stages={"code": stage("code", [])}, resume={
+            "approved": [{"id": 1, "commits": ["c1"]}], "head": "h1", "base": "b0"}), {})
+        self.assertEqual((result["status"], result["tasks"], result["head"], result["range"]),
+                         ("blocked", [{"id": 1, "status": "approved", "commits": ["c1"]}], "h1", "b0..h1"))
 
     def test_args_models_still_win_for_their_role(self):
         got = self.plan({**self.CODE(), "review": stage("review", [OPUS])}, models={"reviewer": "haiku", "implementer": "haiku"})

@@ -57,6 +57,7 @@ class CheckTest(Case):
             "models.code.escalateAfter": {"code": {"models": [OPUS], "escalateAfter": 0}},
             "models.plan.risky": {"plan": {"models": [OPUS], "risky": OPUS}},
             "models.code.risky": {"code": {"models": [OPUS], "risky": "x"}},
+            "models.code.risky: \"agy": {"code": {"models": [OPUS], "risky": NEON}},
             "models.review.reviewers": {"review": {"models": [OPUS], "reviewers": "ivan"}},
             "twice": {"review": {"models": [OPUS, OPUS]}}, "models must be": [],
         }
@@ -75,6 +76,11 @@ class ResolveTest(Case):
         self.assertEqual((got["run"], got["skipped"]),
                          ([OPUS], [{"model": SONNET, "why": "usage limit", "until": "2026-12-24T15:00:00+00:00"}]))
         self.assertEqual(am.resolve("code", config, now=NOW + timedelta(hours=4))["run"], [SONNET])
+
+    def test_a_strong_model_missing_for_risky_paths_is_named(self):
+        am.mark(OPUS, "usage limit", now=NOW)
+        got = am.resolve("code", self.config(code={"models": [SONNET], "risky": OPUS}), now=NOW)
+        self.assertEqual((got["risky"], [s["model"] for s in got["skipped"]]), (None, [OPUS]))
 
     def test_and_takes_everybody_who_can_and_names_the_others(self):
         config = self.config(review={"operator": "and", "models": [NEON, OPUS], "reviewers": ["team"]})
@@ -138,7 +144,7 @@ class RepoCase(Case):
 class ReviewTest(RepoCase):
     def test_findings_come_from_the_last_block_and_nothing_is_left_behind(self):
         self.answers("```json\n{\"findings\": 1}\n```\nI looked.\n```json\n" + json.dumps(
-            {"approved": True, "findings": [FINDING, {"issue": "odd", "severity": "huge", "line": "x"}, "junk"]}) + "\n```")
+            {"approved": True, "findings": [FINDING, {"issue": "odd", "severity": "huge", "line": "x"}]}) + "\n```")
         got = am.review(NEON, self.repo, self.base)
         self.assertEqual((got["status"], got["approved"], got["findings"][0]), ("ok", False, FINDING))
         self.assertEqual({k: got["findings"][1][k] for k in ("id", "line", "severity")},
@@ -172,6 +178,40 @@ class ReviewTest(RepoCase):
         self.answers("Looks fine to me.")
         got = am.review(NEON, self.repo, self.base)
         self.assertEqual((got["status"], got["unparsed"], got["text"]), ("ok", True, "Looks fine to me."))
+
+    def test_words_of_a_review_are_not_taken_for_an_outage(self):
+        long = "The new limiter drops the rate limit header, so the usage limit is never seen; please sign in again. " * 6
+        for text, err in ((long + "\n```json\n{\"findings\": [],}\n```", ""), (long, "rate limit info refreshed")):
+            with self.subTest(err=err):
+                self.answers(text, 0, err)
+                got = am.review(NEON, self.repo, self.base)
+                self.assertEqual((got["status"], got.get("unparsed")), ("ok", True))
+        self.assertEqual(am.outages(), {})
+
+    def test_a_finding_that_cannot_be_read_never_becomes_an_approval(self):
+        for raw in ({"approved": True, "findings": [{"severity": "critical", "description": "loses data"}]},
+                    {"approved": "false", "findings": []}):
+            with self.subTest(raw=raw):
+                self.answers("```json\n" + json.dumps(raw) + "\n```")
+                got = am.review(NEON, self.repo, self.base)
+                self.assertFalse(got["approved"])
+        self.answers("```json\n" + json.dumps({"approved": True, "findings": [{"description": "loses data"}]}) + "\n```")
+        self.assertIn("loses data", am.review(NEON, self.repo, self.base)["text"])
+
+    def test_a_change_in_another_encoding_is_reviewed(self):
+        (self.repo / "l.txt").write_bytes(b"caf\xe9\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "latin")
+        self.answers("```json\n{\"approved\": true, \"findings\": []}\n```")
+        self.assertEqual(am.review(NEON, self.repo, self.base)["status"], "ok")
+
+    def test_a_plan_review_cannot_touch_the_checkout(self):
+        plan = self.tmp / "plan.md"
+        plan.write_text("p")
+        self.answers("```json\n{\"approved\": true, \"findings\": []}\n```")
+        self.agy.write_text(self.agy.read_text().replace("cat a.py", "echo spoiled > a.py; cat a.py"))
+        am.review(NEON, self.repo, plan=plan)
+        self.assertEqual((self.git("status", "--porcelain"), len(self.git("worktree", "list").splitlines())), ("", 1))
 
     def test_a_plan_is_read_with_its_spec(self):
         plan, spec = self.tmp / "plan.md", self.tmp / "spec.md"
@@ -211,6 +251,14 @@ class CommandTest(Case):
         self.main("unset", "code")
         self.main("unset", "finalReview")
         self.assertEqual(json.loads(self.file.read_text()), {"docsLang": "ru"})
+
+    def test_set_keeps_the_operator_and_mark_reads_utc(self):
+        self.main("set", "review", "--models", f"{NEON},{OPUS}", "--operator", "and")
+        self.main("set", "review", "--models", f"{NEON},{SONNET}")
+        self.assertEqual(json.loads(self.file.read_text())["models"]["review"]["operator"], "and")
+        self.assertEqual(self.main("mark", SONNET, "--why", "limit", "--until", "2099-01-01T00:00:00Z")[0], 0)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            cli.main(["review", "--det", "--model", NEON, "--base", "x", "--out", "y"])
 
     def test_a_wrong_change_is_refused_and_the_file_stays(self):
         before = self.file.read_text()

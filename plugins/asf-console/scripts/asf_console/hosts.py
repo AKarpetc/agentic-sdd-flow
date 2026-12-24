@@ -41,6 +41,12 @@ class Config:
     hosts: tuple[HostConfig, ...]
     placement: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
+    @property
+    def strangers(self) -> tuple[str, ...]:
+        """Names in `placement` that no machine knows: most likely a slip, and the project falls under `*`."""
+        known = {project for host in self.hosts for project in (*host.projects, *host.wanted)}
+        return tuple(project for project in self.placement if project != "*" and project not in known)
+
     def machines_of(self, project: str) -> tuple[str, ...]:
         """Where the project may run: by its own rule, else by the one for `*`, else where hosts.json lists it."""
         rule = self.placement.get(project) or self.placement.get("*")
@@ -106,7 +112,9 @@ def _host(name: str, raw: object, home: bool) -> HostConfig:
     roots = tuple(Path(root).expanduser() if home else Path(root)
                   for root in _strings(raw.get("roots", []), f"{where}.roots"))
     if home:
-        paths = {**clones.by_name(roots), **paths}
+        listed = {path.resolve() for path in paths.values()}  # a clone has one name, or a rule could be got round
+        found = clones.by_name(roots)
+        paths = {**{name: path for name, path in found.items() if path.resolve() not in listed}, **paths}
     return HostConfig(name, paths, ssh, shell, tools, agent, roots)
 
 
@@ -160,9 +168,11 @@ def load() -> Config:
 
 def place(project: str, machines: list[str]) -> None:
     """Changes the rule of a project, or of `*`, in hosts.json; a rule that does not hold leaves the file as it was."""
+    write_default()
     config = load()
-    if project != "*" and project not in config.local.projects:
-        raise ConsoleError(f'no project "{project}" on {config.home}: it has {", ".join(sorted(config.local.projects))}')
+    known = {name for host in config.hosts for name in (*host.projects, *host.wanted)}
+    if project != "*" and project not in known:
+        raise ConsoleError(f'no project "{project}": hosts.json knows {", ".join(sorted(known))}')
     if ALL in machines and len(machines) > 1:
         raise ConsoleError(f'"{ALL}" stands alone: it already means every machine')
     rule: object = ALL if machines == [ALL] else machines

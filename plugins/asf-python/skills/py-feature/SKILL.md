@@ -76,8 +76,9 @@ skill).
    `superpowers:test-driven-development` in this session: a failing test for each criterion (through the public
    entry point: `main(argv)`, the route, the job, the module's function), then the code, then green, each test
    tagged with its id.
-3. No plugin agent and no workflow. The ruff gate reports what each write adds; the language server reports type
-   errors after every edit. Fix both as you go.
+3. No plugin agent and no workflow — unless models by stage are in force (step 1): then `code` and `finalReview`
+   go to the agents `models.md` names, and the review comes before the report. The ruff gate reports what each
+   write adds; the language server reports type errors after every edit. Fix both as you go.
 4. Before the commit, with `{packRoot}` this pack's root: `python3 {packRoot}/scripts/pyrun.py build`, `lint`,
    `typecheck` and `test` (`workflowArgs.commands`); a command that prints `not run: …` is reported as such, never
    as passed.
