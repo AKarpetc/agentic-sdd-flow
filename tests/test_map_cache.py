@@ -166,6 +166,38 @@ class MapCacheTest(unittest.TestCase):
             (folder / f"bad{i}.json").write_text(body, encoding="utf-8")
         self.assertEqual(self.run_cache("find")["status"], "fresh")
 
+    def test_a_source_that_is_not_a_tracked_file_of_the_repository_is_refused(self):
+        (self.repo / ".gitignore").write_text("local.toml\n", encoding="utf-8")
+        (self.repo / "local.toml").write_text("x\n", encoding="utf-8")
+        self.commit("ignore")
+        env = dict(os.environ, ASF_MAP_DIR=str(self.tmp / "maps"))
+        for bad in ("src", "src/", str(self.repo / "pyproject.toml"), "pyproject.*", "pyproject.tml", "local.toml"):
+            with self.subTest(bad=bad):
+                out = subprocess.run([sys.executable, str(SCRIPT), "save", "--pack", str(self.pack), "--sources",
+                                      "pyproject.toml", bad, "--project-dir", str(self.repo)], capture_output=True,
+                                     text=True, env=env, timeout=30)
+                self.assertEqual(out.returncode, 1)
+                self.assertIn(bad.rstrip("/"), out.stderr)
+        self.assertEqual(self.run_cache("find")["status"], "none")
+
+    def test_sources_of_a_project_in_a_subfolder_are_relative_to_the_repository_root(self):
+        env = dict(os.environ, ASF_MAP_DIR=str(self.tmp / "maps"))
+        base = [sys.executable, str(SCRIPT)]
+        project = ["--project-dir", str(self.repo / "src")]
+        subprocess.run([*base, "save", "--pack", str(self.pack), "--sources", "./pyproject.toml", *project], check=True,
+                       capture_output=True, env=env, timeout=30)
+        (self.repo / "pyproject.toml").write_text("y\n", encoding="utf-8")
+        self.commit("build file")
+        out = subprocess.run([*base, "find", *project], capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(json.loads(out.stdout)["changed"], ["pyproject.toml"])
+
+    def test_an_added_agent_instructions_file_makes_it_stale(self):
+        self.save()
+        for name in ("CLAUDE.md", "src/AGENTS.md"):
+            (self.repo / name).write_text("rules\n", encoding="utf-8")
+        self.commit("instructions")
+        self.assertEqual(self.run_cache("find")["changed"], ["CLAUDE.md", "src/AGENTS.md"])
+
     def test_a_pack_without_markers_is_refused(self):
         self.pack.write_text("# no markers\n", encoding="utf-8")
         env = dict(os.environ, ASF_MAP_DIR=str(self.tmp / "maps"))

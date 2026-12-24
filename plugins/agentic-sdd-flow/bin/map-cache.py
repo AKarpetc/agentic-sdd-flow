@@ -25,6 +25,7 @@ SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 MANIFESTS = ("*.sln", "*.slnx", "*.*proj", "Directory.*.props", "Directory.*.targets", "global.json", "nuget.config",
              "package.json", "pnpm-workspace.yaml", "pyproject.toml", "setup.py", "setup.cfg", "requirements*.txt",
              "Package.swift", "project.yml", "go.mod", "Cargo.toml", "Makefile")
+RULE_FILES = ("*/.claude/rules/*.md", "*/CLAUDE.md", "*/AGENTS.md")
 CORE_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -74,7 +75,20 @@ def is_dirty(project: Path) -> bool:
 def shapes_map(path: str) -> bool:
     """True for a file whose appearance or removal changes the map: a manifest or a repository rule file."""
     return any(fnmatch.fnmatch(posixpath.basename(path), m) for m in MANIFESTS) or \
-        fnmatch.fnmatch("/" + path, "*/.claude/rules/*.md")
+        any(fnmatch.fnmatch("/" + path, m) for m in RULE_FILES)
+
+
+def tracked_sources(project: Path, sources: list[str]) -> list[str]:
+    """The sources as git names them; a folder, a glob, an absolute path or an untracked file would never count as
+    changed, so it is an error."""
+    names = sorted({posixpath.normpath(s) for s in sources})
+    root = git(project, "rev-parse", "--show-toplevel")[1]
+    tracked = set(git(Path(root), "ls-files")[1].splitlines())
+    bad = [n for n in names if n not in tracked]
+    if bad:
+        raise ValueError(f"not a tracked file of the repository: {', '.join(bad)}; name each source file by its path "
+                         "from the repository root")
+    return names
 
 
 def changed_since(project: Path, sha: str, sources: list[str]) -> list[str]:
@@ -97,9 +111,10 @@ def save(project: Path, pack: Path, sources: list[str]) -> dict:
         raise ValueError(f"{project} is not a git repository with commits")
     if is_dirty(project):
         return {"status": "dirty", "sha": head, "reason": "uncommitted changes: the map would not match the commit"}
+    names = tracked_sources(project, sources)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{head}.md").write_text(body + "\n", encoding="utf-8")
-    meta = {"sha": head, "format": format_version(), "sources": sorted({posixpath.normpath(s) for s in sources}),
+    meta = {"sha": head, "format": format_version(), "sources": names,
             "savedAt": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     (folder / f"{head}.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return {"status": "saved", "sha": head, "path": str(folder / f"{head}.md")}
@@ -143,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="action", required=True)
     s = sub.add_parser("save", help="save the repo-map span of a context pack under HEAD")
     s.add_argument("--pack", required=True)
-    s.add_argument("--sources", nargs="+", required=True, help="files the span was built from, relative to the root")
+    s.add_argument("--sources", nargs="+", required=True, help="tracked files the span was built from, relative to the repository root")
     f = sub.add_parser("find", help="the reusable map for HEAD: fresh, stale or none")
     for p in (s, f):
         p.add_argument("--project-dir", default=".")

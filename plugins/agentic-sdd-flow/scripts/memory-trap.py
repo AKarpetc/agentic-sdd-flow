@@ -80,20 +80,20 @@ def main() -> int:
             fresh = [r for r in hits if r["id"] not in seen]
             if not fresh:
                 return 0
+            repo = re.sub(r"[^A-Za-z0-9._-]", "", scope.repo) or "user"
+            block = "\n".join([f'<memory source="asf-hub" repo="{repo}">', memory.TRAP_LEAD,
+                               *(memory.render(r) for r in fresh), "</memory>"])
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": block}},
+                             ensure_ascii=False), flush=True)
+            # Marked seen last: a hook killed by its timeout shows the trap again instead of losing it.
+            mem.bump([r["id"] for r in fresh])
             if seen_path:
                 _write_seen(seen_path, seen | {r["id"] for r in fresh})
                 _prune(memory.memory_dir())
-            mem.bump([r["id"] for r in fresh])
         finally:
             mem.close()
-        repo = re.sub(r"[^A-Za-z0-9._-]", "", scope.repo) or "user"
-        block = "\n".join([f'<memory source="asf-hub" repo="{repo}">', memory.TRAP_LEAD,
-                           *(memory.render(r) for r in fresh), "</memory>"])
     except Exception as exc:  # noqa: BLE001 — the hook must never break the session
         print(f"memory-trap: {exc}", file=sys.stderr)
-        return 0
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": block}},
-                     ensure_ascii=False))
     return 0
 
 

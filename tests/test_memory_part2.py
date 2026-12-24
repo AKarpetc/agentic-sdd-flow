@@ -1,9 +1,12 @@
 """Memory part 2: verifier verdicts as experience, schema 2 and the run-state ingest."""
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
+import os
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -244,6 +247,29 @@ class VerifiedTest(MemoryCase):
         self.mem.undo(self.mem.ops()[0]["id"], "owner", owner=True)
         self.assertEqual(self.mem.get(rid)["verified_by"], "")
 
+    def test_agents_cannot_change_a_record_the_owner_verified(self):
+        for kind in ("INVALIDATE", "UPDATE"):
+            with self.subTest(kind=kind):
+                rid = self.agent_record(f"make test needs the database ({kind})")
+                self.mem.verify(rid, "owner", owner=True)
+                c = self.mem.propose(f"make test needs no database ({kind})", "semantic", "seen", API,
+                                     session="w2")["id"]
+                consolidate.run(self.mem, runner=FakeRunner([{"candidate": c, "op": kind, "target": rid,
+                                                              "text": "make test needs no database", "reason": "x"}]))
+                self.assertEqual(self.mem.get(rid)["status"], "active")
+                with self.assertRaises(memory.MemoryStoreError):
+                    self.mem.forget(rid, "wrong", "w2")
+                self.assertEqual(self.mem.get(rid)["status"], "active")
+
+    def test_only_the_owner_brings_a_revoked_verification_back(self):
+        rid = self.agent_record("Kiosk builds take ten minutes")
+        self.mem.verify(rid, "owner", owner=True)
+        self.mem.undo(self.mem.ops()[0]["id"], "owner", owner=True)
+        revoked = self.mem.ops()[0]["id"]
+        with self.assertRaises(memory.MemoryStoreError):
+            self.mem.undo(revoked, "w1")
+        self.assertEqual(self.mem.get(rid)["verified_by"], "")
+
     def test_records_active_before_the_migration_stay_visible(self):
         path = self.dir / "old.db"
         db = sqlite3.connect(path)
@@ -408,6 +434,12 @@ class AgeingTest(unittest.TestCase):
         self.assertEqual(self.mem.get(note)["status"], "active")
 
 
+    def test_a_record_the_owner_verified_never_ages(self):
+        rid = self.add("Agent fact the owner confirmed", days_ago=900)
+        self.mem.db.execute("UPDATE records SET verified_by = 'owner' WHERE id = ?", (rid,))
+        consolidate.run(self.mem, runner=FakeRunner([]))
+        self.assertEqual(self.mem.get(rid)["status"], "active")
+
     def test_the_cli_reports_the_expired_records(self):
         self.add("Old semantic fact", days_ago=400)
         out = io.StringIO()
@@ -417,6 +449,50 @@ class AgeingTest(unittest.TestCase):
             cli.main(["memory", "consolidate"])
         self.assertIn("expired 1", out.getvalue())
 
+
+
+class UndoChainTest(MemoryCase):
+    """add (op 1), forget (op 2): what may be undone after an undo, and after undoing that undo."""
+
+    def setUp(self):
+        super().setUp()
+        self.rid = self.mem.add_owner("Kiosk tests need a stand", API)["id"]
+        self.add_op = self.mem.ops()[0]["id"]
+        self.mem.forget(self.rid, "wrong", "owner", owner=True)
+        self.forget_op = self.mem.ops()[0]["id"]
+
+    def undo(self, op: int, force: bool = False) -> int:
+        self.mem.undo(op, "owner", owner=True, force=force)
+        return self.mem.ops()[0]["id"]
+
+    def status(self) -> str:
+        return self.mem.get(self.rid)["status"]
+
+    def test_an_undone_later_operation_no_longer_blocks_an_earlier_one(self):
+        self.undo(self.forget_op)
+        self.assertEqual(self.status(), "active")
+        self.undo(self.add_op)
+        self.assertEqual(self.status(), "archived")
+
+    def test_undoing_an_undo_brings_the_operation_back_and_it_blocks_again(self):
+        self.undo(self.undo(self.forget_op))
+        self.assertEqual(self.status(), "archived")
+        with self.assertRaisesRegex(memory.MemoryStoreError, f"#{self.forget_op} "):
+            self.undo(self.add_op)
+        self.undo(self.forget_op)
+        self.assertEqual(self.status(), "active")
+
+    def test_a_chain_of_undos_ends_where_the_last_one_says(self):
+        third = self.undo(self.undo(self.undo(self.forget_op)))
+        self.assertEqual(self.status(), "active")
+        self.undo(self.add_op)
+        self.assertEqual(self.status(), "archived")
+        self.assertGreater(third, self.forget_op)
+
+    def test_an_undo_of_an_earlier_operation_still_blocks(self):
+        undo_of_add = self.undo(self.add_op, force=True)
+        with self.assertRaisesRegex(memory.MemoryStoreError, f"#{undo_of_add} "):
+            self.undo(self.forget_op)
 
 
 TRAP_HOOK = Path(_paths.CORE_SCRIPTS) / "memory-trap.py"
@@ -540,6 +616,23 @@ class TrapTest(MemoryCase):
         rec = self.mem.add_owner("dotnet test prints Russian under ru locale", API, trigger="cmd:dotnet test")
         self.hook({"tool_name": "Bash", "tool_input": {"command": "dotnet test"}})
         self.assertIsNotNone(self.mem.get(rec["id"])["last_used_at"])
+
+    def test_a_trap_is_marked_seen_only_after_it_was_printed(self):
+        self.mem.add_owner("make test needs the database", API, trigger="cmd:make test")
+        spec = importlib.util.spec_from_file_location("memory_trap", TRAP_HOOK)
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        out, printed = io.StringIO(), []
+        payload = json.dumps({"session_id": "s1", "cwd": str(self.dir), "tool_name": "Bash",
+                              "tool_input": {"command": "make test"}})
+        env = {"ASF_MEMORY_DIR": str(self.dir), "ASF_MEMORY_REPO": "acme-api"}
+        with patch.dict(os.environ, env), patch.object(sys, "stdin", io.StringIO(payload)), redirect_stdout(out), \
+                patch.object(memory.Memory, "bump", lambda *_: printed.append(("bump", out.getvalue()))), \
+                patch.object(hook, "_write_seen", lambda *_: printed.append(("seen", out.getvalue()))):
+            os.environ.pop("ASF_MEMORY_CONSOLIDATING", None)
+            self.assertEqual(hook.main(), 0)
+        self.assertEqual([step for step, _ in printed], ["bump", "seen"])
+        self.assertTrue(all("make test needs the database" in text for _, text in printed))
 
     def test_hooks_json_binds_the_trap_hook_before_bash_and_edits(self):
         hooks = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]

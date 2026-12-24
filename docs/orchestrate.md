@@ -400,14 +400,14 @@ Antigravity. It lives in `$ASF_MEMORY_DIR`, else `~/.agentic-sdd-flow/memory/mem
   consolidator compares the queue with similar records in one Haiku call per 20 candidates and applies one
   operation per candidate — `ADD`, `UPDATE` (the old record is superseded), `INVALIDATE` (archived) or `NOOP` — and
   gives a new or updated record Russian and English keywords. The code, not the model, holds the rules: targets
-  only among the records shown, the owner's records untouched, at most a quarter of an area's records archived per
+  only among the records shown, the owner's records and those the owner verified untouched, at most a quarter of an area's records archived per
   pass, a text archived in the last 14 days not added again, the model's text filtered as a proposal is. Every
   operation goes to a journal with its reason.
 - **Verified.** Only the owner verifies: `add --as owner`, `verify` or `import-claude`. Records stored before
   schema 2 count as verified (`migrated`). A verifier's verdict and a second session with the same fact do not.
 - **Ageing.** Each pass archives agent records not used for 365 days (episodic ones: 180) — recalled, shown at a session's start or as a trap —
   journaled as `EXPIRE`
-  and undoable; the owner's records and imported notes never age.
+  and undoable; the owner's records, those the owner verified and imported notes never age.
 - **Scope.** A record belongs to a repository (the last part of the `origin` URL, told apart by its first
   commit, worktrees included) or, without one, to the user, and is seen in every repository.
 - **Search.** Words of the text and the keywords, and word parts for Russian and other inflected text (`стенды`
@@ -419,20 +419,20 @@ Antigravity. It lives in `$ASF_MEMORY_DIR`, else `~/.agentic-sdd-flow/memory/mem
 |---|---|
 | `asf-hub memory recall "<words>" [--repo R] [--k 8] [--verified]` | search, as `memory_recall`; `--verified` keeps only verified records |
 | `asf-hub memory add "<fact>" [--trigger cmd:…\|path:…] --as owner` | the owner's record, verified and active at once, never changed by the consolidator; without `--as owner` it is queued |
-| `asf-hub memory verify <id> --as owner` | vouch for a record, so sessions start with it and its trap is shown |
+| `asf-hub memory verify <id> --as owner` | vouch for a record: sessions start with it, its trap is shown, and agents and the consolidator no longer change it |
 | `asf-hub memory list [--repo R] [--status active]`, `show <id>` | the records |
-| `asf-hub memory forget <id> --reason R` | archive a record; the owner's only `--as owner`. `memory_forget` is the agent's form, only on the user's request |
+| `asf-hub memory forget <id> --reason R` | archive a record; the owner's or a verified one only `--as owner`. `memory_forget` is the agent's form, only on the user's request |
 | `asf-hub memory consolidate [--background]` | one pass over the queue now, ageing included |
 | `asf-hub memory ingest-run <run-state.json>` | the run's verifier verdicts as candidates, each once |
 | `asf-hub memory import-claude <folder> [--dry-run] --as owner` | Claude Code auto-memory notes as verified records of the user, one undoable operation |
 | `asf-hub memory keywords [--limit N]` | Russian and English keywords for records without any and for imported notes; not while a consolidation runs |
 | `asf-hub memory eval <queries.json> [--k 8]` | recall@k over `[{"q": …, "expect": ["claude:<note>.md" or "m:<id>"]}]` |
-| `asf-hub memory ops [--limit 50]`, `undo <op-id>` | the journal; undo puts the records back |
+| `asf-hub memory ops [--limit 50]`, `undo <op-id>` | the journal; undo puts the records back, and undoing an undo repeats the operation |
 | `asf-hub memory context [--repo R]` | the block a session starts with |
 
 An `sdd` run also caches the repository part of its context pack — layout, packages, build and test commands,
 repository rules — in `~/.agentic-sdd-flow/maps/` by commit (`bin/map-cache.py`): the next run reuses it while none
-of the files it rests on changed and no manifest or rule file came or went, and re-checks only what changed
+of the files it rests on changed and no manifest or rule file (`CLAUDE.md`, `AGENTS.md`, `.claude/rules/*.md`) came or went, and re-checks only what changed
 otherwise; a map of another core version is built again, and a tree with uncommitted changes is not saved.
 
 ## The page

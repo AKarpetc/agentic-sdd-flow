@@ -200,7 +200,7 @@ def _apply_one(mem: Memory, batch: str, c: dict, op: dict, shown: list[dict], ca
     if kind != "ADD" and target in used:
         return refuse(f"#{target} was already changed in this pass", False)
     if old and owned(old) and kind != "NOOP":
-        return refuse(f"{kind} would change the owner's record #{target}", True)
+        return refuse(f"{kind} would change record #{target}, which is the owner's or verified by the owner", True)
     text = " ".join(str(op.get("text") or c["text"]).split())
     if kind in ("ADD", "UPDATE"):
         if redact.contains_secret(text) or len(text) > MAX_TEXT or looks_like_instruction(text):
