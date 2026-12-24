@@ -168,10 +168,12 @@ def resolve(stage: str, config: dict, use: list[str] | None = None, operator: st
     """Who works on the stage now. `use` is what the user asked for this time and wins over the config.
 
     `run` works, `fallback` stands by in order, `skipped` is out with the reason; `blocked` means that everybody is.
-    Without config or request `source` is `none`: the stage goes as it always has."""
+    Without config or request `source` is `none`: the stage goes as it always has. A final review without an entry is
+    done like any other review."""
     if stage not in STAGES:
         raise ModelsError(f'no stage "{stage}": one of {", ".join(STAGES)}')
-    entry = dict(block_of(config).get(stage) or {})
+    block = block_of(config)
+    entry = dict(block.get(stage) or (block.get("review") if stage == "finalReview" else None) or {})
     source = "config" if entry else "none"
     if use:
         entry.update(models=use, operator=operator or ("and" if len(use) > 1 and "eview" in stage else "or"))
@@ -254,7 +256,7 @@ def review(spec: str, project_dir: Path, base: str = "", head: str = "HEAD", pla
         bundle = Path(tmp) / "bundle"
         bundle.mkdir()
         tree, names = project_dir, []
-        for source in ([plan] if plan else []) + (context or []):
+        for source in ([plan] if plan else []) + [path for path in context or [] if path.is_file()]:
             copy = bundle / f"{len(names)}-{source.name}"
             shutil.copyfile(source, copy)
             names.append(f"- {copy}" + (" - the plan under review" if source == plan else " - requirements and rules"))

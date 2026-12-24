@@ -15,6 +15,7 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
 import active_pack  # noqa: E402
 import asf_config  # noqa: E402
+import asf_models  # noqa: E402
 
 PACK_TAG_RE = re.compile(r"<asf-pack\b([^>]*)/?>")
 ATTR_RE = re.compile(r'(\w+)\s*=\s*"([^"]*)"')
@@ -214,6 +215,8 @@ def workflow_args(pack, roles, extensions, cfg):
         value = source.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             args[target] = value
+    if cfg.get("models") and not asf_models.check(cfg["models"]):
+        args["stages"] = {stage: asf_models.resolve(stage, cfg) for stage in asf_models.STAGES}
     if extensions.get("extraReviewers"):
         args["extensions"] = {"extraReviewers": extensions["extraReviewers"]}
     return args
@@ -581,7 +584,7 @@ def main(argv=None):
         "extensions": extensions,
         "routing": asf_config.routing_policy(cfg),
         "workflowArgs": workflow_args(pack, roles, extensions, cfg),
-        "warnings": warnings,
+        "warnings": warnings + [f"{text}: no stage follows the models block" for text in asf_models.check(cfg.get("models") or {})],
     }
     print(json.dumps(result, indent=2))
     return 0

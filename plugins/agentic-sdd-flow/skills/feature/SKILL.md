@@ -26,13 +26,13 @@ description: >
    whole resolve output: `coreRoot` (this plugin's root, for `bin/size.py` and `bin/trace.py`), `packRoot`,
    `pack.manifest` (the sizing script reads the pack's risk globs from it), `routing` (`maxAutoTier` caps the
    sizing) and `workflowArgs` — `coreRoot`, `packRoot`, `roles`, `text`, `commands`, `acTag`, `testGlobs`, `risk`,
-   `packMaxParallel`, and `maxParallel`, `gateMinutes` and `extensions` when the repository sets them — which
+   `packMaxParallel`, and `maxParallel`, `gateMinutes`, `stages` and `extensions` when the repository sets them — which
    the entry skill spreads into every workflow call. The entry skill's report offers `testing`,
    `finalReview` and `onDone`, and writes text for people through `texts`. The entry skill owns sizing, the
    route, the run state, the active-pack mark (`resolve.py --mark-active` / `--clear-active`) and the stop report.
 4. Print the resolve `warnings` (for example a top-level `handoffs` map that belongs under `extensions`) once, at the start.
 
-Every pack's entry skill follows the same four references in this skill's folder, read at
+Every pack's entry skill follows the same five references in this skill's folder, read at
 `<coreRoot>/skills/feature/references/<file>`; the pack skill adds only its language's commands, navigation,
 test idioms and AC tag form:
 
@@ -41,5 +41,7 @@ test idioms and AC tag form:
   `bin/trace.py` check;
 - [stop-report.md](references/stop-report.md) — `run-state.json` after every workflow return, `--resume`, and the
   report for every `status`;
+- [models.md](references/models.md) — who reviews the plan, writes the code and reviews the branch when the
+  repository has a `models` block or the user names a model;
 - [standard-route.md](references/standard-route.md) — the `standard` route's spec, plan sizing and plan review
   before the workflow call.

@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import active_pack  # noqa: E402
 import agent_scope  # noqa: E402
 import asf_config  # noqa: E402
+import asf_models  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTRACT = os.path.join(PLUGIN_ROOT, "rules", "CORE-CONTRACT.md")
@@ -51,7 +52,7 @@ You are the controller. Two obligations that only you can meet:
 2. Treat a violation found in review as an Important finding — it enters the fix loop.
 
 {contract}
-{overlay}{routing}{extensions}
+{overlay}{routing}{models}{extensions}
 </core-contract>"""
 
 SESSION_HEADER = """\
@@ -63,7 +64,7 @@ Entry point for feature work: /agentic-sdd-flow:feature <TASK-KEY> <description>
 language pack and hands over to the pack's entry skill (/asf-dotnet:dotnet-feature for .NET).
 
 {contract}
-{overlay}{routing}{extensions}
+{overlay}{routing}{models}{extensions}
 </core-contract>"""
 
 
@@ -119,6 +120,31 @@ def routing_block():
         lines.append(policy["note"])
     lines.append("</routing-policy>")
     return "\n".join(lines)
+
+
+def models_block():
+    """Who works on each stage by the `models` block of the config; a wrong block is said instead of being dropped."""
+    config = asf_config.load_config(asf_config.find_project_root())
+    if not config.get("models"):
+        return ""
+    head = "\n<models-policy source=\".claude/agentic-sdd-flow.json\" enforcement=\"mandatory\">\n"
+    wrong = asf_models.check(config["models"])
+    if wrong:
+        return head + "The `models` block is wrong, so no stage follows it: %s. Tell the user.\n</models-policy>" % "; ".join(wrong)
+    lines = []
+    for stage, entry in config["models"].items():
+        line = "- %s: %s" % (stage, (" %s " % entry.get("operator", "or")).join(entry["models"]))
+        if entry.get("reviewers"):
+            line += ", with %s" % ", ".join(entry["reviewers"])
+        if entry.get("risky"):
+            line += "; risk paths %s" % entry["risky"]
+        if entry.get("escalateAfter"):
+            line += "; the next model after %d failures" % entry["escalateAfter"]
+        lines.append(line)
+    return head + ("Who works on a ticket here, on every route. `and`: everybody who is available; `or`: the first who is.\n"
+                   "%s\nWhat the user asks for in this conversation wins for this ticket; \"always\" changes the config. Before you "
+                   "review a plan, write code beyond one file or review a branch, read "
+                   "%s/skills/feature/references/models.md.\n</models-policy>" % ("\n".join(lines), PLUGIN_ROOT))
 
 
 def run_files(root):
@@ -193,7 +219,8 @@ def main():
         return 0
     rules_dir = os.path.join(PLUGIN_ROOT, "rules")
     fields = {"rules_dir": rules_dir, "contract": read(CONTRACT), "overlay": overlay_block(mode),
-              "routing": routing_block(), "plugin_root": PLUGIN_ROOT,
+              "routing": routing_block(), "models": models_block() if mode in ("session", "prompt") else "",
+              "plugin_root": PLUGIN_ROOT,
               "extensions": extensions_block() if mode in ("session", "prompt") else ""}
 
     if mode == "session":

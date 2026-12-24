@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -48,14 +51,57 @@ def _show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _detach(args: argparse.Namespace) -> int:
+    """Starts the same review in a process of its own: a shell of an agent does not wait as long as a review takes."""
+    if not args.out:
+        raise models.ModelsError("--detach needs --out FILE, where the answer will be")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    argv = [sys.executable, os.path.abspath(__file__), *(a for a in sys.argv[1:] if a != "--detach")]
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    print(f"started; its answer: models.py wait {out}")
+    return 0
+
+
+def _wait(args: argparse.Namespace) -> int:
+    end = time.monotonic() + args.seconds
+    while not Path(args.file).exists():
+        if time.monotonic() >= end:
+            print("not ready yet", file=sys.stderr)
+            return 4
+        time.sleep(1)
+    print(Path(args.file).read_text(encoding="utf-8"))
+    return 0
+
+
 def _review(args: argparse.Namespace) -> int:
     if bool(args.base) == bool(args.plan):
         raise models.ModelsError("review needs --base SHA for a change or --plan FILE for a plan")
+    if args.detach:
+        return _detach(args)
+    try:
+        return _review_now(args)
+    except (models.ModelsError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        if args.out:  # somebody waits for the file
+            _write(args.out, json.dumps({"model": args.model, "status": "failed", "approved": False, "findings": [],
+                                         "why": str(exc)}))
+        raise
+
+
+def _write(path: str, text: str) -> None:
+    draft = Path(f"{path}.{os.getpid()}")
+    draft.write_text(text + "\n", encoding="utf-8")
+    os.replace(draft, path)
+
+
+def _review_now(args: argparse.Namespace) -> int:
     got = models.review(args.model, Path(args.project_dir or ".").resolve(), args.base or "", args.head,
                         Path(args.plan).resolve() if args.plan else None, [Path(p).resolve() for p in args.context])
     text = json.dumps(got, ensure_ascii=False, indent=1)
     if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        _write(args.out, text)
     print(text)
     return {"ok": 0, "skipped": 5}.get(got["status"], 1)
 
@@ -106,6 +152,10 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--plan", help="review this plan instead of a change")
     c.add_argument("--context", action="append", default=[], metavar="FILE", help="spec, brief, rules; repeatable")
     c.add_argument("--out", metavar="FILE")
+    c.add_argument("--detach", action="store_true", help="return at once; read --out with wait")
+    c = add("wait", _wait, "print the answer of a detached review; exit 4 when it is not ready")
+    c.add_argument("file")
+    c.add_argument("--seconds", type=int, default=570)
     c = add("set", _set, "change a stage in the project config for good")
     c.add_argument("stage", choices=models.STAGES)
     c.add_argument("--models", required=True, help="comma separated, the first one first")

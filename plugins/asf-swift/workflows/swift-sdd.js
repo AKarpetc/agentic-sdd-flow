@@ -143,6 +143,7 @@ const VERIFY = {
     evidence: { type: 'string' },
   },
 }
+const SKIPPED = { type: 'object', required: ['why'], properties: { why: { type: 'string' }, until: { type: ['string', 'null'] } } }
 const SHA = { type: 'object', required: ['sha'], properties: { sha: { type: 'string' } } }
 // Keys of patches and commits are task ids; commits are the SHAs a task got on the feature branch.
 const INTEGRATION = {
@@ -252,6 +253,7 @@ const runState = (headNow) => ({
   openFindings: [...[...taskState.values()].flatMap(state => state.open || []),
     ...rulings.filter(r => r.stage === 'final' && r.status === 'unstable').flatMap(r => r.parked.map(f => ({ task: 0, ...f })))],
   waves,
+  ...(skippedModels.length ? { skippedModels } : {}),
   gates: gates || { coverage: 'not run', mutation: 'not run', reason: 'run stopped before the gates' },
   verified,
 })
@@ -299,6 +301,29 @@ const modelOf = (...keys) => {
   const chosen = keys.map(k => modelArgs[k]).find(v => typeof v === 'string' && v) || keys.map(k => DEFAULT_MODELS[k]).find(Boolean)
   return chosen && chosen !== 'inherit' ? { model: chosen } : {}
 }
+// Who works on each stage, resolved by bin/models.py: args.stages.<stage> = { source, operator, run, fallback, skipped,
+// blocked, reviewers, escalateAfter, risky }. A stage without an entry goes as before; args.models still wins.
+const stageArgs = workflowArgs.stages && typeof workflowArgs.stages === 'object' ? workflowArgs.stages : {}
+const stageOf = (name) => (stageArgs[name] && stageArgs[name].source !== 'none' && Array.isArray(stageArgs[name].run) ? stageArgs[name] : null)
+const claudeModel = (spec) => (/^claude:/.test(String(spec)) ? String(spec).slice('claude:'.length) : '')
+const asModel = (spec) => (claudeModel(spec) && claudeModel(spec) !== 'inherit' ? { model: claudeModel(spec) } : {})
+// Everybody the config names who did not take part, with the reason: a review that ran with half its models says so.
+const skippedModels = []
+const noteSkip = (stage, model, why, until) => {
+  if (!skippedModels.some(s => s.stage === stage && s.model === model)) skippedModels.push({ stage, model, why, ...(until ? { until } : {}) })
+}
+const codeStage = stageOf('code')
+const codeSpecs = codeStage ? [...codeStage.run, ...(codeStage.fallback || [])] : []
+const writers = codeSpecs.filter(claudeModel)
+// The model that writes a task: the first of the stage, the `risky` one on a risk path, the next one after every
+// `escalateAfter` failures (red tests, a review that found something, an agent that asked for a stronger model).
+const writerModel = (role, files = [], failures = 0) => {
+  if (!writers.length || modelArgs[role]) return modelOf(role)
+  const ladder = codeStage.risky && claudeModel(codeStage.risky) && files.some(riskyPath)
+    ? (writers.includes(codeStage.risky) ? writers.slice(writers.indexOf(codeStage.risky)) : [codeStage.risky]) : writers
+  const step = codeStage.escalateAfter ? Math.floor(failures / codeStage.escalateAfter) : 0
+  return asModel(ladder[Math.min(step, ladder.length - 1)])
+}
 // A minor finding or a convention/style one is a narrow lookup; a serious defect gets the session model.
 // args.models.verifier moves only the narrow ones; a critical or important defect stays on the session model.
 const verifierModel = (f) => (f.severity === 'minor' || f.kind === 'style' || f.kind === 'convention' ? modelOf('verifier.narrow', 'verifier') : {})
@@ -306,6 +331,18 @@ const missingRoles = ['implementer', 'reviewer'].filter(role => !AGENT[role]).co
 if (missingRoles.length) {
   log(`roles missing: ${missingRoles.join(', ')}`)
   return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Roles missing: ${missingRoles.join(', ')} — pass args.roles from bin/resolve.py or run the language pack's alias workflow`], finalVerdict: null, range: stopRange(resumeArgs.head), ...runState('') }
+}
+
+for (const [stage, entry] of Object.entries(stageArgs)) {
+  if (stageOf(stage)) for (const s of entry.skipped || []) noteSkip(stage, s.model, s.why, s.until)
+}
+for (const spec of codeSpecs) if (!claudeModel(spec)) noteSkip('code', spec, 'writes code only as a worker of the orchestrator')
+const neededStages = [...(reviewOnly ? [] : ['code', ...(skipPlanReview ? [] : ['planReview']), ...(light ? [] : ['review'])]), 'finalReview']
+const emptyStages = neededStages.filter(name => stageOf(name) && (!stageOf(name).run.length || (name === 'code' && !writers.length)))
+if (emptyStages.length) {
+  const why = (name) => skippedModels.filter(s => s.stage === name).map(s => `${s.model}: ${s.why}${s.until ? ` until ${s.until}` : ''}`).join('; ')
+  log(`nobody can work on: ${emptyStages.join(', ')}`)
+  return { status: 'blocked', mode: light ? 'light' : 'standard', done: [], rulings: [], deferred: [], openQuestions: emptyStages.map(name => ({ task: 0, question: `Nobody can work on the stage ${name} now (${why(name)}). Which model takes it?` })), finalVerdict: null, range: '', skippedModels }
 }
 
 // Fallback only: the SHA normally rides along on the report of the agent that just committed.
@@ -339,30 +376,64 @@ const EXTRA_REVIEWERS = (Array.isArray(extensionArgs.extraReviewers) ? extension
   .filter(name => typeof name === 'string' && name)
 const sameFinding = (a, b) => a.file === b.file && (a.line || 0) === (b.line || 0)
   && String(a.issue).trim().toLowerCase() === String(b.issue).trim().toLowerCase()
-const mergeVerdicts = (verdicts) => {
-  if (!verdicts[0]) return null
+// Who found it, for the memory of verdicts: ids repeat across tasks and rounds, a place with its issue does not.
+const foundBy = new Map()
+const placeOf = (f) => `${f.file}:${f.line || 0}:${String(f.issue).trim().toLowerCase()}`
+const mergeVerdicts = (verdicts, roles) => {
+  const given = verdicts.filter(Boolean)
+  if (!given.length) return null
+  if (verdicts.length === 1) return given[0]
   const findings = [], addressed = new Map()
   verdicts.forEach((v, i) => {
     if (!v) return
     for (const f of v.findings || []) {
       const id = i && !String(f.id).startsWith('X') ? `X${i}-${f.id}` : f.id
-      if (!findings.some(g => sameFinding(g, f))) findings.push({ ...f, id })
+      if (findings.some(g => sameFinding(g, f))) continue
+      findings.push({ ...f, id })
+      if (i) foundBy.set(placeOf(f), roles[i])
     }
     for (const a of v.addressed || []) addressed.set(a.id, Boolean(addressed.get(a.id)) || a.addressed)
   })
-  return { approved: verdicts.every(v => !v || v.approved), findings,
+  return { ...given[0], approved: given.every(v => v.approved), findings,
            addressed: [...addressed].map(([id, ok]) => ({ id, addressed: ok })) }
 }
-const review = async (prompt, opts) => {
-  if (!EXTRA_REVIEWERS.length) return agent(prompt, { ...opts, agentType: AGENT.reviewer })
-  const verdicts = await parallel([AGENT.reviewer, ...EXTRA_REVIEWERS].map((type, i) => () =>
-    agent(prompt, { ...opts, agentType: type, label: i ? `${opts.label}+x${i}` : opts.label })))
-  return mergeVerdicts(verdicts)
+// A review by an Antigravity model: a small agent starts the command, waits for its file and hands the answer over.
+const askAgy = async (stage, model, what, label, schema) => {
+  const command = `python3 ${sq(coreRoot + '/bin/models.py')}`
+  const out = `${SDD_DIR}/agy-${label.replace(/[^\w.-]/g, '-')}.json`
+  const answer = await agent(
+    `Hand over the review another model makes. Review nothing yourself and run only these two commands, in Bash:
+     1. ${command} --project-dir ${sq(what.dir || projectDir)} review --detach --model ${sq(model)} ${what.plan ? `--plan ${sq(what.plan)}` : `--base ${sq(what.base)} --head ${sq(what.head)}`} ${[spec, what.brief, coreRoot && `${coreRoot}/rules/CORE-CONTRACT.md`, workflowArgs.packRoot && `${workflowArgs.packRoot}/rules/RULES-CONTRACT.md`].filter(Boolean).map(f => `--context ${sq(f)}`).join(' ')} --out ${sq(out)}
+     2. ${command} wait ${sq(out)} (Bash timeout 600000). Exit code 4 means that it is not ready: run it again, up to four times.
+     Return the \`approved\` and \`findings\` it prints unchanged, with addressed []. When \`status\` is skipped or failed, or the file never came, return approved true, no findings and \`skipped\` with its \`why\` and \`until\`. When it says \`unparsed\`, turn its \`text\` into findings and add none of your own.`,
+    { schema: { ...schema, properties: { ...schema.properties, skipped: SKIPPED } }, label, model: 'haiku', effort: 'low' })
+  if (answer && !answer.skipped) return answer
+  noteSkip(stage, model, answer ? answer.skipped.why : 'gave no answer', answer && answer.skipped.until)
+  return null
 }
-const reviewerOf = (f) => {
-  const extra = /^X(\d+)-/.exec(String(f.id))
-  return (extra && EXTRA_REVIEWERS[Number(extra[1]) - 1]) || AGENT.reviewer
+// All reviewers of a stage: its models, then the reviewers of the repository. With a
+// stage entry a scoped re-review of a fix takes one Claude reviewer; `or` goes on to the next model when one gives no answer.
+const review = async (stage, prompt, opts, what) => {
+  const entry = stageOf(stage)
+  const ask = (type, spec, label) => async () => {
+    if (spec && !claudeModel(spec)) return askAgy(stage, spec, what, label, opts.schema)
+    const answer = await agent(prompt, { ...opts, ...(spec ? asModel(spec) : {}), agentType: type, label })
+    if (!answer && spec) noteSkip(stage, spec, 'gave no answer')
+    return answer
+  }
+  const specs = entry && !(stage === 'review' && modelArgs.reviewer) ? entry.run : ['']
+  if (what.scoped && entry) return ask(AGENT.reviewer, specs.find(claudeModel) || '', opts.label)()
+  const agents = [...new Set([...EXTRA_REVIEWERS, ...((entry && entry.reviewers) || [])])]
+  const roles = [...specs.map(spec => (spec && !claudeModel(spec) ? spec : AGENT.reviewer)), ...agents]
+  const labels = roles.map((_, i) => (i ? `${opts.label}+x${i}` : opts.label))
+  const verdicts = await parallel(roles.map((role, i) => ask(i < specs.length ? AGENT.reviewer : role, specs[i] || '', labels[i])))
+  for (const next of (entry && entry.operator === 'or' && !verdicts[0] ? entry.fallback || [] : [])) {
+    verdicts[0] = await ask(AGENT.reviewer, next, `${opts.label}+next`)()
+    if (verdicts[0]) break
+  }
+  return mergeVerdicts(verdicts, roles)
 }
+const reviewerOf = (f) => foundBy.get(placeOf(f)) || AGENT.reviewer
 // A verifier that returned nothing judged nothing, so the memory gets no verdict from it.
 const recordVerdict = (f, vote) => vote && verified.push({ file: f.file, summary: f.issue, kind: f.kind || 'defect',
   severity: f.severity, verdict: vote.real ? 'real' : 'noise', role: reviewerOf(f), evidence: vote.evidence })
@@ -416,7 +487,7 @@ ${TEXT.contextSources.split('{project}').join(project)}
    \`code\` when it changes production code, \`tests\` when the task only adds or repairs tests, \`verify\` when it only runs
    or inspects something already built (a smoke run, a coverage check, a documentation sweep with no code change).
    Report conflicts between tasks (same file, contradictory instructions) as strings.${acRequest}${resumeCheck}`,
-  { schema: TASKS, label: 'analyze', ...modelOf('analyze') })
+  { schema: TASKS, label: 'analyze', ...(stageOf('context') && !modelArgs.analyze ? asModel(stageOf('context').run[0]) : modelOf('analyze')) })
 if (!analysis) {
   log('analyze agent returned nothing')
   return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: ['The plan could not be analysed — check the plan path and rerun.'], finalVerdict: null, range: stopRange(resumeArgs.head), ...runState('') }
@@ -464,11 +535,15 @@ const tracing = Boolean(spec && coreRoot && (reviewOnly || specIds.length))
 let planVerdict = null
 if (!skipPlanReview && !reviewOnly) {
   phase('Plan review')
-  planVerdict = await agent(
-    `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Plan: ${plan}. ${spec ? 'Spec: ' + spec + '.' : 'No spec file was given: review against the plan\'s own Goal/Context sections.'}
+  const planPrompt = `${RULES_PREAMBLE}${PACK()}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Plan: ${plan}. ${spec ? 'Spec: ' + spec + '.' : 'No spec file was given: review against the plan\'s own Goal/Context sections.'}
      Review the plan per your agent instructions and return the JSON verdict.${tracing ? `
-     Acceptance traceability: run in Bash \`${tracePlan()}\`. Every line it prints (such as "AC-4 is not referenced by any task") is a blocking finding: return it with severity important, area traceability and the printed line as the issue, and approved=false. ${TRACE_EXIT}` : ''}`,
-    { agentType: AGENT.planReviewer, ...modelOf('planReviewer'), schema: PLAN_VERDICT, label: 'plan-review' })
+     Acceptance traceability: run in Bash \`${tracePlan()}\`. Every line it prints (such as "AC-4 is not referenced by any task") is a blocking finding: return it with severity important, area traceability and the printed line as the issue, and approved=false. ${TRACE_EXIT}` : ''}`
+  const planStage = modelArgs.planReviewer ? null : stageOf('planReview')
+  const planSpecs = planStage ? planStage.run : ['']
+  const planVerdicts = await parallel(planSpecs.map((model, i) => () => (model && !claudeModel(model)
+    ? askAgy('planReview', model, { plan }, `plan-review+x${i}`, PLAN_VERDICT)
+    : agent(planPrompt, { agentType: AGENT.planReviewer, ...(model ? asModel(model) : modelOf('planReviewer')), schema: PLAN_VERDICT, label: i ? `plan-review+x${i}` : 'plan-review' }))))
+  planVerdict = mergeVerdicts(planVerdicts, planSpecs)
   const blockingPlan = planVerdict ? planVerdict.findings.filter(f => f.severity !== 'minor') : []
   if (!planVerdict) rulings.push({ stage: 'plan-review', status: 'no_verdict' })
   if (blockingPlan.length) {
@@ -545,6 +620,7 @@ async function runTask(t, ctx) {
              open: unstable.flatMap(r => (r.parked || r.stalled || []).map(f => ({ task: t.id, ...f }))) }
   }
 
+  let failures = 0
   if (t.kind === 'code') {
     phase('Implement')
     // Until a report comes back the worktree may not exist, so the retry after a silent agent sets it up again.
@@ -562,8 +638,8 @@ async function runTask(t, ctx) {
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.
          ${answers[t.id] ? 'Answers to your earlier open questions: ' + JSON.stringify(answers[t.id]) : ''}
          ${previous && previous.status === 'escalate_model' ? 'A prior run returned escalate_model; this run has higher effort — read the report file first.' : ''}`,
-        { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: `impl#${t.id}`, effort: previous && previous.status === 'escalate_model' ? 'high' : undefined })
-      if (r && r.status === 'escalate_model' && attempt === 0) { log(`task ${t.id}: escalate_model → retry with effort high`); previous = r; continue }
+        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures), schema: REPORT, label: `impl#${t.id}`, effort: previous && previous.status === 'escalate_model' ? 'high' : undefined })
+      if (r && r.status === 'escalate_model' && attempt === 0) { log(`task ${t.id}: escalate_model → retry with effort high`); previous = r; failures += (codeStage && codeStage.escalateAfter) || 1; continue }
       report = r
     }
     // The brief and the repository disagree: nobody guesses. The reconciler weighs every source of truth;
@@ -602,7 +678,7 @@ async function runTask(t, ctx) {
          Evidence: ${JSON.stringify(rulingsForTask.map(r => ({ verdict: r.verdict, rationale: r.rationale, action: r.action })))}
          ${TDD}
          ${commitRule}`,
-        { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: `impl#${t.id}.reconciled` })
+        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures), schema: REPORT, label: `impl#${t.id}.reconciled` })
       if (redo) { report = { ...redo, red: redo.red || report.red, commits: [...(report.commits || []), ...(redo.commits || [])], contradictions: [] } }
     }
     if (!report || report.status === 'blocked' || report.status === 'needs_context' || report.status === 'escalate_model') {
@@ -637,12 +713,13 @@ async function runTask(t, ctx) {
      Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${dir} rev-parse HEAD\`). ${extra}`
   if (!code) {
     phase('Tests')
-    tests = await agent(testsPrompt('', true), { agentType: AGENT.tests, ...modelOf('tests'), schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
+    tests = await agent(testsPrompt('', true), { agentType: AGENT.tests, ...writerModel('tests', t.files), schema: TESTS_DONE, label: `tests#${t.id}`, effort: t.kind === 'verify' ? 'low' : undefined })
     head = (tests && tests.headSha) || head
     testsGreen = Boolean(tests && tests.status === 'done')
   }
   if (!testsGreen) {
     // Red tests are a symptom, not a task: diagnose to root cause, then hand the fix to the implementer once.
+    failures += 1
     phase('Debug')
     const symptom = code
       ? `The task agent reported no passing green run${report.concerns ? ': ' + report.concerns : ''}.`
@@ -658,7 +735,7 @@ async function runTask(t, ctx) {
          Repair after diagnosis. Root cause: ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Files: ${diagnosis.files.join(', ')}. Verify with: ${diagnosis.verification}${diagnosis.reproduction ? ' (reproduction test: ' + diagnosis.reproduction + ' — keep it, it must pass)' : ''}.
          ${code ? "Run the task's tests after the repair and report the run as `green` ({ test, output, passed })." : ''}
          Commit as "${taskKey}: Fix ${t.title} after diagnosis". ${commitRule}`,
-        { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: `repair#${t.id}` })
+        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures), schema: REPORT, label: `repair#${t.id}` })
       if (repair && repair.commits) report.commits.push(...repair.commits)
       if (repair && repair.headSha) head = repair.headSha
       if (code) {
@@ -667,7 +744,7 @@ async function runTask(t, ctx) {
       } else {
         phase('Tests')
         tests = await agent(testsPrompt(`A diagnosis-driven repair was just committed (${diagnosis.fixBrief}); re-run the suite and fill remaining gaps.`),
-          { agentType: AGENT.tests, ...modelOf('tests'), schema: TESTS_DONE, label: `tests#${t.id}.retry` })
+          { agentType: AGENT.tests, ...writerModel('tests', t.files, failures), schema: TESTS_DONE, label: `tests#${t.id}.retry` })
         head = (tests && tests.headSha) || head
         testsGreen = Boolean(tests && tests.status === 'done')
       }
@@ -710,11 +787,12 @@ async function runTask(t, ctx) {
     phase('Review')
     // Round 0 on a small, green task is a cheap pass: the whole-branch final review still runs at full effort.
     const cheapRound0 = testsGreen && (t.files || []).length <= 5
-    const verdict = await review(
+    const verdict = await review('review',
       reviewPrompt(taskBase, head, round
         ? `This is a scoped re-review of a fix round. Prior findings:\n${feedback.map(describe).join('\n')}\nFirst verdict each prior finding as addressed true/false, then review only the fix diff.`
         : `Review against the brief ${t.briefPath}. ${tddEvidence}`, Boolean(round), dir),
-      { schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined, ...modelOf('reviewer') })
+      { schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined, ...modelOf('reviewer') },
+      { dir, base: taskBase, head, brief: t.briefPath, scoped: Boolean(round) })
     if (!verdict) {
       rulings.push({ task: t.id, stage: 'review', status: 'no_verdict', round })
       log(`task ${t.id}: reviewer returned nothing, treating as unstable`)
@@ -782,6 +860,7 @@ async function runTask(t, ctx) {
     phase('Fix')
     feedback = blocking
     rounds = round + 1
+    failures += 1
     const escalate = rounds >= 4
     const riders = taskMinorDefects
     const fix = await agent(
@@ -792,7 +871,7 @@ async function runTask(t, ctx) {
        For a defect, first write a failing test that reproduces it, then fix it, and report both runs as \`red\` and \`green\`.
        Re-run the tests that cover the changed files. Commit as "${taskKey}: Address review findings for ${t.title}". ${commitRule}
        ${escalate ? 'Previous rounds did not close these findings; read what was tried in the report and take a different approach.' : ''}`,
-      { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
+      { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures), schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
     if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
       rulings.push({ task: t.id, stage: 'fix', status: fix ? fix.status : 'no_report', concerns: fix ? fix.concerns : '' })
       openQuestions.push(...askAbout(t.id, fix))
@@ -982,7 +1061,7 @@ if (!aborted && noGateCommands) {
        Close them with tests only; do not change production code. An equivalent mutant (same observable behaviour) gets no test: name it in summary.
        ${TEXT.testRun}
        Commit as "${taskKey}: Add tests for quality gate gaps" on the checked-out branch. Return status, the literal Passed/Failed/Skipped line as summary, and the commit SHA of HEAD as headSha (\`git -C ${projectDir} rev-parse HEAD\`).`,
-      { agentType: AGENT.gapTests, ...modelOf('gapTests'), schema: TESTS_DONE, label: 'gap-tests' })
+      { agentType: AGENT.gapTests, ...writerModel('gapTests'), schema: TESTS_DONE, label: 'gap-tests' })
     if (!gap || gap.status === 'blocked') {
       rulings.push({ stage: 'gates', status: gap ? 'gap_tests_blocked' : 'gap_tests_no_report', note: gap ? gap.summary : 'gap-tests agent returned nothing' })
     } else {
@@ -1016,7 +1095,7 @@ if (!aborted && noGateCommands) {
 }
 if (!aborted) {
   phase('Final review')
-  finalVerdict = await review(
+  finalVerdict = await review('finalReview',
     reviewPrompt(runBase, finalHead, `Whole-branch review. Deferred minor findings to triage (promote only if they matter now): ${JSON.stringify(unique(deferred))}.${skippedReview.length ? `
 These tasks skipped the per-task review (small, test-first, green, a tagged test per AC id, no risky path); this review is their only one, so review each against its brief as closely as a per-task review would, red and green runs in its report included:
 ${skippedReview.map(id => { const t = tasks.find(x => x.id === id); return `- task ${id}: ${t.title}; brief ${t.briefPath}; report ${reportPaths.get(id) || reportOf(id)}` }).join('\n')}` : ''}${tracing ? `
@@ -1027,7 +1106,7 @@ The task agents recorded these differences from the plan as settled by the brief
 ${deviations.map(d => `- task ${d.task}: ${d.text}`).join('\n')}` : ''}${dismissed.length ? `
 Per-task verifiers judged these findings not real. Do not raise one again unless you have evidence its verifier did not see; then return it with the id given and that evidence in the issue:
 ${dismissed.map(d => `${describe(d)} · verifier: ${d.evidence}`).join('\n')}` : ''}`),
-    { schema: VERDICT, label: 'final-review' })
+    { schema: VERDICT, label: 'final-review' }, { base: runBase, head: finalHead })
   if (finalVerdict) {
     // Final findings go through the verifier before the fix wave; the gaps the gates and trace.py measured do not.
     phase('Verify')
@@ -1063,18 +1142,18 @@ ${dismissed.map(d => `${describe(d)} · verifier: ${d.evidence}`).join('\n')}` :
       phase('Fix')
       const fix = await agent(
         `${RULES_PREAMBLE}${contextPack ? REPO_RULES : ''}Working directory: ${projectDir}. Project: ${project}. Task key: ${taskKey}. Final fix wave: address exactly these findings, re-run the covering tests, commit as "${taskKey}: Address final review findings". Stay on the checked-out branch.\n${wave.map(describe).join('\n')}`,
-        { agentType: AGENT.implementer, ...modelOf('implementer'), schema: REPORT, label: 'final-fix' })
+        { agentType: AGENT.implementer, ...writerModel('implementer', wave.map(f => f.file)), schema: REPORT, label: 'final-fix' })
       if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
         rulings.push({ stage: 'final', status: fix ? fix.status : 'no_report', concerns: fix ? fix.concerns : '' })
       }
       finalHead = (fix && fix.headSha) || await sha('final-head-after-fix')
       phase('Final review')
       // Nothing serious was open: the wave only carried minor defects, so one scoped "addressed?" check closes the branch.
-      const recheck = await review(
+      const recheck = await review('finalReview',
         reviewPrompt(runBase, finalHead, blocking.length
           ? `Scoped re-review: verdict each of these as addressed true/false, then review the fix diff only:\n${wave.map(describe).join('\n')}`
           : `Scoped check only — no new review. Verdict each of these minor defects as addressed true/false against the fix diff and return no new findings unless the fix broke something:\n${wave.map(describe).join('\n')}`, true),
-        { schema: VERDICT, label: 'final-rereview', effort: 'low', ...modelOf('final-rereview', 'reviewer') })
+        { schema: VERDICT, label: 'final-rereview', effort: 'low', ...modelOf('final-rereview', 'reviewer') }, { scoped: true })
       if (!recheck) {
         rulings.push({ stage: 'final', status: 'no_verdict' })
       } else {

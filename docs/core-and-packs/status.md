@@ -123,6 +123,11 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-24, late night) — core 0.15.0, asf-console 0.3.0, asf-dotnet 0.5.3, asf-typescript/asf-swift/asf-python 0.2.3
+
+- Models by stage: the `models` block says who plans, writes and reviews, with `and`/`or`, `escalateAfter`, `risky` and the project's own `reviewers`; a request in the conversation wins for that ticket, quotas are remembered and whoever did not take part is named ([models.md](../models.md)). The comparison with one model for everything is still to be measured.
+- `placement` in `hosts.json` says which machines a project may run on; clones are found by the address of their origin and can be made with `asf-console projects clone` ([console.md](../console.md)).
+
 ## Done (2026-12-24, night) — core 0.14.0, asf-console 0.2.0
 
 Workers on other machines: any number of them in `hosts.json`, each with its own hub, reached over one ssh connection. The page and new commands (`dispatch`, `tell`, `stop`, `collect`, `team`, `hosts check`) work with all of them; the home hub holds the ticket, carries the mail both ways and receives the branch and the report on `done`. The `orchestrate` skill says when to use them ([console.md](../console.md)).

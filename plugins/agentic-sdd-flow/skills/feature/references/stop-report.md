@@ -23,7 +23,7 @@ After **every** workflow return, whatever the `status`, write `<projectDir>/.sup
 `status`, `route`, `tasks`, `head`, `range`, `openFindings`, `openQuestions`, `waves`, `gates` and `verified` are the result's,
 unchanged; `base` = `range.split('..')[0]`, or the previous file's `base` when `range` is empty (a run that stops
 before it knows its range returns an empty `range`). `call` lets `--resume` rebuild the run in a later session.
-`runId` is the run id of the active-pack mark; `--resume` reuses it, so the resumed run refreshes its own mark.
+A result with `skippedModels` keeps it in the file too. `runId` is the run id of the active-pack mark; `--resume` reuses it, so the resumed run refreshes its own mark.
 
 Then run `<coreRoot>/bin/asf-hub memory ingest-run <projectDir>/.superpowers/sdd/run-state.json`: every verifier
 verdict of the run becomes a candidate of the repository's memory, once, and the consolidator decides on it after
@@ -56,6 +56,7 @@ file (the session died before the workflow returned) fall back to `resumeFromRun
 <status> · route <the tier you ran> (workflow <route>) · branch <branch> · <range>
 Tasks:    T1 approved (c1a2b3c) · T2 blocked · T3 skipped
 Gates:    coverage pass · mutation pass          ← "not run: <reason>" when a gate did not run
+Models:   gemini-4-neon-high did not take part: quota until 25.12 15:14   ← a line per `skippedModels`; left out without them
 Usage:    Agents: 3 (3 measured) · cache 80% of input · $2.00 · session 7f3c2a · last finished 2026-12-18T15:05:38Z
 Deferred: M1 src/orders/order-total:3 rename `res` to `result`      ← "none" when empty
 ```

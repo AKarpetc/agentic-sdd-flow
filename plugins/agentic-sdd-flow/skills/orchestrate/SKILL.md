@@ -74,6 +74,12 @@ the number of keys, tell the user in one line with the numbers — "4 in paralle
 the machine has no room now, show the numbers and stop until the user answers. Write the order the user chose
 into your notes; the keys left out wait for step 6.
 
+When the config has a `models` block, `python3 "${CLAUDE_PLUGIN_ROOT}/bin/models.py" --project-dir <project root> resolve
+code` names who writes: launch with `--tool claude --model <model>` for `claude:<model>`, `--tool antigravity --model <name>`
+for `agy:<name>`. After `escalateAfter` fix rounds that did not hold, stop that worker and launch the key again on the
+next model in the same branch. Review with the models of `finalReview`. What the user says in this conversation wins
+([models.md](../feature/references/models.md)).
+
 ## 4. Write one brief per key
 
 For each key:

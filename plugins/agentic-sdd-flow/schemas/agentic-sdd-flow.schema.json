@@ -53,6 +53,59 @@
       "exclusiveMinimum": 0,
       "description": "Time budget per quality gate in minutes (default 15)."
     },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Which models work on which stage, as claude:<model> or agy:<model>. What the user asks for in the conversation wins.",
+      "properties": {
+        "context": {
+          "type": "object", "additionalProperties": false, "required": ["models"], "description": "Agents that only look things up.",
+          "properties": {
+            "operator": { "enum": ["and", "or"], "description": "and: everybody who is available works; or: the first who is (default)." },
+            "models": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^(claude|agy):[A-Za-z0-9][A-Za-z0-9._-]*$" } }
+          }
+        },
+        "plan": {
+          "type": "object", "additionalProperties": false, "required": ["models"], "description": "The session that brainstorms and plans.",
+          "properties": {
+            "operator": { "enum": ["and", "or"], "description": "and: everybody who is available works; or: the first who is (default)." },
+            "models": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^(claude|agy):[A-Za-z0-9][A-Za-z0-9._-]*$" } }
+          }
+        },
+        "planReview": {
+          "type": "object", "additionalProperties": false, "required": ["models"], "description": "Review of a plan before code.",
+          "properties": {
+            "operator": { "enum": ["and", "or"], "description": "and: everybody who is available works; or: the first who is (default)." },
+            "models": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^(claude|agy):[A-Za-z0-9][A-Za-z0-9._-]*$" } }
+          }
+        },
+        "code": {
+          "type": "object", "additionalProperties": false, "required": ["models"], "description": "Code and its tests.",
+          "properties": {
+            "operator": { "enum": ["and", "or"], "description": "and: everybody who is available works; or: the first who is (default)." },
+            "models": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^(claude|agy):[A-Za-z0-9][A-Za-z0-9._-]*$" } },
+            "escalateAfter": { "type": "integer", "minimum": 1, "description": "After this many failures the next model of the list takes the task." },
+            "risky": { "type": "string", "pattern": "^(claude|agy):[A-Za-z0-9][A-Za-z0-9._-]*$", "description": "Model for tasks on the risk paths of the pack." }
+          }
+        },
+        "review": {
+          "type": "object", "additionalProperties": false, "required": ["models"], "description": "Review after a task.",
+          "properties": {
+            "operator": { "enum": ["and", "or"], "description": "and: everybody who is available works; or: the first who is (default)." },
+            "models": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^(claude|agy):[A-Za-z0-9][A-Za-z0-9._-]*$" } },
+            "reviewers": { "type": "array", "items": { "type": "string" }, "description": "Agents of the repository that review next to the models." }
+          }
+        },
+        "finalReview": {
+          "type": "object", "additionalProperties": false, "required": ["models"], "description": "The last review of the branch; without an entry it goes like review.",
+          "properties": {
+            "operator": { "enum": ["and", "or"], "description": "and: everybody who is available works; or: the first who is (default)." },
+            "models": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^(claude|agy):[A-Za-z0-9][A-Za-z0-9._-]*$" } },
+            "reviewers": { "type": "array", "items": { "type": "string" }, "description": "Agents of the repository that review next to the models." }
+          }
+        }
+      }
+    },
     "extensions": {
       "type": "object",
       "additionalProperties": false,

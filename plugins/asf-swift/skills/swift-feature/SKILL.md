@@ -34,6 +34,9 @@ The language-neutral procedure lives in the core plugin, under `<coreRoot>/skill
   `python3 <coreRoot>/bin/resolve.py --project-dir <projectDir> --pack asf-swift --pack-tag '<asf-pack … />'`.
   It gives `coreRoot`, `pack.manifest`, `routing` and `workflowArgs` — the pack's roles, wording, commands, AC
   tag, test globs and parallelism, ready to spread into every workflow call below.
+- **Models by stage**: with a `<models-policy>` block in the context, or when the user names a model for a stage, read
+  `<coreRoot>/skills/feature/references/models.md` now: it says who reviews the plan, writes the code and reviews the
+  branch on every route below, `quick` included.
 
 ## 2. Size the change and propose the route
 

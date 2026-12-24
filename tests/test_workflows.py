@@ -1485,5 +1485,110 @@ class QualityGatesSkill(unittest.TestCase):
         self.assertEqual(re.findall(r"dotnet|stryker|coverlet|roslyn|nuget|csproj|xunit", body, re.IGNORECASE), [])
 
 
+NEON, OPUS, SONNET = "agy:gemini-4-neon-high", "claude:opus", "claude:sonnet"
+
+
+def stage(name, run, operator="or", fallback=(), skipped=(), **extra):
+    return {"stage": name, "source": "config", "operator": operator, "run": list(run), "fallback": list(fallback),
+            "skipped": list(skipped), "blocked": not run, **extra}
+
+
+class Stages(unittest.TestCase):
+    """args.stages, as bin/models.py resolves it."""
+    run_workflow = ReviewMode.run_workflow
+    args = ReviewMode.args
+    OK = {"approved": True, "findings": [], "addressed": []}
+
+    def branch(self, stages, answers=None, by_label=None):
+        answers = {"pack:rev": [self.OK], "default": [self.OK], **(answers or {})}
+        return self.run_workflow(SDD, self.args(coreRoot="/core", packRoot="/pack", spec="/s.md", stages=stages), answers,
+                                 by_label)
+
+    def test_the_final_review_asks_every_model_and_the_repositorys_reviewers(self):
+        result, calls = self.branch({"finalReview": stage("finalReview", [NEON, OPUS], "and", reviewers=["team-rev"])},
+                                    {"team-rev": [self.OK]})
+        final = [(c["agentType"], c["model"]) for c in calls if c["label"].startswith("final-review")]
+        self.assertEqual(final, [("default", "haiku"), ("pack:rev", "opus"), ("team-rev", None)])
+        prompt = next(c["prompt"] for c in calls if c["agentType"] == "default")
+        for part in ("/core/bin/models.py", "--model agy:gemini-4-neon-high", "--base b0 --head h1", "--context /s.md",
+                     "/pack/rules/RULES-CONTRACT.md", "wait /tmp/p/.superpowers/sdd/agy-final-review.json"):
+            self.assertIn(part, prompt)
+        self.assertEqual((result["status"], result.get("skippedModels")), ("done", None))
+
+    def test_who_did_not_take_part_is_named_and_the_others_count(self):
+        quota = {"model": NEON, "why": "quota", "until": "2026-12-25T15:14:00+05:00"}
+        result, calls = self.branch({"finalReview": stage("finalReview", [OPUS], "and", skipped=[quota])})
+        self.assertEqual(result["skippedModels"], [{"stage": "finalReview", **quota}])
+        self.assertEqual(len([c for c in calls if c["label"].startswith("final-review")]), 1)
+
+    def test_a_model_that_runs_out_midway_is_named_too(self):
+        out = {**self.OK, "skipped": {"why": "quota", "until": None}}
+        result, _ = self.branch({"finalReview": stage("finalReview", [NEON, OPUS], "and")}, {"default": [out]})
+        self.assertEqual((result["status"], result["skippedModels"]),
+                         ("done", [{"stage": "finalReview", "model": NEON, "why": "quota"}]))
+
+    def test_or_goes_on_to_the_next_model_when_one_gives_no_answer(self):
+        out = {**self.OK, "skipped": {"why": "quota"}}
+        result, calls = self.branch({"finalReview": stage("finalReview", [NEON], fallback=[OPUS])}, {"default": [out]})
+        self.assertEqual([(c["agentType"], c["model"]) for c in calls if c["label"].startswith("final-review")],
+                         [("default", "haiku"), ("pack:rev", "opus")])
+        self.assertEqual(result["status"], "done")
+
+    def test_a_finding_of_the_other_model_is_verified_and_remembered_under_its_name(self):
+        found = {**self.OK, "approved": False, "findings": [finding("F1")]}
+        result, calls = self.branch({"finalReview": stage("finalReview", [OPUS, NEON], "and")}, {"default": [found], "agentic-sdd-flow:findings-verifier": [
+            {"real": False, "confidence": "high", "evidence": "guarded above"}]})
+        self.assertIn("X1-F1", next(c["prompt"] for c in calls if c["label"] == "verify#final"))
+        self.assertEqual([v["role"] for v in result["verified"]], [NEON])
+
+    def test_a_stage_nobody_can_work_on_stops_before_any_agent(self):
+        quota = {"model": NEON, "why": "quota", "until": "2026-12-25T15:14:00+05:00"}
+        result, calls = self.branch({"finalReview": stage("finalReview", [], skipped=[quota])})
+        self.assertEqual((result["status"], calls), ("blocked", []))
+        self.assertIn("finalReview", result["openQuestions"][0]["question"])
+        self.assertIn("quota until 2026-12-25T15:14", result["openQuestions"][0]["question"])
+
+    def plan(self, stages, *, files=("src/A.cs",), by_label=None, **extra):
+        one = {**task(1), "files": list(files)}
+        _, calls = self.run_workflow(SDD, PlanMode.args(self, stages=stages, risk={"migration": ["**/Migrations/**"]}, **extra), {
+            "default": [PlanMode.analysis(self, one)], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED],
+            "agentic-sdd-flow:findings-verifier": [{"real": True, "confidence": "high", "evidence": "seen"}]}, by_label)
+        return {c["label"]: c["model"] for c in calls}
+
+    CODE = staticmethod(lambda **kw: {"code": stage("code", [SONNET], fallback=[OPUS], **kw)})
+
+    def test_the_cheap_model_writes_and_the_strong_one_takes_risky_paths(self):
+        self.assertEqual(self.plan(self.CODE(risky=OPUS))["impl#1"], "sonnet")
+        self.assertEqual(self.plan(self.CODE(risky=OPUS), files=["src/Migrations/1.cs"])["impl#1"], "opus")
+
+    def test_the_next_model_takes_the_task_after_so_many_failures(self):
+        bad = {"approved": False, "findings": [finding("F1")], "addressed": []}
+        got = self.plan(self.CODE(escalateAfter=2), by_label={"review#1.0": [bad], "review#1.1": [bad], "review#1.2": [APPROVED]})
+        self.assertEqual((got["fix#1.1"], got["fix#1.2"]), ("sonnet", "opus"))
+
+    def test_code_only_for_antigravity_is_left_to_the_orchestrator(self):
+        result, calls = self.run_workflow(SDD, PlanMode.args(self, stages={"code": stage("code", [NEON])}), {})
+        self.assertEqual((result["status"], calls), ("blocked", []))
+        self.assertIn("worker of the orchestrator", result["openQuestions"][0]["question"])
+
+    def test_a_plan_is_reviewed_by_both_models(self):
+        stages = {"planReview": stage("planReview", [NEON, OPUS], "and")}
+        bad = {"approved": False, "summary": "", "findings": [{"id": "P1", "severity": "important", "area": "order", "issue": "x"}]}
+        result, calls = self.run_workflow(SDD, PlanMode.args(self, skipPlanReview=False, stages=stages, coreRoot="/core"), {
+            "default": [PlanMode.analysis(self, task(1)), bad],
+            "agentic-sdd-flow:plan-reviewer": [{"approved": True, "summary": "", "findings": []}]})
+        self.assertEqual(result["status"], "plan_rejected")
+        self.assertEqual([c["model"] for c in calls if c["label"].startswith("plan-review")], ["haiku", "opus"])
+        self.assertIn("--plan /tmp/p/plan.md", next(c["prompt"] for c in calls if c["label"].startswith("plan-review") and c["model"] == "haiku"))
+
+    def test_args_models_still_win_for_their_role(self):
+        got = self.plan({**self.CODE(), "review": stage("review", [OPUS])}, models={"reviewer": "haiku", "implementer": "haiku"})
+        self.assertEqual((got["impl#1"], got["review#1.0"]), ("haiku", "haiku"))
+
+    def test_a_stage_without_an_entry_goes_as_before(self):
+        _, calls = self.run_workflow(SDD, self.args(stages={"finalReview": {"source": "none", "run": []}}), {"pack:rev": [self.OK]})
+        self.assertEqual([(c["agentType"], c["model"]) for c in calls], [("pack:rev", None)])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,9 @@ finding of kind `convention` naming both rules instead of flagging the code.
 - 🔴 **A ticket to implement goes to the entry skill first** — the language pack's own, named in its rules
   contract (`/agentic-sdd-flow:feature` picks one when several packs are enabled) — before
   `superpowers:brainstorming` and before reading the code. It runs the design gate and sizes the route itself.
+- When the user names a model or a tool for a stage ("Antigravity writes the code this time", "review with Opus and
+  Neon"), follow `skills/feature/references/models.md` of this plugin: the request holds for this ticket, "always"
+  changes the config.
 - A workflow starts through its skill (`architecture-design`, the pack's entry skill), which gives its arguments —
   never by reading the workflow's source.
 - Do not restructure an existing solution, rename projects, or add `Directory.Packages.props`

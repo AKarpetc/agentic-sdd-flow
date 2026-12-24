@@ -112,7 +112,7 @@ class ResolveTest(Case):
         self.assertIsNone(am.reset_time("quota reached", NOW))
 
 
-class ReviewTest(Case):
+class RepoCase(Case):
     def setUp(self):
         super().setUp()
         self.repo = self.tmp / "repo"
@@ -134,6 +134,8 @@ class ReviewTest(Case):
                             f"cat <<'EOF'\n{text}\nEOF\ncat >&2 <<'EOF'\n{err}\nEOF\nexit {code}\n")
         self.agy.chmod(0o755)
 
+
+class ReviewTest(RepoCase):
     def test_findings_come_from_the_last_block_and_nothing_is_left_behind(self):
         self.answers("```json\n{\"findings\": 1}\n```\nI looked.\n```json\n" + json.dumps(
             {"approved": True, "findings": [FINDING, {"issue": "odd", "severity": "huge", "line": "x"}, "junk"]}) + "\n```")
@@ -223,6 +225,47 @@ class CommandTest(Case):
         self.main("mark", SONNET, "--why", "limit")
         self.main("mark", OPUS, "--why", "limit")
         self.assertEqual(self.main("resolve", "code")[0], 5)
+
+
+class SessionTest(Case):
+    def block(self, models: object) -> str:
+        (self.tmp / ".claude").mkdir(exist_ok=True)
+        (self.tmp / ".claude" / "agentic-sdd-flow.json").write_text(json.dumps({"models": models} if models else {}))
+        out = subprocess.run([sys.executable, str(Path(_paths.CORE_ROOT) / "scripts" / "inject-rules.py"), "session"],
+                             input="{}", capture_output=True, text=True, timeout=20, cwd=self.tmp,
+                             env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.tmp)})
+        return out.stdout
+
+    def test_a_session_is_told_who_works(self):
+        text = self.block({"code": {"models": [SONNET, OPUS], "escalateAfter": 2, "risky": OPUS},
+                           "finalReview": {"operator": "and", "models": [NEON, OPUS], "reviewers": ["team"]}})
+        for part in ("models-policy", f"code: {SONNET} or {OPUS}; risk paths {OPUS}; the next model after 2 failures",
+                     f"finalReview: {NEON} and {OPUS}, with team", "references/models.md"):
+            self.assertIn(part, text)
+
+    def test_a_wrong_block_is_said_and_no_block_is_silent(self):
+        self.assertIn("models.reveiw: no such stage", self.block({"reveiw": {"models": [OPUS]}}))
+        self.assertNotIn("<models-policy", self.block(None))
+
+
+class DetachTest(RepoCase):
+    def tool(self, *argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(Path(_paths.CORE_ROOT) / "bin" / "models.py"), "--project-dir",
+                               str(self.repo), *argv], capture_output=True, text=True, timeout=30)
+
+    def test_a_detached_review_leaves_its_answer_in_the_file(self):
+        self.answers("```json\n{\"approved\": true, \"findings\": []}\n```")
+        out = self.tmp / "answer.json"
+        out.write_text("stale")
+        self.assertEqual(self.tool("review", "--detach", "--model", NEON, "--base", self.base, "--out", str(out)).returncode, 0)
+        self.assertEqual(json.loads(self.tool("wait", str(out), "--seconds", "20").stdout)["status"], "ok")
+        self.assertEqual(self.tool("wait", str(self.tmp / "none"), "--seconds", "0").returncode, 4)
+
+    def test_a_detached_review_that_cannot_start_says_so_in_the_file(self):
+        out = self.tmp / "answer.json"
+        self.answers("")
+        self.tool("review", "--detach", "--model", NEON, "--base", "nope", "--out", str(out))
+        self.assertEqual(json.loads(self.tool("wait", str(out), "--seconds", "20").stdout)["status"], "failed")
 
 
 if __name__ == "__main__":
