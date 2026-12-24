@@ -1,17 +1,20 @@
-"""This machine: its workers from the session hub and the owner's actions on them."""
+"""The machine this code runs on: its workers from the session hub and the actions on them."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import shutil
 import sqlite3
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import asf_config
 from asf_hub import dispatch, events, permits, redact, resources
-from asf_hub.store import OWNER, Hub, HubError
+from asf_hub.store import OWNER, SYSTEM, Hub, HubError
 
 from . import transcript
 from .hosts import HostConfig
@@ -21,6 +24,10 @@ MAX_RUNS = 2000
 PAGE_EVENTS = 200
 LOG_TAIL = 65536
 LIVE = ("waiting", "starting", "working")
+GIT_TIMEOUT = 120
+SYNC_MESSAGES = 200
+MAX_BUNDLE = 200 * 1024 * 1024
+MAX_REPORT = 200_000
 
 
 class _Said:
@@ -53,10 +60,18 @@ class LocalHost:
             hub.close()
 
     @contextmanager
-    def _as_owner(self) -> Iterator[Hub]:
+    def _acting(self, by: str) -> Iterator[Hub]:
         with self._hub() as hub:
-            hub.join(OWNER, "human")
+            if by == OWNER:
+                hub.join(OWNER, "human")
             yield hub
+
+    def _git(self, folder: Path, *argv: str) -> str:
+        """The output of a git command; its last line of complaint becomes the error."""
+        code, out, err = self.runner(["git", "-C", str(folder), *argv], None, None, GIT_TIMEOUT, None)
+        if code != 0:
+            raise HubError(f"git {argv[0]}: {((err or '').strip().splitlines() or [f'exit code {code}'])[-1]}")
+        return out.strip()
 
     # ---------- state ----------
 
@@ -151,49 +166,61 @@ class LocalHost:
             return {"unchanged": True}
         return {"version": now, "total": total, "start": start, "events": found[start:]}
 
-    # ---------- actions of the owner ----------
+    # ---------- actions of the owner or an orchestrator ----------
 
-    def tell(self, worker: str, text: str, now: bool = False) -> dict:
+    def tell(self, worker: str, text: str, now: bool = False, by: str = OWNER) -> dict:
         """A message to a running worker; a finished one resumes, and its orchestrator hears of it."""
-        with self._as_owner() as h:
-            out = dispatch.tell(h, worker, OWNER, text, spawner=self.spawner, now=now, probe=self.probe)
-            if out["how"] == "resume" and out["run"]["orchestrator"] != OWNER:
+        with self._acting(by) as h:
+            out = dispatch.tell(h, worker, by, text, spawner=self.spawner, now=now, probe=self.probe)
+            if out["how"] == "resume" and out["run"]["orchestrator"] != by:
                 run = out["run"]
-                h.post(OWNER, f"resumed {run['name']}: {text}", to=run["orchestrator"], project=run["project"],
+                h.post(by, f"resumed {run['name']}: {text}", to=run["orchestrator"], project=run["project"],
                        kind="event", ref=run["card"])
             return {"how": out["how"], "name": worker}
 
-    def stop(self, worker: str) -> dict:
-        with self._as_owner() as h:
-            run = dispatch.stop(h, worker, OWNER)
+    def stop(self, worker: str, by: str = OWNER) -> dict:
+        with self._acting(by) as h:
+            run = dispatch.stop(h, worker, by)
             return {"name": run["name"], "state": run["state"]}
 
     def permit(self, perm_id: int, allow: bool) -> dict:
-        with self._as_owner() as h:
+        with self._acting(OWNER) as h:
             perm = permits.decide(h, perm_id, allow, OWNER)
             return {"id": perm["id"], "state": perm["state"]}
 
-    def dispatch(self, project: str, key: str, brief: str, tool: str, model: str | None = None) -> dict:
-        """Launches a worker of the owner's on a new brief; the brief goes again when no run came of it."""
+    def _project(self, project: str, tool: str) -> tuple[Path, dict]:
+        """The project's repository and its orchestration config, when this machine can run `tool` there."""
         repo = self.config.projects.get(project)
         if repo is None:
             raise HubError(f'project "{project}" is not in hosts.json: add its folder under '
                            f"hosts.{self.config.name}.projects")
         if tool not in self.config.tools:
             raise HubError(f'tool "{tool}": {self.config.name} has {", ".join(self.config.tools)}')
+        if not (repo / ".git").exists():
+            raise HubError(f"{self.config.name}: {repo} is not a git repository")
+        orch = self._orchestration(project)
+        if orch is None:
+            raise HubError(f"{self._root(project)}: {dispatch.NO_CONFIG}")
+        return repo, orch
+
+    def dispatch(self, project: str, key: str, brief: str, tool: str, model: str | None = None, by: str = OWNER,
+                 name: str | None = None, base: str = "HEAD", reuse: bool = True) -> dict:
+        """Launches a worker on a new brief; the brief goes again when no run came of it. Without `reuse` a branch or
+        folder of the ticket that is already there refuses the launch."""
+        repo, orch = self._project(project, tool)
         key = key.strip()
         if not dispatch.KEY_RE.match(key) or not key[0].isalnum():
             raise HubError(f'task key "{key}": letters, digits and ".-_", up to 40 characters — e.g. ABC-123')
         if not brief.strip():
             raise HubError("the brief is empty: say what the worker does")
-        root, orch = self._root(project), self._orchestration(project)
-        if orch is None:
-            raise HubError(f"{root}: {dispatch.NO_CONFIG}")
+        root = self._root(project)
         folder = Path(orch["dir"]).expanduser()
         path = self._write_brief((folder if folder.is_absolute() else root / folder) / key, brief)
         try:
-            with self._as_owner() as h:
-                plan = dispatch.plan(OWNER, tool, repo, key, path, orch, root, model=model or None)
+            with self._acting(by) as h:
+                plan = dispatch.plan(by, tool, repo, key, path, orch, root, name=name, base=base, model=model or None)
+                if not reuse:
+                    self._check_unused(plan)
                 run = dispatch.dispatch(h, plan, runner=self.runner, spawner=self.spawner, probe=self.probe)
                 return {"name": run["name"]}
         except BaseException:
@@ -202,6 +229,13 @@ class LocalHost:
                 with suppress(OSError):  # an earlier brief or report lives there
                     path.parent.rmdir()
             raise
+
+    def _check_unused(self, plan: dispatch.Plan) -> None:
+        branch = self.runner(["git", "-C", str(plan.repo), "rev-parse", "--verify", "--quiet",
+                              f"refs/heads/{plan.branch}"], None, None, GIT_TIMEOUT, None)[0] == 0
+        if branch or plan.cwd.exists():
+            what = f"branch {plan.branch}" if branch else f"folder {plan.cwd}"
+            raise HubError(f"{what} is already on {self.config.name}: go on in it with --reuse, or remove it there")
 
     def _has_run(self, brief: Path) -> bool:
         """Whether a run was made on the brief; when the hub cannot tell, it may have been."""
@@ -230,3 +264,117 @@ class LocalHost:
 
     def _orchestration(self, project: str) -> dict | None:
         return asf_config.orchestration_config(asf_config.load_config(str(self._root(project))))
+
+    # ---------- what the home machine asks of another one ----------
+
+    def check(self, project: str, tool: str, commit: str | None = None) -> dict:
+        """How many workers still fit, or the `problem` that keeps this machine from taking the ticket."""
+        try:
+            repo, orch = self._project(project, tool)
+            if commit:
+                self._have(repo, commit)
+        except HubError as exc:
+            return {"slots": 0, "problem": str(exc)}
+        with self._hub() as h:
+            room = dispatch.room(h, resources.settings(orch), probe=self.probe)
+        full = resources.enabled() and room.slots < 1
+        return {"slots": room.slots, "problem": f"no room: {room.reason()}" if full else ""}
+
+    def _have(self, repo: Path, commit: str) -> None:
+        """The clone holds the commit, fetched from origin when it is new."""
+        for fetch in (True, False):
+            try:
+                self._git(repo, "cat-file", "-e", f"{commit}^{{commit}}")
+                return
+            except HubError:
+                if fetch:
+                    self._git(repo, "fetch", "--quiet", "origin")
+        raise HubError(f"commit {commit[:12]} is not on origin: push it, or start from another one with --base")
+
+    def doctor(self) -> list[str]:
+        """What to mend before workers can be launched here, one line each."""
+        found = [f"{tool} is not on PATH" for tool in self.config.tools
+                 if not shutil.which(dispatch.tool_command(tool, "claude" if tool == "claude" else "agy"))]
+        for project in self.config.projects:
+            try:
+                self._project(project, self.config.tools[0])
+            except HubError as exc:
+                found.append(f"{project}: {exc}")
+        return found
+
+    def sync(self, after: int | None = None, names: list[str] | None = None) -> dict:
+        """The live workers and those in `names`, and what workers and the hub itself said after message `after`;
+        without it only the number of the last message."""
+        with self._hub() as h:
+            latest: dict[str, dict] = {}
+            for run in dispatch.runs(h, limit=MAX_RUNS):
+                latest.setdefault(run["name"], run)
+            workers = []
+            for run in latest.values():
+                live = run["state"] in dispatch.ALIVE_STATES or dispatch.stopping(run)
+                if live or run["name"] in (names or ()):
+                    session = h.session(run["name"]) or {}
+                    workers.append({**{k: run[k] for k in (
+                        "id", "name", "tool", "key", "card", "project", "branch", "orchestrator", "started_at")},
+                        "live": live, "state": session.get("state") or "idle", "status": session.get("status") or ""})
+            if after is None:
+                return {"workers": workers, "messages": [], "cursor": h.last_id()}
+            rows = [dict(r) for r in h.db.execute("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?",
+                                                  (after, SYNC_MESSAGES))]
+            said = [m for m in rows if m["sender"] in latest or (m["sender"] == SYSTEM and m["recipient"] not in latest)]
+            return {"workers": workers, "messages": said, "cursor": rows[-1]["id"] if rows else h.last_id()}
+
+    def post(self, sender: str, to: str, text: str, kind: str = "update", ref: str = "", mode: str = "queue",
+             project: str = "") -> dict:
+        """A message from the home machine to a worker of this one."""
+        with self._acting(sender) as h:
+            dispatch.last_run(h, to)
+            m = h.post(sender, text, to=to, project=project, kind=kind, ref=ref, system=sender == SYSTEM,
+                       mode="steer" if mode == "interrupt" and sender not in (OWNER, SYSTEM) else mode)
+            return {"id": m["id"]}
+
+    def bundle(self, worker: str, base: str | None = None) -> dict:
+        """The worker's branch as a git bundle on top of `base`, its report and the number of uncommitted files."""
+        with self._hub() as h:
+            run = dispatch.last_run(h, worker)
+        report = Path(run["report"]) if run["report"] else None
+        out: dict = {"branch": run["branch"], "head": "", "commits": 0, "dirty": 0, "bundle": "", "report": ""}
+        if report and report.is_file():
+            out["report"] = report.read_text(encoding="utf-8", errors="replace")[:MAX_REPORT]
+        if not run["branch"]:
+            return out
+        folder = Path(run["cwd"])
+        branch = f"refs/heads/{run['branch']}"
+        known = [f"^{base}"] if base else ["--not", "--remotes=origin"]
+        out["head"] = self._git(folder, "rev-parse", branch)
+        out["commits"] = int(self._git(folder, "rev-list", "--count", branch, *known))
+        out["dirty"] = len(self._git(folder, "status", "--porcelain").splitlines())
+        if out["commits"]:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "branch.bundle"
+                self._git(folder, "bundle", "create", str(path), branch, *known)
+                if path.stat().st_size > MAX_BUNDLE:
+                    raise HubError(f"the branch weighs more than {MAX_BUNDLE >> 20} MB: fetch it by hand")
+                out["bundle"] = base64.b64encode(path.read_bytes()).decode()
+        return out
+
+    def done_since(self, method: str, params: dict, since: float) -> dict | None:
+        """What a broken-off request had already done here; None when nothing."""
+        at = datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds")
+        with self._hub() as h:
+            if method == "dispatch":
+                name = params.get("name") or ""
+                row = h.db.execute("SELECT name FROM runs WHERE name = ? AND started_at >= ?", (name, at)).fetchone()
+                return {"name": row["name"]} if row else None
+            worker = params.get("worker") or params.get("to")
+            if method == "stop":
+                run = dispatch.last_run(h, worker)
+                return {"name": worker, "state": "stopped"} if run["state"] == "stopped" else None
+            sent = h.db.execute("SELECT id FROM messages WHERE recipient = ? AND at >= ? AND text = ? AND kind != 'event'",
+                                (worker, at, params["text"].strip())).fetchone()
+            if not sent:
+                return None
+            if method == "post":
+                return {"id": sent["id"]}
+            resumed = h.db.execute("SELECT 1 FROM runs WHERE name = ? AND started_at >= ?", (worker, at)).fetchone()
+            return {"how": "resume" if resumed else "message", "name": worker}

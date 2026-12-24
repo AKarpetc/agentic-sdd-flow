@@ -15,16 +15,19 @@ DEFAULT_HOME = "mac" if sys.platform == "darwin" else "pc"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,15}\Z")
 RESERVED = ("origin", "upstream")
 TOOLS = ("claude", "antigravity")
+REMOTE_TOOLS = ("claude",)  # nobody answers the permission requests of Antigravity on another machine
 
 
 @dataclass(frozen=True)
 class HostConfig:
-    """One machine: its projects by name; `ssh` is empty for this machine."""
+    """One machine: its projects by name; `ssh` is empty for this machine. `agent` is the command that starts the console
+    there; without it the installed plugin is used."""
     name: str
     projects: dict[str, Path] = field(default_factory=dict)
     ssh: tuple[str, ...] = ()
     shell: str = ""
     tools: tuple[str, ...] = TOOLS
+    agent: str = ""
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,11 @@ class Config:
     home: str
     port: int
     hosts: tuple[HostConfig, ...]
+
+    @property
+    def others(self) -> tuple[HostConfig, ...]:
+        """The machines reached over ssh."""
+        return tuple(h for h in self.hosts if h.name != self.home)
 
     @property
     def local(self) -> HostConfig:
@@ -78,13 +86,14 @@ def _host(name: str, raw: object, home: bool) -> HostConfig:
         raise _fail(f"{where}.ssh: the home machine is reached without ssh")
     if not home and not ssh:
         raise _fail(f'{where}.ssh must be the command that connects, e.g. ["ssh", "user@pc"]')
-    shell = raw.get("shell", "")
-    if not isinstance(shell, str):
-        raise _fail(f"{where}.shell must be a string")
-    tools = _strings(raw.get("tools", list(TOOLS)), f"{where}.tools")
-    if set(tools) - set(TOOLS):
-        raise _fail(f"{where}.tools: only {' and '.join(TOOLS)}")
-    return HostConfig(name, paths, ssh, shell, tools)
+    shell, agent = raw.get("shell", ""), raw.get("agent", "")
+    if not isinstance(shell, str) or not isinstance(agent, str):
+        raise _fail(f"{where}: shell and agent must be strings")
+    allowed = TOOLS if home else REMOTE_TOOLS
+    tools = _strings(raw.get("tools", list(allowed)), f"{where}.tools")
+    if set(tools) - set(allowed):
+        raise _fail(f"{where}.tools: only {' and '.join(allowed)}")
+    return HostConfig(name, paths, ssh, shell, tools, agent)
 
 
 def load() -> Config:

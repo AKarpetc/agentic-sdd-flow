@@ -440,7 +440,7 @@ def live_run(h: Hub, name: str, exclude: int | None = None) -> dict | None:
     return next((run for run in map(dict, rows) if run["id"] != exclude and (_alive(run) or not _lost(h, run))), None)
 
 
-def _stopping(run: dict) -> bool:
+def stopping(run: dict) -> bool:
     """True for a stopped run whose worker or supervisor has not ended yet."""
     return run["state"] == "stopped" and not run["ended_at"] and (
         is_alive(run["pid"]) or is_alive(run["supervisor_pid"]))
@@ -452,7 +452,7 @@ def _check_single(h: Hub, name: str, exclude: int | None = None) -> None:
     if run:
         raise HubError(f"{name} is already running (run #{run['id']}): message it with tell or stop it first")
     rows = h.db.execute("SELECT * FROM runs WHERE name = ? AND state = 'stopped' AND ended_at IS NULL", (name,))
-    if any(run["id"] != exclude and _stopping(run) for run in map(dict, rows.fetchall())):
+    if any(run["id"] != exclude and stopping(run) for run in map(dict, rows.fetchall())):
         raise HubError(f"{name} is still stopping: try again in a few seconds, or kill it with asf-hub stop {name}")
 
 

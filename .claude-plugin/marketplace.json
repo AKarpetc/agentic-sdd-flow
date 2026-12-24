@@ -8,7 +8,7 @@
     {
       "name": "agentic-sdd-flow",
       "description": "Spec-driven agentic development flow \u2014 language-agnostic core",
-      "version": "0.13.0",
+      "version": "0.14.0",
       "source": "./plugins/agentic-sdd-flow",
       "author": {
         "name": "Artyom Karpets"
@@ -53,7 +53,7 @@
     {
       "name": "asf-console",
       "description": "Local web page over the agentic-sdd-flow session hub",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "source": "./plugins/asf-console",
       "author": {
         "name": "Artyom Karpets"

@@ -31,14 +31,14 @@ class CoreTest(unittest.TestCase):
         self.addCleanup(setattr, sys, "path", list(sys.path))
 
     def test_the_core_next_to_the_plugin_in_a_marketplace_checkout(self):
-        want = make_core(self.dir / "plugins" / core.CORE, "0.13.0")
+        want = make_core(self.dir / "plugins" / core.CORE, "0.14.0")
         self.assertEqual(core.find(self.dir / "plugins" / "asf-console"), want)
 
     def test_the_newest_core_of_the_plugin_cache(self):
-        for version in ("0.9.9", "0.13.9", "0.13.10"):
+        for version in ("0.9.9", "0.14.9", "0.14.10"):
             make_core(self.dir / core.CORE / version, version)
         (self.dir / core.CORE / "tmp").mkdir()
-        self.assertEqual(core.find(self.dir / "asf-console" / "0.1.0"), self.dir / core.CORE / "0.13.10")
+        self.assertEqual(core.find(self.dir / "asf-console" / "0.1.0"), self.dir / core.CORE / "0.14.10")
 
     def test_no_core_says_what_to_install(self):
         with self.assertRaisesRegex(ConsoleError, "agentic-sdd-flow.*install"):
@@ -46,12 +46,12 @@ class CoreTest(unittest.TestCase):
 
     def test_an_old_core_is_refused_with_the_version_it_needs(self):
         make_core(self.dir / "plugins" / core.CORE, "0.12.4")
-        with self.assertRaisesRegex(ConsoleError, r"0\.12\.4.*0\.13\.0"):
+        with self.assertRaisesRegex(ConsoleError, r"0\.12\.4.*0\.14\.0"):
             core.load(self.dir / "plugins" / "asf-console")
 
     def test_loading_puts_the_core_first_on_the_import_path(self):
-        root = make_core(self.dir / "plugins" / core.CORE, "0.13.0")
-        self.assertEqual(core.load(self.dir / "plugins" / "asf-console"), "0.13.0")
+        root = make_core(self.dir / "plugins" / core.CORE, "0.14.0")
+        self.assertEqual(core.load(self.dir / "plugins" / "asf-console"), "0.14.0")
         self.assertEqual(sys.path[0], str(root / "scripts"))
 
     def test_the_repository_ships_a_core_the_console_accepts(self):
@@ -104,6 +104,7 @@ class HostsTest(unittest.TestCase):
             "hosts.mac.projects.a": {"home": "mac", "hosts": {"mac": {"projects": {"a": 1}}}},
             "hosts.mac.ssh": {"home": "mac", "hosts": {"mac": {"ssh": ["ssh", "x"]}}},
             "hosts.pc.ssh": {"home": "mac", "hosts": {"mac": mac, "pc": {"projects": {}}}},
+            "hosts.pc.tools": {"home": "mac", "hosts": {"mac": mac, "pc": {"ssh": ["ssh", "x"], "tools": ["antigravity"]}}},
             "hosts.mac.tools": {"home": "mac", "hosts": {"mac": {"tools": ["vim"]}}},
         }
         for field, value in cases.items():

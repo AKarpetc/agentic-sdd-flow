@@ -68,6 +68,17 @@ def _uninstall(_: argparse.Namespace) -> None:
     print(f"stopped and removed {launchd.uninstall()}; settings stay in {hosts.console_dir()}")
 
 
+def _version() -> str:
+    return json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+
+
+def _agent(_: argparse.Namespace) -> None:
+    versions = {"core": core.load(PLUGIN_ROOT), "console": _version()}
+    from . import agent  # needs the core on the import path
+
+    agent.run(versions, hosts.console_dir() / "agent.db")
+
+
 def _is_console(port: int, secret: str) -> bool:
     """Whether the program on the port has this console's token; it is asked without being told the token."""
     nonce = secrets.token_urlsafe(16)
@@ -109,6 +120,8 @@ def _parser() -> argparse.ArgumentParser:
     c = commands.add_parser("open", help="open the page in the browser")
     c.add_argument("--print", action="store_true", help="print the address, which carries the token, instead")
     c.set_defaults(run=_open)
+    commands.add_parser("agent", help="answer the console of another computer over stdin and stdout"
+                        ).set_defaults(run=_agent)
     return parser
 
 

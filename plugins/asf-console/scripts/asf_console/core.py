@@ -9,7 +9,7 @@ from pathlib import Path
 from . import ConsoleError
 
 CORE = "agentic-sdd-flow"
-REQUIRED = (0, 13, 0)
+REQUIRED = (0, 14, 0)
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)\Z")
 
 
