@@ -1,0 +1,238 @@
+/** The console page in a real browser: what polls, slow answers and switching must not break. */
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { event, focused, gate, many, open, poll, startBrowser, stopBrowser, worker } from "./harness.mjs";
+
+const AB = () => [worker("A"), worker("B")];
+const TALKS = () => ({ A: many(3), B: many(3) });
+const input = ".composer textarea";
+const send = '.composer [type="submit"]';
+
+before(startBrowser);
+after(stopBrowser);
+
+describe("answers that come late", { concurrency: true }, () => {
+  it("keeps a slow stop of one worker away from another", async (t) => {
+    const slow = gate();
+    const { page, show } = await open(t, {
+      workers: AB(), events: TALKS(), at: "A",
+      answer: (path, body) => (path === "/api/stop" && body.worker === "A" ? slow.promise : undefined),
+    });
+    await page.click(".head .stop");
+    await page.click("#stop-yes");
+    await show("B");
+    await page.click(".head .stop");
+    assert.equal(await page.isEnabled("#stop-yes"), true);
+    slow.open({ error: "A could not be stopped" });
+    await page.waitForTimeout(150);
+    assert.equal(await page.textContent("#stop-title"), "Stop B?");
+    assert.equal(await page.isVisible("#stop-dialog"), true);
+    assert.ok(!(await page.textContent("#stop-dialog")).includes("A could not"));
+    await page.click("#stop-dialog .cancel");
+    await show("A");
+    assert.equal(await page.textContent(".composer .error"), "A could not be stopped");
+  });
+
+  it("does not send twice and keeps a newer draft when the pane is left and opened again", async (t) => {
+    const slow = gate();
+    const { page, service, show } = await open(t, {
+      workers: AB(), events: TALKS(), at: "A", answer: (path) => (path === "/api/tell" ? slow.promise : undefined),
+    });
+    await page.fill(input, "first");
+    await page.click(send);
+    await show("B");
+    await show("A");
+    await page.click(send, { force: true });
+    await page.fill(input, "second");
+    slow.open({ how: "message" });
+    await page.waitForTimeout(150);
+    assert.equal(service.posts("/api/tell").length, 1);
+    await show("B");
+    await show("A");
+    assert.equal(await page.inputValue(input), "second");
+  });
+
+  it("shows the reason of a failed send after switching away and back", async (t) => {
+    const slow = gate();
+    const { page, show } = await open(t, {
+      workers: AB(), events: TALKS(), at: "A", answer: (path) => (path === "/api/tell" ? slow.promise : undefined),
+    });
+    await page.fill(input, "hello");
+    await page.click(send);
+    await show("B");
+    slow.open({ error: "no room" });
+    await page.waitForTimeout(150);
+    assert.equal(await page.textContent(".composer .error"), "");
+    await show("A");
+    assert.equal(await page.textContent(".composer .error"), "no room");
+    assert.equal(await page.inputValue(input), "hello");
+  });
+
+  it("does not let a late poll take back the earlier events, and asks for them once", async (t) => {
+    const slow = gate();
+    let held = false;
+    const { page, service } = await open(t, {
+      workers: AB(), events: { A: many(450) }, at: "A",
+      answer: (path, _, query) => {
+        if (path !== "/api/transcript" || !held || query.get("start") !== "250") return undefined;
+        return slow.promise;
+      },
+    });
+    held = true;
+    service.events.A.push(event("message", "newest"));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForTimeout(100);
+    await page.evaluate(() => { const b = document.querySelector(".talk button"); b.click(); b.click(); });
+    await page.waitForFunction(() => document.querySelectorAll(".event").length > 400);
+    slow.open({ version: "late", total: 451, start: 250, events: service.events.A.slice(250) });
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator(".event").count(), 401);
+    assert.equal(service.log.filter((one) => one.query.get("start") === "50" && !one.query.get("version")).length, 1);
+  });
+
+  it("does not leave the open worker when a launch ends after its dialog was closed", async (t) => {
+    const slow = gate();
+    const { page } = await open(t, {
+      workers: AB(), events: TALKS(), at: "A", answer: (path) => (path === "/api/dispatch" ? slow.promise : undefined),
+    });
+    await page.click("#launch");
+    await page.fill("[name=key]", "ABC-1");
+    await page.fill("[name=brief]", "do it");
+    await page.click("#launch-yes");
+    await page.click("#launch-dialog .cancel");
+    slow.open({ name: "B" });
+    await page.waitForTimeout(150);
+    assert.match(page.url(), /worker=A$/);
+  });
+
+  it("brings the launch dialog back with the reason when a launch fails", async (t) => {
+    const slow = gate();
+    const { page } = await open(t, {
+      workers: AB(), events: TALKS(), answer: (path) => (path === "/api/dispatch" ? slow.promise : undefined),
+    });
+    await page.click("#launch");
+    await page.fill("[name=key]", "ABC-1");
+    await page.fill("[name=brief]", "do it");
+    await page.click("#launch-yes");
+    await page.click("#launch-dialog .cancel");
+    slow.open({ error: "the ticket is taken" });
+    await page.waitForSelector("#launch-dialog[open]");
+    assert.equal(await page.textContent("#launch-dialog .error"), "the ticket is taken");
+    assert.equal(await page.inputValue("[name=key]"), "ABC-1");
+  });
+});
+
+describe("polls", { concurrency: true }, () => {
+  const gap = (page) => page.evaluate(() => {
+    const talk = document.querySelector(".talk");
+    return Math.round(talk.scrollHeight - talk.scrollTop - talk.clientHeight);
+  });
+
+  it("follows the conversation when a permission request takes some of its room", async (t) => {
+    const { page, service } = await open(t, { workers: AB(), events: { A: many(60) }, at: "A" });
+    service.workers = [worker("A", { state: "waiting", permits: [{ id: 1, title: "rm -r build", reason: "outside" }] }), worker("B")];
+    service.events.A.push(event("hub_out", "May I?", { tool: "question", who: "orch" }));
+    await poll(page);
+    assert.ok(await gap(page) < 5, `gap ${await gap(page)}`);
+    await page.evaluate(() => { document.querySelector(".talk").scrollTop = 100; });
+    await page.waitForTimeout(50);
+    service.events.A.push(event("message", "more"));
+    await poll(page);
+    assert.equal(await page.evaluate(() => document.querySelector(".talk").scrollTop), 100);
+  });
+
+  it("keeps the place, the focus and a selection in the list when a row changes", async (t) => {
+    const names = Array.from({ length: 30 }, (_, i) => `W${i}`);
+    const { page, service } = await open(t, { workers: names.map((name) => worker(name)), events: { W0: many(2) }, at: "W0" });
+    await page.focus(".worker");
+    await page.evaluate(() => {
+      const list = document.querySelector("#list");
+      list.scrollTop = 900;
+      getSelection().selectAllChildren(document.querySelectorAll(".worker .says")[15]);
+    });
+    service.workers[3] = worker("W3", { text: "new words" });
+    await poll(page);
+    const got = await page.evaluate(() => [document.querySelector("#list").scrollTop, String(getSelection())]);
+    assert.deepEqual(got, [900, "status of W15"]);
+    assert.equal(await focused(page), "worker mac/W0");
+    service.workers.unshift(service.workers.pop());
+    await poll(page);
+    assert.equal(await page.textContent(".worker .key"), "W29acme · claude");
+    assert.equal(await focused(page), "worker mac/W0");
+  });
+
+  it("keeps the focus and the open state of a group that grows", async (t) => {
+    const { page, service } = await open(t, { workers: AB(), events: { A: [...many(1), ...many(3, "command")] }, at: "A" });
+    await page.click(".steps summary");
+    service.events.A.push(event("command", "one more"));
+    await poll(page);
+    assert.equal(await page.locator(".steps[open] li").count(), 4);
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), "SUMMARY");
+  });
+
+  it("keeps a group open when earlier steps join it", async (t) => {
+    const { page } = await open(t, { workers: AB(), events: { A: many(250, "command") }, at: "A" });
+    await page.click(".steps summary");
+    await page.focus(".talk > button");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".steps li").length === 250);
+    assert.equal(await page.locator(".steps[open]").count(), 1);
+    assert.notEqual(await page.evaluate(() => document.activeElement.tagName), "BODY");
+  });
+
+  it("hides older workers although one of them is open, and keeps its facts", async (t) => {
+    const old = worker("OLD", { state: "done", ended_at: new Date().toISOString() });
+    const { page } = await open(t, { workers: AB(), hidden: [old], events: { OLD: many(2) }, at: "OLD" });
+    await page.waitForFunction(() => document.querySelectorAll(".worker").length === 3);
+    await page.click('#list button:has-text("Hide older")');
+    await page.waitForFunction(() => document.querySelectorAll(".worker").length === 2);
+    await poll(page);
+    assert.equal(await page.locator(".worker").count(), 2);
+    assert.match(await page.textContent(".head"), /feature\/OLD/);
+    assert.equal(await page.isEnabled(input), true);
+  });
+});
+
+describe("focus and width", { concurrency: true }, () => {
+  it("keeps the focus on a button while its action runs and after it fails", async (t) => {
+    const waiting = worker("A", { state: "waiting", permits: [{ id: 7, title: "push", reason: "" }] });
+    const { page } = await open(t, {
+      workers: [waiting], events: TALKS(), at: "A", answer: (path) => (path === "/api/permit" ? { error: "already denied" } : undefined),
+    });
+    await page.focus('.permit button:has-text("Allow")');
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector(".composer .error").textContent);
+    assert.equal(await focused(page), "permit 7 true");
+  });
+
+  it("moves the focus into the conversation when the button it was on goes away", async (t) => {
+    const { page, service } = await open(t, { workers: AB(), events: TALKS(), at: "A" });
+    await page.focus(".head .stop");
+    service.workers = [worker("A", { state: "done", ended_at: new Date().toISOString() }), worker("B")];
+    await poll(page);
+    assert.equal(await page.evaluate(() => document.activeElement.className), "talk");
+  });
+
+  it("carries the focus between the list and the conversation on a narrow screen", async (t) => {
+    const { page } = await open(t, { workers: AB(), events: TALKS(), width: 390 });
+    await page.focus('.worker:has-text("B")');
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".event");
+    assert.equal(await page.evaluate(() => document.activeElement.className), "talk");
+    await page.click(".back");
+    await page.waitForFunction(() => !document.body.classList.contains("open"));
+    assert.equal(await focused(page), "worker mac/B");
+  });
+
+  it("has no sideways scroll with a long unbroken name at 390 px", async (t) => {
+    const name = "ACME_18380_catalog_refresh_hang_fix_v2_again";
+    const { page } = await open(t, { workers: [worker(name)], events: { [name]: many(2) }, at: name, width: 390 });
+    const over = (selector) => page.evaluate((s) => {
+      const node = s ? document.querySelector(s) : document.documentElement;
+      return node.scrollWidth - node.clientWidth;
+    }, selector);
+    assert.equal(await over(""), 0);
+    await page.click(".head .stop");
+    assert.equal(await over("#stop-dialog"), 0);
+  });
+});

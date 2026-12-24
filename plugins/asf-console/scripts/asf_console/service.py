@@ -26,7 +26,7 @@ ADDRESS = "127.0.0.1"
 MAX_BODY = 256 * 1024
 SOCKET_TIMEOUT = 30
 FILES = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-         **{f"/{name}": (name, "text/javascript") for name in ("app.mjs", "logic.mjs", "strings.mjs")}}
+         **{f"/{name}": (name, "text/javascript") for name in ("app.mjs", "dom.mjs", "logic.mjs", "strings.mjs")}}
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                                       "img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"}

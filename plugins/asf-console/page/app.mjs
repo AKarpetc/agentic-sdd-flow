@@ -1,9 +1,13 @@
 /** The page of the worker console: machines, workers, one conversation and the owner's actions. */
+import { el, update } from "./dom.mjs";
 import {
   age, filterWorkers, groupEvents, hostFacts, idOf, pickLanguage, readHash, shortened, translator, writeHash,
 } from "./logic.mjs";
 
 const POLL_MS = 3000;
+const HIDDEN_POLL_MS = 30000; // the tab title keeps counting who waits
+const AT_END = 48;
+const KEPT_PANES = 20;
 const PAGE_EVENTS = 200;
 const READ_TIMEOUT = 20000;
 const ACTION_TIMEOUT = 180000; // a launch creates a worktree first
@@ -22,31 +26,20 @@ const KIND_TEXT = {
 const language = pickLanguage(navigator.languages);
 const t = translator(language);
 const $ = (id) => document.getElementById(id);
-const drafts = new Map();
+const panes = new Map();
 
 let hosts = [];
 let workers = [];
 let hidden = 0;
 let showFinished = false;
 let onlyHost = "";
-let detail = null;
+let pane = null;
+let launching = false;
 let asked = 0;
 let timer = 0;
 let loaded = false;
 
 class NoAccess extends Error {}
-
-/** An element with properties (`class`, `on…` handlers, `data-…`) and children; text is never read as HTML. */
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(props)) {
-    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
-    else if (name in node) node[name] = value;
-    else node.setAttribute(name === "class" ? "class" : name, value);
-  }
-  node.append(...children.filter((child) => child !== null && child !== undefined));
-  return node;
-}
 
 async function api(path, body) {
   const response = await fetch(path, {
@@ -78,7 +71,12 @@ function notice(text) {
 }
 
 const hostOf = (worker) => hosts.find((host) => host.name === worker?.host);
-const opened = () => (detail ? workers.find((worker) => idOf(worker) === detail.id) : undefined);
+
+/** The worker of the open pane; one that left the list keeps its last known facts. */
+function opened() {
+  if (pane) pane.worker = workers.find((worker) => idOf(worker) === pane.id) ?? pane.worker;
+  return pane?.worker;
+}
 
 // ---------- machines and the list ----------
 
@@ -90,20 +88,20 @@ function renderMachines() {
     const props = { class: `machine${host.online ? "" : " offline"}`, title: host.error ?? "" };
     if (!many) return el("div", props, el("b", {}, host.name), ...facts);
     return el("button", {
-      ...props, type: "button", "aria-pressed": String(onlyHost === host.name), "data-focus": `host ${host.name}`,
+      ...props, type: "button", "aria-pressed": String(onlyHost === host.name), "data-key": `host ${host.name}`,
       onclick: () => { onlyHost = onlyHost === host.name ? "" : host.name; render(); },
     }, el("b", {}, host.name), ...facts);
   });
-  replace(box, chips);
+  update(box, chips);
 }
 
 function workerRow(worker, now) {
   const small = [hosts.length > 1 ? worker.host : null, worker.project, worker.tool].filter(Boolean).join(" · ");
   const says = worker.state === "working" && worker.action && !worker.text
     ? `${t(KIND_TEXT[worker.action.kind] ?? "kindTool")} ${worker.action.text}` : worker.text;
-  return el("li", {}, el("button", {
-    type: "button", class: "worker", "aria-current": String(detail?.id === idOf(worker)),
-    "data-focus": `worker ${idOf(worker)}`, onclick: () => { location.hash = writeHash(worker); },
+  return el("li", { "data-key": idOf(worker) }, el("button", {
+    type: "button", class: "worker", "aria-current": String(pane?.id === idOf(worker)),
+    "data-key": `worker ${idOf(worker)}`, onclick: () => { location.hash = writeHash(worker); },
   },
   el("span", { class: "key" }, worker.card || worker.name, el("small", {}, small)),
   el("time", { dateTime: worker.ended_at ?? worker.started_at }, age(worker.ended_at ?? worker.started_at, now, t)),
@@ -118,58 +116,85 @@ function renderList() {
     : el("p", {}, loaded ? t("empty") : t("loading"))];
   if (hidden || showFinished) {
     parts.push(el("button", {
-      type: "button", class: "link", "data-focus": "finished",
+      type: "button", class: "link", "data-key": "finished",
       onclick: () => { showFinished = !showFinished; tick(); },
     }, showFinished ? t("hideFinished") : t("showFinished", { count: hidden })));
   }
-  replace($("list"), parts);
-}
-
-/** Puts new children in, unless they look the same; focus stays on the element with the same `data-focus`. */
-function replace(box, children) {
-  const next = el("div", {}, ...children);
-  if (box.innerHTML === next.innerHTML) return;
-  const focus = box.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
-  box.replaceChildren(...next.childNodes);
-  if (focus) [...box.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === focus)?.focus();
+  update($("list"), parts);
 }
 
 // ---------- one conversation ----------
 
-/** Builds the pane of a worker once; later polls only change its parts, so a draft and the scroll stay. */
-function openWorker(id) {
+/** The pane of a worker. It outlives a visit to another one, with its draft and the action that still runs. */
+function paneOf(id) {
+  const kept = panes.get(id);
+  panes.delete(id);
+  const mine = kept ?? newPane(id);
+  panes.set(id, mine);
+  for (const [other, { busy, parts }] of panes) {
+    if (panes.size <= KEPT_PANES) break;
+    if (other !== id && !busy && !parts.text.value) panes.delete(other);
+  }
+  return mine;
+}
+
+function newPane(id) {
   const [host, ...rest] = id.split("/");
   const parts = {
     head: el("div", { class: "head" }),
     talk: el("div", { class: "talk", tabIndex: 0 }, el("p", {}, t("loading"))),
     permits: el("div", {}),
-    text: el("textarea", { value: drafts.get(id) ?? "", rows: 2 }),
+    text: el("textarea", { rows: 2 }),
     interrupt: el("input", { type: "checkbox" }),
     send: el("button", { type: "submit", class: "primary" }, t("send")),
     said: el("span", { class: "said", role: "status" }),
     error: el("p", { class: "error", role: "alert" }),
   };
-  parts.interruptLabel = el("label", {}, parts.interrupt, t("interrupt"));
-  parts.composer = el("form", { class: "composer", onsubmit: (event) => { event.preventDefault(); send(); } },
-    parts.text, parts.error, el("div", { class: "row" }, parts.said, parts.interruptLabel, parts.send));
-  parts.text.addEventListener("input", () => { drafts.set(id, parts.text.value); parts.said.textContent = ""; });
-  parts.text.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); send(); }
-  });
-  detail = {
-    id, host, name: rest.join("/"), parts, nodes: [], start: null, version: null, total: 0, events: [],
-    full: new Set(), openSteps: new Set(), busy: false,
+  const mine = {
+    id, host, name: rest.join("/"), parts, worker: null, sought: false, busy: false, following: true, scroll: 0,
+    version: null, start: null, wanted: null, asked: 0, events: [], full: new Set(), openSteps: new Set(),
   };
+  parts.interruptLabel = el("label", {}, parts.interrupt, t("interrupt"));
+  parts.composer = el("form", {
+    class: "composer", onsubmit: (event) => { event.preventDefault(); send(mine); },
+  }, parts.text, parts.error, el("div", { class: "row" }, parts.said, parts.interruptLabel, parts.send));
+  parts.text.addEventListener("input", () => { parts.said.textContent = ""; });
+  parts.text.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); send(mine); }
+  });
+  parts.talk.addEventListener("scroll", () => notePlace(mine));
+  new ResizeObserver(() => { if (mine === pane && mine.following) toEnd(mine); }).observe(parts.talk);
+  return mine;
+}
+
+/** Remembers where the reader is; at the end the conversation keeps following the worker. */
+function notePlace(mine) {
+  const { talk } = mine.parts;
+  if (!talk.clientHeight) return;
+  mine.scroll = talk.scrollTop;
+  mine.following = talk.scrollHeight - talk.scrollTop - talk.clientHeight < AT_END;
+}
+
+function toEnd({ parts: { talk } }) {
+  talk.scrollTop = talk.scrollHeight;
+}
+
+function showPane(id) {
+  pane = id ? paneOf(id) : null;
+  if (!pane) {
+    $("detail").replaceChildren(el("p", {}, t("pick")));
+    return;
+  }
+  const { parts, following, scroll } = pane;
   $("detail").replaceChildren(parts.head, parts.talk, parts.permits, parts.composer);
+  if (following) toEnd(pane);
+  else parts.talk.scrollTop = scroll;
 }
 
 function renderDetail() {
-  document.body.classList.toggle("open", Boolean(detail));
-  if (!detail) {
-    replace($("detail"), [el("p", {}, t("pick"))]);
-    return;
-  }
-  const { parts } = detail;
+  document.body.classList.toggle("open", Boolean(pane));
+  if (!pane) return;
+  const { parts, busy } = pane;
   const worker = opened();
   const live = Boolean(worker) && LIVE.has(worker.state);
   const online = Boolean(hostOf(worker)?.online);
@@ -178,27 +203,34 @@ function renderDetail() {
     age(worker.started_at, worker.ended_at ?? new Date(), t),
     worker.report ? `${t("report")}: ${worker.report}` : null,
   ] : [loaded ? t("gone") : t("loading")];
-  replace(parts.head, [
-    el("button", { type: "button", class: "back", "data-focus": "back", onclick: () => { location.hash = ""; } }, t("back")),
-    el("h2", {}, worker?.card || detail.name),
+  const kept = [update(parts.head, [
+    el("button", { type: "button", class: "back", "data-key": "back", onclick: () => { location.hash = ""; } }, t("back")),
+    el("h2", {}, worker?.card || pane.name),
     worker ? el("span", { class: `state ${worker.state}` }, t(STATE_TEXT[worker.state] ?? "stateLost")) : null,
     live ? el("button", {
-      type: "button", class: "danger stop", disabled: !online, "data-focus": "stop", onclick: askStop,
+      type: "button", class: "danger stop", disabled: !online, "data-key": "stop", onclick: askStop,
     }, t("stop")) : null,
     el("p", { class: "facts" }, facts.filter(Boolean).join(" · ")),
-  ]);
-  replace(parts.permits, (worker?.permits ?? []).map((permit) => el("div", { class: "permit" },
-    el("p", {}, t("asks", { title: permit.title }), permit.reason ? ` (${permit.reason})` : ""),
-    ...[true, false].map((allow) => el("button", {
-      type: "button", class: allow ? "primary" : "", disabled: !online || detail.busy,
-      "data-focus": `permit ${permit.id} ${allow}`, onclick: () => decide(permit.id, allow),
-    }, t(allow ? "allow" : "deny"))))));
+  ]), update(parts.permits, (worker?.permits ?? []).map((permit) => permitNode(pane, permit, online)))];
   const label = t(live || !worker ? "write" : "resume");
   parts.text.placeholder = label;
   parts.text.setAttribute("aria-label", label);
   parts.interruptLabel.hidden = !live;
   parts.text.disabled = !worker || !online;
-  parts.send.disabled = !worker || !online || detail.busy;
+  parts.send.disabled = !worker || !online;
+  parts.send.setAttribute("aria-disabled", String(busy));
+  if (kept.includes(false)) parts.talk.focus({ preventScroll: true });
+}
+
+/** A busy button is only `aria-disabled`: a disabled one would lose the focus. */
+function permitNode(mine, permit, online) {
+  return el("div", { class: "permit", "data-key": `permit ${permit.id}` },
+    el("p", {}, t("asks", { title: permit.title }), permit.reason ? ` (${permit.reason})` : ""),
+    ...[true, false].map((allow) => el("button", {
+      type: "button", class: allow ? "primary" : "", disabled: !online, "aria-disabled": String(mine.busy),
+      "data-key": `permit ${permit.id} ${allow}`,
+      onclick: () => act(mine, "/api/permit", { id: permit.id, allow }),
+    }, t(allow ? "allow" : "deny"))));
 }
 
 function eventTitle(event) {
@@ -208,86 +240,88 @@ function eventTitle(event) {
   return t("kindHubOut", { who });
 }
 
-function eventNode({ at, event }) {
+function eventNode(mine, { at, event }) {
   const short = shortened(event.text);
-  const full = detail.full.has(at);
+  const full = mine.full.has(at);
   const asks = event.kind === "permission" || (event.kind === "hub_out" && event.tool === "question");
-  return el("article", { class: `event ${event.kind}${asks ? " asks" : ""}` },
+  return el("article", { class: `event ${event.kind}${asks ? " asks" : ""}`, "data-key": `event ${at}` },
     el("div", { class: "by" }, eventTitle(event), event.at ? el("time", { dateTime: event.at }, clock(event.at)) : null),
     el("div", { class: "text" }, short && !full ? short : event.text),
     short ? el("button", {
-      type: "button", class: "link", "data-focus": `full ${at}`,
-      onclick: () => { if (!detail.full.delete(at)) detail.full.add(at); renderTalk(); },
+      type: "button", class: "link", "data-key": `full ${at}`,
+      onclick: () => {
+        if (!mine.full.delete(at)) mine.full.add(at);
+        renderTalk(mine);
+        notePlace(mine);
+      },
     }, t(full ? "less" : "more")) : null);
 }
 
-function stepsNode({ at, steps }) {
-  const { openSteps } = detail;
+/** Steps in a row. Earlier events may join in front, so any open step keeps the group open. */
+function stepsNode(mine, { at, steps }) {
+  const { openSteps } = mine;
+  const inside = [...openSteps].filter((step) => step >= at && step < at + steps.length);
   return el("details", {
-    class: "steps", open: openSteps.has(at),
-    ontoggle: (event) => { if (event.target.open) openSteps.add(at); else openSteps.delete(at); },
+    class: "steps", open: inside.length > 0, "data-key": `steps ${at}`,
+    ontoggle: ({ target }) => {
+      const size = target.querySelectorAll("li").length;
+      for (const step of [...openSteps]) if (step >= at && step < at + size) openSteps.delete(step);
+      if (target.open) openSteps.add(at);
+      if (mine === pane) notePlace(mine);
+    },
   },
   el("summary", {}, t("steps", { count: steps.length }), el("code", {}, steps.at(-1).text)),
   el("ol", {}, ...steps.map((step) => el("li", {}, t(KIND_TEXT[step.kind]), el("code", {}, step.text)))));
 }
 
-/** Draws the conversation, keeping the nodes that did not change: a selection in them survives. */
-function renderTalk() {
-  const { talk } = detail.parts;
-  const wanted = groupEvents(detail.events, detail.start ?? 0).map((group) => ({
-    mark: JSON.stringify([group, detail.full.has(group.at)]), group,
-  }));
-  if (detail.start) wanted.unshift({ mark: `earlier ${detail.start}`, earlier: detail.start });
-  let same = 0;
-  while (same < wanted.length && detail.nodes[same]?.mark === wanted[same].mark) same += 1;
-  const focus = talk.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
-  if (!detail.nodes.length) talk.replaceChildren();
-  detail.nodes.splice(same).forEach(({ node }) => node.remove());
-  for (const { mark, group, earlier } of wanted.slice(same)) {
-    let node;
-    if (earlier) {
-      node = el("button", { type: "button", class: "link", onclick: loadEarlier },
-        t("earlier", { count: Math.min(PAGE_EVENTS, earlier) }));
-    } else node = group.steps ? stepsNode(group) : eventNode(group);
-    detail.nodes.push({ mark, node });
-    talk.append(node);
-  }
-  if (focus) [...talk.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === focus)?.focus();
-}
-
-async function loadTalk(start = detail.start) {
-  const mine = detail;
-  const query = new URLSearchParams({ host: mine.host, worker: mine.name });
-  if (start !== null) query.set("start", String(start));
-  if (mine.version && start === mine.start) query.set("version", mine.version);
-  const answer = await api(`/api/transcript?${query}`);
-  if (detail !== mine || answer.unchanged) return;
+function renderTalk(mine) {
   const { talk } = mine.parts;
-  const first = mine.version === null;
-  const atEnd = first || talk.scrollHeight - talk.scrollTop - talk.clientHeight < 48;
-  const fromEnd = talk.scrollHeight - talk.scrollTop;
-  const earlier = !first && answer.start < mine.start;
-  Object.assign(mine, { version: answer.version, start: answer.start, total: answer.total, events: answer.events });
-  const { scrollTop } = talk;
-  renderTalk();
-  if (earlier) talk.scrollTop = talk.scrollHeight - fromEnd;
-  else talk.scrollTop = atEnd ? talk.scrollHeight : scrollTop;
+  const kept = update(talk, [
+    mine.start ? el("button", {
+      type: "button", class: "link", "data-key": "earlier", onclick: () => loadEarlier(mine),
+    }, t("earlier", { count: Math.min(PAGE_EVENTS, mine.start) })) : null,
+    ...groupEvents(mine.events, mine.start ?? 0).map((group) => (group.steps ? stepsNode : eventNode)(mine, group)),
+  ]);
+  if (!kept) talk.focus({ preventScroll: true });
 }
 
-async function loadEarlier() {
-  const mine = detail;
+/** Reads the conversation from `mine.wanted`; an answer to an older question than the last one is dropped. */
+async function loadTalk(mine) {
+  mine.asked += 1;
+  const { asked: number, wanted } = mine;
+  const query = new URLSearchParams({ host: mine.host, worker: mine.name });
+  if (wanted !== null) query.set("start", String(wanted));
+  if (mine.version && wanted === mine.start) query.set("version", mine.version);
+  const answer = await api(`/api/transcript?${query}`);
+  if (number !== mine.asked || answer.unchanged) return;
+  const { talk } = mine.parts;
+  const { scrollTop } = talk;
+  const fromEnd = talk.scrollHeight - scrollTop;
+  const earlier = mine.start !== null && answer.start < mine.start;
+  Object.assign(mine, { version: answer.version, start: answer.start, wanted: answer.start, events: answer.events });
+  renderTalk(mine);
+  if (mine !== pane) return;
+  if (earlier) talk.scrollTop = talk.scrollHeight - fromEnd;
+  else if (mine.following) toEnd(mine);
+  else talk.scrollTop = scrollTop;
+}
+
+async function loadEarlier(mine) {
+  if (mine.wanted !== mine.start) return;
+  mine.wanted = Math.max(0, mine.start - PAGE_EVENTS);
+  mine.following = false;
   try {
-    await loadTalk(Math.max(0, mine.start - PAGE_EVENTS));
+    await loadTalk(mine);
   } catch (error) {
+    mine.wanted = mine.start;
     mine.parts.error.textContent = error.message;
   }
 }
 
 // ---------- actions ----------
 
-/** Runs one action of the open worker; until it answers its buttons are off, so a second click does nothing. */
-async function act(path, body, done) {
-  const mine = detail;
+/** Runs one action of a worker and reports in its own pane, open or not; meanwhile a second click does nothing. */
+async function act(mine, path, body, done = () => {}) {
   if (mine.busy) return;
   mine.busy = true;
   mine.parts.error.textContent = "";
@@ -298,48 +332,35 @@ async function act(path, body, done) {
     mine.parts.error.textContent = error.message;
   } finally {
     mine.busy = false;
+    renderDetail();
     await tick();
   }
 }
 
-function send() {
-  const { parts, id, name } = detail;
+function send(mine) {
+  const { parts, name } = mine;
   const text = parts.text.value.trim();
   if (!text || parts.send.disabled) return;
-  act("/api/tell", { worker: name, text, now: parts.interrupt.checked && !parts.interruptLabel.hidden }, (answer) => {
-    if (parts.text.value.trim() === text) {
-      parts.text.value = "";
-      drafts.delete(id);
-    }
+  const now = parts.interrupt.checked && !parts.interruptLabel.hidden;
+  act(mine, "/api/tell", { worker: name, text, now }, (answer) => {
+    if (parts.text.value.trim() === text) parts.text.value = "";
     parts.interrupt.checked = false;
     parts.said.textContent = t(answer.how === "resume" ? "sentResume" : "sentMessage");
-    parts.talk.scrollTop = parts.talk.scrollHeight;
+    mine.following = true;
+    if (mine === pane) toEnd(mine);
   });
 }
 
-function decide(id, allow) {
-  act("/api/permit", { id, allow }, () => {});
-}
-
 function askStop() {
-  const dialog = $("stop-dialog");
+  const mine = pane;
   const worker = opened();
   if (!worker) return;
-  dialog.querySelector(".error").textContent = "";
   $("stop-title").textContent = t("stopTitle", { card: worker.card || worker.name });
-  $("stop-yes").onclick = async () => {
-    $("stop-yes").disabled = true;
-    try {
-      await api("/api/stop", { host: worker.host, worker: worker.name });
-      dialog.close();
-    } catch (error) {
-      dialog.querySelector(".error").textContent = error.message;
-    } finally {
-      $("stop-yes").disabled = false;
-      await tick();
-    }
+  $("stop-yes").onclick = () => {
+    $("stop-dialog").close();
+    act(mine, "/api/stop", { worker: mine.name });
   };
-  dialog.showModal();
+  $("stop-dialog").showModal();
 }
 
 /** The launch form for the machines that have projects; what was typed stays when the dialog is closed. */
@@ -349,7 +370,7 @@ function openLaunch() {
   const shape = JSON.stringify(ready.map(({ name, projects, tools }) => [name, projects, tools]));
   $("no-projects").hidden = ready.length > 0;
   $("launch-yes").hidden = !ready.length;
-  dialog.querySelector(".error").textContent = "";
+  if (!launching) dialog.querySelector(".error").textContent = "";
   if (dialog.dataset.shape !== shape) {
     dialog.dataset.shape = shape;
     $("launch-fields").replaceChildren(...(ready.length ? launchFields(ready) : []));
@@ -384,25 +405,34 @@ function launchFields(ready) {
   ].filter(Boolean);
 }
 
+/** Launches a worker. The dialog may be closed meanwhile: a success then stays quiet, a failure opens it again. */
 async function launch(event) {
   event.preventDefault();
+  if (launching) return;
   const dialog = $("launch-dialog");
   const button = $("launch-yes");
-  if (button.disabled) return;
   const body = Object.fromEntries(new FormData($("launch-form")));
   if (!body.model.trim()) delete body.model;
-  button.disabled = true;
+  launching = true;
+  button.setAttribute("aria-disabled", "true");
   button.textContent = t("starting");
   dialog.querySelector(".error").textContent = "";
   try {
     const run = await api("/api/dispatch", body);
     delete dialog.dataset.shape;
-    dialog.close();
-    location.hash = writeHash({ host: body.host, name: run.name });
+    if (dialog.open) {
+      dialog.close();
+      location.hash = writeHash({ host: body.host, name: run.name });
+    }
   } catch (error) {
     dialog.querySelector(".error").textContent = error.message;
+    if (!dialog.open) {
+      document.querySelector("dialog[open]")?.close();
+      dialog.showModal();
+    }
   } finally {
-    button.disabled = false;
+    launching = false;
+    button.removeAttribute("aria-disabled");
     button.textContent = t("start");
     await tick();
   }
@@ -413,6 +443,7 @@ async function launch(event) {
 function render() {
   const waiting = workers.filter((worker) => worker.state === "waiting").length;
   document.title = waiting ? `(${waiting}) ${t("title")}` : t("title");
+  $("launch").disabled = !loaded;
   renderMachines();
   renderList();
   renderDetail();
@@ -428,20 +459,21 @@ async function tick() {
     if (mine !== asked) return;
     ({ hosts, workers, hidden } = state);
     loaded = true;
-    if (detail && !opened() && !showFinished && hidden) {
+    if (pane && !opened() && !pane.sought && !showFinished && hidden) {
+      pane.sought = true;
       showFinished = true;
       await tick();
       return;
     }
     render();
-    if (detail) await loadTalk();
+    if (pane) await loadTalk(pane);
     if (mine === asked) notice("");
   } catch (error) {
     if (mine !== asked) return;
     const lost = error instanceof TypeError || error.name === "TimeoutError";
     notice(lost ? t("noService") : error.message);
   } finally {
-    if (mine === asked && !document.hidden) timer = setTimeout(tick, POLL_MS);
+    if (mine === asked) timer = setTimeout(tick, document.hidden ? HIDDEN_POLL_MS : POLL_MS);
   }
 }
 
@@ -453,11 +485,14 @@ function route() {
     history.replaceState(null, "", location.pathname);
   }
   const id = host && worker ? `${host}/${worker}` : null;
-  if (id !== (detail?.id ?? null)) {
-    if (id) openWorker(id);
-    else detail = null;
-  }
+  const left = pane?.id;
+  if (id !== (left ?? null) || !$("detail").firstChild) showPane(id);
   render();
+  const hiddenPart = pane ? $("list") : $("detail");
+  if (id !== (left ?? null) && !hiddenPart.offsetParent) {
+    if (pane) pane.parts.talk.focus({ preventScroll: true });
+    else document.querySelector(`[data-key="${CSS.escape(`worker ${left}`)}"]`)?.focus();
+  }
   tick();
 }
 

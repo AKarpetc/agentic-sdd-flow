@@ -17,16 +17,16 @@ body {
   display: flex; flex-direction: column; background: var(--paper); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
-h1, h2, p { margin: 0; }
+h1, h2, p { margin: 0; overflow-wrap: anywhere; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button {
   min-height: 36px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--sheet); cursor: pointer;
 }
-button:hover:not(:disabled) { background: var(--hover); }
-button:disabled, textarea:disabled { opacity: .55; cursor: default; }
+button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--hover); }
+button:disabled, button[aria-disabled="true"], textarea:disabled { opacity: .55; cursor: default; }
 button.primary { background: var(--brand); border-color: var(--brand); color: var(--on-brand); font-weight: 600; }
-button.primary:hover:not(:disabled) { background: var(--brand); filter: brightness(1.12); }
+button.primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--brand); filter: brightness(1.12); }
 button.danger { border-color: var(--bad); color: var(--bad); }
 button.link { min-height: 0; padding: 2px 0; border: 0; background: none; color: var(--brand); text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
@@ -66,7 +66,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280p
 
 #detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); }
 .head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; padding: 12px 24px; border-bottom: 1px solid var(--line); }
-.head h2 { font: 600 17px/1.4 var(--mono); }
+.head h2 { min-width: 0; font: 600 17px/1.4 var(--mono); }
 .head .facts { flex-basis: 100%; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
 .head .stop { margin-left: auto; }
 .back { display: none; }
