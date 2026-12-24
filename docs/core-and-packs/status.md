@@ -123,6 +123,21 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-24) — core 0.12.0, asf-dotnet 0.5.2, asf-typescript, asf-swift, asf-python 0.2.2
+
+Memory, part 2:
+
+- Only the owner's word verifies a record: `add --as owner`, `memory verify <id> --as owner` or an import. A session starts with verified records only; `memory_recall` shows every record and marks the rest `unverified`. Agents, the consolidator and ageing leave alone what the owner added, verified or imported.
+- Every verifier verdict of an `sdd` run, real or noise, becomes a memory candidate with the reviewer's role, and Analyze puts up to 8 records into the context pack's **Memory** section.
+- Environment traps: a record with a trigger, `cmd:<words>` or `path:<glob>`, is shown right before a matching command or edit, once per session. Without any trap the hook takes about 40 ms and runs no git.
+- `asf-hub memory import-claude` brings in Claude Code's auto-memory as one undoable operation; `memory keywords` adds Russian and English search words. Measured on 243 notes and 40 queries: recall@8 1.00 in the note's language, 0.90 across languages (0.60 without keywords), so no vector index.
+- A proposal needs a reason, and text that speaks to the agent instead of stating a fact is refused. Agent records unused for 365 days (episodic: 180) are archived, undoably. An undone operation no longer blocks undoing earlier ones.
+- `asf-hosts sync --global` gives every Antigravity session the `asf-hub` server, and with it the memory.
+
+The repository part of an `sdd` context pack is cached by commit in `~/.agentic-sdd-flow/maps/` and rebuilt only where its source files changed. A worker's stopped relay reaches the orchestrator at once, as an alert.
+
+- **Upgrade note:** the first 0.12.0 session moves the memory to schema 2, and an older plugin cannot open it afterwards: update every install on the machine, then restart running sessions, orchestrators and bots. Hub schema stays 4. Records stored before the upgrade count as verified (`migrated`).
+
 ## Done (2026-12-22) — core 0.11.3
 
 - A worker starts only when the machine has room for it: `dispatch`, `tell` that resumes a finished worker and the relay successor check free memory, load and the live-worker limit over the whole hub, counting workers younger than `warmup` at their full estimate; a refusal exits 4 with every number, `--ignore-resources` overrides it. `asf-hub capacity` prints the same numbers, and the orchestrate skill asks the owner when fewer workers fit than keys.

@@ -1,6 +1,6 @@
 {
   "name": "asf-dotnet",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "language": "dotnet",
   "detect": ["*.sln", "*.slnx", "*.csproj", "global.json", "Directory.Build.props"],
   "projectMarkers": ["*.sln", "*.slnx"],

@@ -33,7 +33,7 @@ class Manifests(unittest.TestCase):
     def test_plugin_depends_on_the_core_and_declares_pyright(self):
         plugin = load_json(PY, ".claude-plugin", "plugin.json")
         self.assertEqual(plugin["name"], "asf-python")
-        self.assertEqual(plugin["version"], "0.2.1")
+        self.assertEqual(plugin["version"], "0.2.2")
         self.assertEqual(plugin["dependencies"], ["agentic-sdd-flow"])
         server = plugin["lspServers"]["python"]
         self.assertEqual(server["command"], "pyright-langserver")
@@ -44,7 +44,7 @@ class Manifests(unittest.TestCase):
         market = load_json(ROOT, ".claude-plugin", "marketplace.json")
         entry = {p["name"]: p for p in market["plugins"]}["asf-python"]
         self.assertEqual(entry["source"], "./plugins/asf-python")
-        self.assertEqual(entry["version"], "0.2.1")
+        self.assertEqual(entry["version"], "0.2.2")
 
     def test_pack_carries_every_key_the_dotnet_pack_has(self):
         pack = load_json(PY, "pack.json")
@@ -245,7 +245,7 @@ class Injection(unittest.TestCase):
         with mock.patch.object(inject, "mark_names_this_pack", return_value=None):
             code, out = self.run_mode("session")
         self.assertEqual(code, 0)
-        self.assertIn('<asf-pack name="asf-python" version="0.2.1" manifest="%s"/>'
+        self.assertIn('<asf-pack name="asf-python" version="0.2.2" manifest="%s"/>'
                       % os.path.join(PY, "pack.json"), out)
         self.assertIn('<asf-pack-pointer name="asf-python"', out)
         self.assertIn("/asf-python:py-feature", out)
