@@ -43,3 +43,8 @@ def hook_env(**extra):
 
 SWIFT_ROOT = os.path.join(REPO_ROOT, "plugins", "asf-swift")
 SWIFT_SCRIPTS = os.path.join(SWIFT_ROOT, "scripts")
+CONSOLE_ROOT = os.path.join(REPO_ROOT, "plugins", "asf-console")
+CONSOLE_SCRIPTS = os.path.join(CONSOLE_ROOT, "scripts")
+
+if CONSOLE_SCRIPTS not in sys.path:
+    sys.path.append(CONSOLE_SCRIPTS)

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Worker console: asf-console --help lists the commands.
+exec python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/asf-console.py" "$@"

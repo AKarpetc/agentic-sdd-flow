@@ -81,7 +81,8 @@ class Manifests(unittest.TestCase):
         self.assertEqual(market["name"], "agentic-sdd-flow")
         self.assertFalse(os.path.exists(os.path.join(ROOT, ".claude-plugin", "plugin.json")), "the root is a marketplace, not a plugin")
         entries = {p["name"]: p for p in market["plugins"]}
-        self.assertEqual(set(entries), {"agentic-sdd-flow", "asf-dotnet", "asf-typescript", "asf-python", "asf-swift"})
+        self.assertEqual(set(entries), {"agentic-sdd-flow", "asf-dotnet", "asf-typescript", "asf-python", "asf-swift",
+                                        "asf-console"})
         for plugin in PLUGINS:
             manifest = self.manifest(plugin)
             with self.subTest(plugin=manifest["name"]):
