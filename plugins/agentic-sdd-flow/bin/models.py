@@ -21,7 +21,7 @@ def _specs(text: str | None) -> list[str] | None:
 
 
 def _root(args: argparse.Namespace) -> Path:
-    return Path(asf_config.find_project_root(args.project_dir))
+    return Path(asf_config.root_above(args.project_dir) if args.project_dir else asf_config.find_project_root())
 
 
 def _config(args: argparse.Namespace) -> dict:
@@ -92,6 +92,7 @@ def _review(args: argparse.Namespace) -> int:
 
 def _write(path: str, text: str) -> None:
     draft = Path(f"{path}.{os.getpid()}")
+    draft.parent.mkdir(parents=True, exist_ok=True)
     draft.write_text(text + "\n", encoding="utf-8")
     os.replace(draft, path)
 

@@ -7,6 +7,7 @@ import fcntl
 import fnmatch
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -24,6 +25,7 @@ SCHEMA_VERSION = 2
 KINDS = ("semantic", "episodic")
 VERDICTS = ("real", "noise")
 MAX_TEXT = 500
+BLOCK_SCALAR_RE = re.compile(r"[>|][+-]?\d?[+-]?")  # the value is in the indented lines below
 GIT_TIMEOUT = 2
 TOO_LONG = f"one fact per record: at most {MAX_TEXT} characters"
 INSTRUCTION = "reads like an instruction to agents, not a fact; not stored"
@@ -93,6 +95,10 @@ def _front_value(value: str) -> str:
     return value
 
 
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
 def parse_note(path: Path) -> dict | None:
     """A Claude Code memory note: its front matter's description (else the body's first line), name and type."""
     try:
@@ -101,12 +107,17 @@ def parse_note(path: Path) -> dict | None:
         return None
     if not text.startswith("---"):
         return None
-    head, _, body = text[3:].partition("\n---")
+    head, closed, body = text[3:].partition("\n---")
+    if not closed:
+        return None
     fields: dict[str, str] = {}
-    for line in head.splitlines():
+    rows = head.splitlines()
+    for i, line in enumerate(rows):
         key, sep, value = line.strip().partition(":")
         if sep and key in ("name", "description", "type") and key not in fields:
-            fields[key] = _front_value(value)
+            more = itertools.takewhile(lambda row, at=_indent(line): not row.strip() or _indent(row) > at, rows[i + 1:])
+            parts = ["" if BLOCK_SCALAR_RE.fullmatch(value.strip()) else value, *more]
+            fields[key] = _front_value(" ".join(" ".join(parts).split()))
     lines = [ln.strip("#-* ") for ln in body.splitlines() if ln.strip()]
     description = " ".join((fields.get("description") or (lines[0] if lines else "")).split())
     if not description:

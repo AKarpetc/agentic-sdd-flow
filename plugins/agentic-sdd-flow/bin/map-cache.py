@@ -22,9 +22,11 @@ BEGIN, END = "<!-- repo-map:begin -->", "<!-- repo-map:end -->"
 GIT_TIMEOUT = 10
 RUN_FOLDER = ".superpowers"
 SHA_RE = re.compile(r"[0-9a-f]{40,64}")
-MANIFESTS = ("*.sln", "*.slnx", "*.*proj", "Directory.*.props", "Directory.*.targets", "global.json", "nuget.config",
-             "package.json", "pnpm-workspace.yaml", "pyproject.toml", "setup.py", "setup.cfg", "requirements*.txt",
-             "Package.swift", "project.yml", "go.mod", "Cargo.toml", "Makefile")
+# In lower case: tools take NuGet.Config and nuget.config, Makefile and makefile alike.
+MANIFESTS = ("*.sln", "*.slnx", "*.*proj", "directory.*.props", "directory.*.targets", "global.json", "nuget.config",
+             "package.json", "tsconfig.json", "pnpm-workspace.yaml", "pyproject.toml", "setup.py", "setup.cfg",
+             "requirements*.txt", "pipfile", "tox.ini", "pytest.ini", "package.swift", "project.yml", "go.mod",
+             "cargo.toml", "makefile")
 RULE_FILES = ("*/.claude/rules/*.md", "*/CLAUDE.md", "*/AGENTS.md")
 CORE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,7 +76,7 @@ def is_dirty(project: Path) -> bool:
 
 def shapes_map(path: str) -> bool:
     """True for a file whose appearance or removal changes the map: a manifest or a repository rule file."""
-    return any(fnmatch.fnmatch(posixpath.basename(path), m) for m in MANIFESTS) or \
+    return any(fnmatch.fnmatchcase(posixpath.basename(path).lower(), m) for m in MANIFESTS) or \
         any(fnmatch.fnmatch("/" + path, m) for m in RULE_FILES)
 
 

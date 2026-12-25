@@ -35,7 +35,12 @@ def find_project_root(start=None):
     env = os.environ.get("CLAUDE_PROJECT_DIR")
     if env and os.path.isdir(env):
         return os.path.abspath(env)
-    current = os.path.abspath(start or os.getcwd())
+    return root_above(start or os.getcwd())
+
+
+def root_above(folder):
+    """The project a folder the user named belongs to, whatever project the session runs in."""
+    current = os.path.abspath(folder)
     probe = current
     while True:
         if _has_marker(probe):

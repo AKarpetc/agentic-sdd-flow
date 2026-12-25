@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
-from asf_hub import acp, gate
+from asf_hub import acp, effects, gate
 
 SCRIPT = Path(_paths.CORE_SCRIPTS) / "agy-gate.py"
 
@@ -38,6 +38,15 @@ class DecisionTest(unittest.TestCase):
                      "kubectl apply -f x.yaml", "werf converge", "npm publish", "dotnet nuget push a.nupkg"):
             with self.subTest(line=line):
                 self.assertEqual(gate.decision(command(line), gate.DEFAULT_ASK)["decision"], "force_ask")
+
+    def test_the_hub_is_not_asked_about_under_either_of_its_names(self):
+        for server in ("asf-hub", "agentic-sdd-flow_asf-hub"):
+            with self.subTest(server=server):
+                call = mcp(server, "hub_post")
+                call["toolCall"]["args"]["Arguments"] = {"ref": "/home/me/.agentic-sdd-flow/hub/report.md"}
+                self.assertIsNone(gate.decision(call, gate.DEFAULT_ASK, ["/home/me/.agentic-sdd-flow/hub"]))
+                self.assertIsNone(effects.classify_agy(call["toolCall"]))
+        self.assertIsNotNone(gate.decision(mcp("other_asf-hub", "hub_post"), gate.DEFAULT_ASK))
 
     def test_git_options_before_push_are_still_asked(self):
         for line in ("git -C /w/repo push origin x", "git -c core.x=y push", "git --no-pager push",

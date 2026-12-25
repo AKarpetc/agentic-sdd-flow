@@ -174,6 +174,14 @@ class ApplyTest(HostCase):
             code = cli.main([*argv, "--project-dir", str(self.root), "--core-root", str(self.core)])
         return code, out.getvalue()
 
+    def test_the_named_folder_wins_over_the_project_of_the_session(self):
+        self.config({"packRules": ["asf-dotnet"]})
+        session = self.root / "session"
+        session.mkdir()
+        with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(session)}):
+            self.assertNotIn("not configured", self.run_cli("sync")[1])
+        self.assertEqual(list(session.iterdir()), [])
+
     def test_sync_writes_everything_and_check_then_reports_no_drift(self):
         self.config({"packRules": ["asf-dotnet"], "agents": {"plugin": "p"}})
         self.skill("good")

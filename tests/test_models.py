@@ -253,6 +253,18 @@ printf '```json\\n{{"approved": true, "findings": []}}\\n```\\n'
         am.review(NEON, self.repo, plan=plan)
         self.assertEqual((self.git("status", "--porcelain"), len(self.git("worktree", "list").splitlines())), ("", 1))
 
+    def test_a_plan_review_keeps_the_task_the_area_and_the_summary(self):
+        plan = self.tmp / "plan.md"
+        plan.write_text("p")
+        self.answers("```json\n" + json.dumps({"approved": False, "summary": "two gaps", "findings": [
+            {"id": "P1", "severity": "important", "task": 2, "area": "order", "issue": "task 2 needs task 3"}]}) + "\n```")
+        got = am.review(NEON, self.repo, plan=plan)
+        self.assertEqual((got["summary"], got["findings"][0]["task"], got["findings"][0]["area"]),
+                         ("two gaps", 2, "order"))
+        self.assertIn('"area"', self.seen.read_text())
+        self.answers("```json\n{\"approved\": true, \"findings\": []}\n```")
+        self.assertNotIn("summary", am.review(NEON, self.repo, self.base))
+
     def test_a_plan_is_read_with_its_spec(self):
         plan, spec = self.tmp / "plan.md", self.tmp / "spec.md"
         plan.write_text("p")
@@ -300,6 +312,17 @@ class CommandTest(Case):
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             cli.main(["review", "--det", "--model", NEON, "--base", "x", "--out", "y"])
 
+    def test_the_named_folder_wins_over_the_project_of_the_session(self):
+        other = self.tmp / "other"
+        (other / ".claude").mkdir(parents=True)
+        (other / ".claude" / "agentic-sdd-flow.json").write_text("{}")
+        before = self.file.read_text()
+        with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.tmp)}):
+            with redirect_stdout(io.StringIO()):
+                cli.main(["--project-dir", str(other), "set", "code", "--models", SONNET])
+        self.assertEqual(self.file.read_text(), before)
+        self.assertIn(SONNET, (other / ".claude" / "agentic-sdd-flow.json").read_text())
+
     def test_a_wrong_change_is_refused_and_the_file_stays(self):
         before = self.file.read_text()
         code, _, err = self.main("set", "code", "--models", "gemini")
@@ -340,6 +363,12 @@ class DetachTest(RepoCase):
     def tool(self, *argv: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(Path(_paths.CORE_ROOT) / "bin" / "models.py"), "--project-dir",
                                str(self.repo), *argv], capture_output=True, text=True, timeout=30)
+
+    def test_an_answer_into_a_folder_that_is_not_there_yet_is_kept(self):
+        self.answers("```json\n{\"approved\": true, \"findings\": []}\n```")
+        out = self.tmp / "new" / "a.json"
+        got = self.tool("review", "--model", NEON, "--base", self.base, "--out", str(out))
+        self.assertEqual((got.returncode, json.loads(out.read_text())["approved"]), (0, True), got.stderr)
 
     def test_a_detached_review_leaves_its_answer_in_the_file(self):
         self.answers("```json\n{\"approved\": true, \"findings\": []}\n```")

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -512,6 +513,17 @@ class TrapTest(MemoryCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout
 
+    def test_an_empty_cwd_means_the_folder_of_the_hook(self):
+        repo = self.dir / "web-shop"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
+        self.mem.add_owner("make build needs node 22", memory.scope_for(str(repo)), trigger="cmd:make build")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ASF_")}
+        out = subprocess.run([sys.executable, str(TRAP_HOOK)], input=json.dumps(
+            {"session_id": "s9", "cwd": "", "tool_name": "Bash", "tool_input": {"command": "make build"}}),
+            capture_output=True, text=True, env={**env, "ASF_MEMORY_DIR": str(self.dir)}, cwd=repo, timeout=30)
+        self.assertIn("needs node 22", out.stdout)
+
     def test_a_proposal_takes_a_command_or_path_trigger_and_refuses_another(self):
         self.assertEqual(self.mem.propose("dotnet test prints Russian under ru locale", "episodic", "seen", API,
                                           trigger="cmd:dotnet test")["state"], "queued")
@@ -695,6 +707,17 @@ class ImportClaudeTest(MemoryCase):
         self.assertIn("comments", rec["keywords"])
         self.assertEqual(rows["Synonym search for the acme catalogue is planned in three tiers"]["kind"], "episodic")
         self.assertEqual([r["text"] for r in self.mem.recall("jira comment", API)][:1], [rec["text"]])
+
+    def test_a_folded_description_is_read_whole_and_a_rule_is_no_front_matter(self):
+        note = self.dir / "folded.md"
+        for sign in (">", "|", ">-", "|-"):
+            with self.subTest(sign=sign):
+                note.write_text(f"---\nname: folded\ndescription: {sign}\n  Orders are paged\n  by cursor\n"
+                                "metadata:\n  type: project\n---\nbody\n", encoding="utf-8")
+                got = memory.parse_note(note)
+                self.assertEqual((got["text"], got["kind"]), ("Orders are paged by cursor", "episodic"))
+        note.write_text("---\nA page.\ndescription: not front matter\n", encoding="utf-8")
+        self.assertIsNone(memory.parse_note(note))
 
     def test_imported_notes_stay_out_of_the_session_block(self):
         self.mem.import_claude(self.notes())

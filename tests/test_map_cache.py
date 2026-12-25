@@ -123,6 +123,16 @@ class MapCacheTest(unittest.TestCase):
         self.commit("no web")
         self.assertEqual(self.run_cache("find")["changed"], ["web/package.json"])
 
+    def test_the_files_a_pack_is_detected_by_count_in_any_case(self):
+        cache = _paths.load_module("map_cache", str(SCRIPT))
+        packs = [json.loads(p.read_text(encoding="utf-8")) for p in Path(_paths.REPO_ROOT, "plugins").glob("*/pack.json")]
+        names = [name.replace("*", "acme") for pack in packs for name in pack["detect"]
+                 if not name.startswith("*.xc")]  # folders, not tracked files
+        for name in [*names, "NuGet.Config", "nuget.config", "makefile"]:
+            with self.subTest(name=name):
+                self.assertTrue(cache.shapes_map(f"src/{name}"))
+        self.assertFalse(cache.shapes_map("src/orders.py"))
+
     def test_a_source_with_a_non_ascii_name_is_compared(self):
         name = "src/acme/заказы.py"
         (self.repo / name).write_text("x\n", encoding="utf-8")

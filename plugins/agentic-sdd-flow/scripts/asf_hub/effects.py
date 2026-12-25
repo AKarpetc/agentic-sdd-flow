@@ -132,7 +132,7 @@ def _command(command: str, cwd: str) -> dict | None:
 
 
 def _mcp(server: str, name: str, args: dict) -> dict | None:
-    if server == gate.OWN_SERVER:
+    if server in gate.OWN_SERVERS:
         return None
     words = gate.tool_words(name)
     if not gate.is_write_tool(words, gate.DEFAULT_ASK["tools"]):

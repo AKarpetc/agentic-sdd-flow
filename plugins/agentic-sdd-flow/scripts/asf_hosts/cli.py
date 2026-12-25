@@ -12,11 +12,15 @@ from . import antigravity
 CORE_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _root(args: argparse.Namespace) -> Path:
+    return Path(asf_config.root_above(args.project_dir) if args.project_dir else asf_config.find_project_root())
+
+
 def _plan(args: argparse.Namespace) -> antigravity.Plan:
     core = Path(args.core_root) if args.core_root else CORE_ROOT
     if args.global_:
         return antigravity.plan_global(core)
-    root = Path(asf_config.find_project_root(args.project_dir))
+    root = _root(args)
     return antigravity.plan(root, Path(args.core_root) if args.core_root else CORE_ROOT)
 
 
@@ -29,7 +33,7 @@ def _report(plan: antigravity.Plan) -> None:
 
 def _sync(args: argparse.Namespace) -> int:
     if args.fix and not args.global_:
-        root = Path(asf_config.find_project_root(args.project_dir))
+        root = _root(args)
         for path in antigravity.fix_rules(root):
             print(f"fixed: {antigravity.shown_path(path, root)} now has trigger: always_on")
     plan = _plan(args)

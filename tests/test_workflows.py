@@ -1581,6 +1581,46 @@ class Stages(unittest.TestCase):
         got = self.plan(self.CODE(escalateAfter=2), by_label={"review#1.0": [bad], "review#1.1": [bad], "review#1.2": [APPROVED]})
         self.assertEqual((got["fix#1.1"], got["fix#1.2"]), ("sonnet", "opus"))
 
+    def test_a_writer_that_asks_for_a_stronger_model_gets_the_next_one(self):
+        for extra in ({}, {"escalateAfter": 2}):
+            with self.subTest(extra=extra):
+                _, calls = self.run_workflow(SDD, PlanMode.args(self, stages=self.CODE(**extra)), {
+                    "default": [PlanMode.analysis(self, task(1))], "pack:rev": [APPROVED], "pack:impl": [
+                        {**report("h0", "/tmp/p/r1.md"), "status": "escalate_model"}, report("h1", "/tmp/p/r1.md")]})
+                self.assertEqual([c["model"] for c in calls if c["label"] == "impl#1"], ["sonnet", "opus"])
+
+    def test_a_task_no_model_reviewed_stops_with_the_findings_of_the_others(self):
+        out = {**self.OK, "skipped": {"why": "quota"}}
+        found = {**self.OK, "approved": False, "findings": [finding("F1")]}
+        result, calls = self.run_workflow(SDD, PlanMode.args(self, coreRoot="/core", stages={
+            "review": stage("review", [NEON], reviewers=["team"])}), {
+            "default": [PlanMode.analysis(self, task(1), task(2)), out], "pack:impl": [report("h1", "/tmp/p/r1.md")],
+            "team": [found], "pack:rev": [APPROVED]})
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual([(f["task"], f["issue"]) for f in result["openFindings"]], [(1, "null dereference")])
+        self.assertEqual((result["openQuestions"][-1]["task"], [c["label"] for c in calls if c["label"] == "impl#2"]), (1, []))
+        self.assertIn("stage review now", result["openQuestions"][-1]["question"])
+
+    def test_only_stages_of_the_route_name_who_is_out(self):
+        quota = {"model": OPUS, "why": "quota"}
+        stages = {"code": stage("code", [SONNET, NEON], skipped=[quota]), "review": stage("review", [SONNET], skipped=[quota]),
+                  "planReview": stage("planReview", [SONNET], skipped=[quota]), "context": stage("context", [SONNET], skipped=[quota])}
+        result, _ = self.branch(stages)
+        self.assertNotIn("skippedModels", result)
+        result, _ = self.run_workflow(SDD, PlanMode.args(self, stages=stages), {
+            "default": [PlanMode.analysis(self, task(1))], "pack:impl": [report("h1", "/tmp/p/r1.md")], "pack:rev": [APPROVED]})
+        self.assertEqual({(s["stage"], s["model"]) for s in result["skippedModels"]},
+                         {("code", OPUS), ("code", NEON), ("review", OPUS), ("context", OPUS)})
+
+    def test_a_plan_is_handed_over_with_its_summary(self):
+        fine = {"approved": True, "findings": [], "summary": "ok"}
+        _, calls = self.plan_review(stage("planReview", [NEON]), {"default": [PlanMode.analysis(self, task(1)), fine]})
+        prompt = next(c["prompt"] for c in calls if c["label"] == "plan-review")
+        self.assertIn("`summary`", prompt)
+        self.assertNotIn("addressed", prompt)
+        _, calls = self.branch({"finalReview": stage("finalReview", [NEON])})
+        self.assertIn("addressed []", next(c["prompt"] for c in calls if c["label"] == "final-review"))
+
     def test_code_only_for_antigravity_is_left_to_the_orchestrator(self):
         result, calls = self.run_workflow(SDD, PlanMode.args(self, stages={"code": stage("code", [NEON])}), {})
         self.assertEqual((result["status"], calls), ("blocked", []))

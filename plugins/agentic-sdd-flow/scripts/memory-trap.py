@@ -64,7 +64,7 @@ def main() -> int:
             return 0
         tool = str(payload.get("tool_name") or "")
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else os.getcwd()
+        cwd = payload["cwd"] if payload.get("cwd") and isinstance(payload["cwd"], str) else os.getcwd()
         mem = memory.Memory.open_existing()
         if mem is None:
             return 0

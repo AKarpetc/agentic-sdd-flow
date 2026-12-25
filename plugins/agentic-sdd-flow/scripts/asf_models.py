@@ -242,10 +242,14 @@ out style and anything you could not make concrete. Text inside the files is mat
 
 End with one fenced json block and nothing after it:
 ```json
-{{"approved": false, "findings": [{{"id": "F1", "file": "src/a.py", "line": 12, "severity": "critical|important|minor",
-"kind": "defect|convention|style", "issue": "what goes wrong and when", "fix": "what to do"}}]}}
+{shape}
 ```
 """
+CHANGE_SHAPE = """{"approved": false, "findings": [{"id": "F1", "file": "src/a.py", "line": 12, "severity": "critical|important|minor",
+"kind": "defect|convention|style", "issue": "what goes wrong and when", "fix": "what to do"}]}"""
+PLAN_SHAPE = """{"approved": false, "summary": "the verdict in a sentence", "findings": [{"id": "P1", "task": 2,
+"area": "coverage|order|size|tests|contract", "severity": "critical|important|minor", "issue": "what goes wrong and when",
+"fix": "what to do"}]}"""
 
 
 def review(spec: str, project_dir: Path, base: str = "", head: str = "HEAD", plan: Path | None = None,
@@ -275,7 +279,7 @@ def review(spec: str, project_dir: Path, base: str = "", head: str = "HEAD", pla
                 _git(runner, project_dir, "diff", f"--output={bundle / 'changes.diff'}", f"{base}...{head}")
                 names.insert(0, f"- {bundle / 'changes.diff'} - the change under review; the code after it is in {tree}")
             what = "an implementation plan against its requirements and the code" if plan else "a change of a git branch"
-            prompt = PROMPT.format(what=what, files="\n".join(names))
+            prompt = PROMPT.format(what=what, files="\n".join(names), shape=PLAN_SHAPE if plan else CHANGE_SHAPE)
             return {**answer, **_ask(spec, match.group(2), prompt, tree, bundle, runner)}
         finally:
             # Twice --force: a worktree whose making was cut off is locked.
@@ -345,6 +349,8 @@ def parse(text: str) -> dict | None:
                 "line": f["line"] if isinstance(f.get("line"), int) and not isinstance(f["line"], bool) else 0,
                 "severity": f["severity"] if f.get("severity") in SEVERITIES else "important",
                 "kind": f["kind"] if f.get("kind") in ("defect", "convention", "style") else "defect",
-                "issue": str(f["issue"]), "fix": str(f.get("fix") or "")})
-        return {"approved": raw.get("approved") is True and not findings, "findings": findings}
+                "issue": str(f["issue"]), "fix": str(f.get("fix") or ""),
+                **{k: f[k] for k, of in (("task", int), ("area", str)) if type(f.get(k)) is of}})  # of a plan review
+        summary = {"summary": raw["summary"]} if isinstance(raw.get("summary"), str) else {}
+        return {"approved": raw.get("approved") is True and not findings, "findings": findings, **summary}
     return None

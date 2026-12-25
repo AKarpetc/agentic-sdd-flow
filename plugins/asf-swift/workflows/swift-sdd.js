@@ -320,11 +320,11 @@ const codeSpecs = codeStage ? [...codeStage.run, ...(codeStage.fallback || [])] 
 const writers = codeSpecs.filter(claudeModel)
 // The model that writes a task: the first of the stage, the `risky` one on a risk path, the next one after every
 // `escalateAfter` failures (red tests, a review that found something, an agent that asked for a stronger model).
-const writerSpec = (files = [], failures = 0, silent = 0) => {
+const writerSpec = (files = [], failures = 0, passed = 0) => {
   const ladder = codeStage.risky && claudeModel(codeStage.risky) && files.some(riskyPath)
     ? (writers.includes(codeStage.risky) ? writers.slice(writers.indexOf(codeStage.risky)) : [codeStage.risky]) : writers
   const step = codeStage.escalateAfter ? Math.floor(failures / codeStage.escalateAfter) : 0
-  return ladder[Math.min(step + silent, ladder.length - 1)]
+  return ladder[Math.min(step + passed, ladder.length - 1)]
 }
 const writerModel = (role, ...at) => (!writers.length || modelArgs[role] ? modelOf(role) : asModel(writerSpec(...at)))
 // A minor finding or a convention/style one is a narrow lookup; a serious defect gets the session model.
@@ -336,15 +336,15 @@ if (missingRoles.length) {
   return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Roles missing: ${missingRoles.join(', ')} — pass args.roles from bin/resolve.py or run the language pack's alias workflow`], finalVerdict: null, range: stopRange(resumeArgs.head), ...runState('') }
 }
 
-for (const [stage, entry] of Object.entries(stageArgs)) {
-  if (stageOf(stage)) for (const s of entry.skipped || []) noteSkip(stage, s.model, s.why, s.until)
+const neededStages = [...(reviewOnly ? [] : ['code', ...(skipPlanReview ? [] : ['planReview']), ...(light ? [] : ['review'])]), 'finalReview']
+for (const stage of [...neededStages, ...(reviewOnly ? [] : ['context'])]) {
+  if (stageOf(stage)) for (const s of stageOf(stage).skipped || []) noteSkip(stage, s.model, s.why, s.until)
 }
-for (const spec of codeSpecs) if (!claudeModel(spec)) noteSkip('code', spec, 'writes code only as a worker of the orchestrator')
+for (const spec of neededStages.includes('code') ? codeSpecs : []) if (!claudeModel(spec)) noteSkip('code', spec, 'writes code only as a worker of the orchestrator')
 const nobodyFor = (name) => {
   const why = skippedModels.filter(s => s.stage === name).map(s => `${s.model}: ${s.why}${s.until ? ` until ${s.until}` : ''}`).join('; ')
   return { task: 0, question: `Nobody can work on the stage ${name} now (${why}). Which model takes it?` }
 }
-const neededStages = [...(reviewOnly ? [] : ['code', ...(skipPlanReview ? [] : ['planReview']), ...(light ? [] : ['review'])]), 'finalReview']
 const emptyStages = neededStages.filter(name => stageOf(name) && (!stageOf(name).run.length || (name === 'code' && !writers.length)))
 if (emptyStages.length) {
   log(`nobody can work on: ${emptyStages.join(', ')}`)
@@ -417,7 +417,7 @@ const askAgy = async (stage, model, what, label, schema) => {
     `Hand over the review another model makes. Review nothing yourself and run only these two commands, in Bash:
      1. ${command} --project-dir ${sq(what.dir || projectDir)} review --detach --model ${sq(model)} ${what.plan ? `--plan ${sq(what.plan)}` : `--base ${sq(what.base)} --head ${sq(what.head)}`} ${[spec, what.brief, coreRoot && `${coreRoot}/rules/CORE-CONTRACT.md`, workflowArgs.packRoot && `${workflowArgs.packRoot}/rules/RULES-CONTRACT.md`].filter(Boolean).map(f => `--context ${sq(f)}`).join(' ')} --out ${sq(out)}
      2. ${command} wait ${sq(out)} (Bash timeout 600000). Exit code 4 means that it is not ready: run it again, up to four times.
-     Return the \`approved\` and \`findings\` it prints unchanged, with addressed []. When \`status\` is skipped or failed, or the file never came, return approved true, no findings and \`skipped\` with its \`why\` and \`until\`. When it says \`unparsed\`, turn its \`text\` into findings and add none of your own.`,
+     Return the \`approved\`${what.plan ? ', `summary`' : ''} and \`findings\` it prints unchanged${what.plan ? '' : ', with addressed []'}. When \`status\` is skipped or failed, or the file never came, return approved true, no findings${what.plan ? ', an empty `summary`' : ''} and \`skipped\` with its \`why\` and \`until\`. When it says \`unparsed\`, turn its \`text\` into findings and add none of your own.`,
     { schema: { ...schema, properties: { ...schema.properties, skipped: SKIPPED } }, label, model: 'haiku', effort: 'low' })
   if (answer && !answer.skipped) return answer
   if (answer) noteSkip(stage, model, answer.skipped.why, answer.skipped.until)
@@ -459,7 +459,7 @@ const review = async (stage, prompt, opts, what) => {
   if (what.scoped) return ask(AGENT.reviewer, [...entry.run, ...(entry.fallback || [])].find(claudeModel) || '', opts.label)
   const agents = [...new Set([...EXTRA_REVIEWERS, ...(entry.reviewers || [])])]
   const { verdict, claude, parked } = await gather(stage, entry, AGENT.reviewer, agents, opts.label, ask)
-  if (parked && parked.length) rulings.push({ stage: stage === 'finalReview' ? 'final' : 'review', status: 'unstable', parked })
+  if (parked && parked.length) rulings.push({ ...(what.task ? { task: what.task } : {}), stage: stage === 'finalReview' ? 'final' : 'review', status: 'unstable', parked })
   return verdict && !claude && what.facts ? what.facts(verdict) : verdict
 }
 // Another model does not see the gate gaps and does not run the trace: without a Claude reviewer both are added here.
@@ -664,7 +664,7 @@ async function runTask(t, ctx) {
   }
 
   let failures = 0
-  let silent = 0
+  let passed = 0 // models left behind: silent ones, and one that asked for a stronger
   if (t.kind === 'code') {
     phase('Implement')
     // Until a report comes back the worktree may not exist, so the retry after a silent agent sets it up again.
@@ -682,11 +682,11 @@ async function runTask(t, ctx) {
          If the brief asserts a behaviour that the code, its tests, CI, an ADR, a doc or a consumer note contradicts, do not pick a side: stop before changing that behaviour, return status needs_context with the contradiction in \`contradictions\` (claim, observed with file:line, sources you saw) — the workflow reconciles it.
          ${answers[t.id] ? 'Answers to your earlier open questions: ' + JSON.stringify(answers[t.id]) : ''}
          ${previous && previous.status === 'escalate_model' ? 'A prior run returned escalate_model; this run has higher effort — read the report file first.' : ''}`,
-        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, silent), schema: REPORT, label: `impl#${t.id}`, effort: previous && previous.status === 'escalate_model' ? 'high' : undefined })
-      if (r && r.status === 'escalate_model' && attempt === 0) { log(`task ${t.id}: escalate_model → retry with effort high`); previous = r; failures += (codeStage && codeStage.escalateAfter) || 1; continue }
-      if (!r && writers.length && !modelArgs.implementer && writerSpec(t.files, failures, silent) !== writerSpec(t.files, failures, silent + 1)) {
-        noteSkip('code', writerSpec(t.files, failures, silent), 'gave no answer')
-        silent += 1
+        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, passed), schema: REPORT, label: `impl#${t.id}`, effort: previous && previous.status === 'escalate_model' ? 'high' : undefined })
+      if (r && r.status === 'escalate_model' && attempt === 0) { log(`task ${t.id}: escalate_model → retry with effort high`); previous = r; passed += 1; continue }
+      if (!r && writers.length && !modelArgs.implementer && writerSpec(t.files, failures, passed) !== writerSpec(t.files, failures, passed + 1)) {
+        noteSkip('code', writerSpec(t.files, failures, passed), 'gave no answer')
+        passed += 1
       }
       report = r
     }
@@ -726,7 +726,7 @@ async function runTask(t, ctx) {
          Evidence: ${JSON.stringify(rulingsForTask.map(r => ({ verdict: r.verdict, rationale: r.rationale, action: r.action })))}
          ${TDD}
          ${commitRule}`,
-        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, silent), schema: REPORT, label: `impl#${t.id}.reconciled` })
+        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, passed), schema: REPORT, label: `impl#${t.id}.reconciled` })
       if (redo) { report = { ...redo, red: redo.red || report.red, commits: [...(report.commits || []), ...(redo.commits || [])], contradictions: [] } }
     }
     if (!report || report.status === 'blocked' || report.status === 'needs_context' || report.status === 'escalate_model') {
@@ -783,7 +783,7 @@ async function runTask(t, ctx) {
          Repair after diagnosis. Root cause: ${diagnosis.rootCause}. Fix brief: ${diagnosis.fixBrief}. Files: ${diagnosis.files.join(', ')}. Verify with: ${diagnosis.verification}${diagnosis.reproduction ? ' (reproduction test: ' + diagnosis.reproduction + ' — keep it, it must pass)' : ''}.
          ${code ? "Run the task's tests after the repair and report the run as `green` ({ test, output, passed })." : ''}
          Commit as "${taskKey}: Fix ${t.title} after diagnosis". ${commitRule}`,
-        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, silent), schema: REPORT, label: `repair#${t.id}` })
+        { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, passed), schema: REPORT, label: `repair#${t.id}` })
       if (repair && repair.commits) report.commits.push(...repair.commits)
       if (repair && repair.headSha) head = repair.headSha
       if (code) {
@@ -792,7 +792,7 @@ async function runTask(t, ctx) {
       } else {
         phase('Tests')
         tests = await agent(testsPrompt(`A diagnosis-driven repair was just committed (${diagnosis.fixBrief}); re-run the suite and fill remaining gaps.`),
-          { agentType: AGENT.tests, ...writerModel('tests', t.files, failures, silent), schema: TESTS_DONE, label: `tests#${t.id}.retry` })
+          { agentType: AGENT.tests, ...writerModel('tests', t.files, failures, passed), schema: TESTS_DONE, label: `tests#${t.id}.retry` })
         head = (tests && tests.headSha) || head
         testsGreen = Boolean(tests && tests.status === 'done')
       }
@@ -840,9 +840,13 @@ async function runTask(t, ctx) {
         ? `This is a scoped re-review of a fix round. Prior findings:\n${feedback.map(describe).join('\n')}\nFirst verdict each prior finding as addressed true/false, then review only the fix diff.`
         : `Review against the brief ${t.briefPath}. ${tddEvidence}`, Boolean(round), dir),
       { schema: VERDICT, label: `review#${t.id}.${round}`, effort: (round || cheapRound0) ? 'low' : undefined, ...modelOf('reviewer') },
-      { dir, base: taskBase, head, brief: t.briefPath, scoped: Boolean(round) })
+      { task: t.id, dir, base: taskBase, head, brief: t.briefPath, scoped: Boolean(round) })
     if (!verdict) {
       rulings.push({ task: t.id, stage: 'review', status: 'no_verdict', round })
+      if (!round && stageOf('review') && !modelArgs.reviewer) {
+        openQuestions.push({ ...nobodyFor('review'), task: t.id })
+        return settle(true, report.reportPath)
+      }
       log(`task ${t.id}: reviewer returned nothing, treating as unstable`)
       rulings.push({ task: t.id, status: 'unstable', parked: feedback })
       break
@@ -919,7 +923,7 @@ async function runTask(t, ctx) {
        For a defect, first write a failing test that reproduces it, then fix it, and report both runs as \`red\` and \`green\`.
        Re-run the tests that cover the changed files. Commit as "${taskKey}: Address review findings for ${t.title}". ${commitRule}
        ${escalate ? 'Previous rounds did not close these findings; read what was tried in the report and take a different approach.' : ''}`,
-      { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, silent), schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
+      { agentType: AGENT.implementer, ...writerModel('implementer', t.files, failures, passed), schema: REPORT, label: `fix#${t.id}.${rounds}`, effort: escalate ? 'high' : undefined })
     if (!fix || (fix.status !== 'done' && fix.status !== 'done_with_concerns')) {
       rulings.push({ task: t.id, stage: 'fix', status: fix ? fix.status : 'no_report', concerns: fix ? fix.concerns : '' })
       openQuestions.push(...askAbout(t.id, fix))

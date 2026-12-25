@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-OWN_SERVER = "asf-hub"
+OWN_SERVERS = ("asf-hub", "agentic-sdd-flow_asf-hub")  # agy names a plugin's server <plugin>_<server>
 
 
 VALUE = r"""(?:"[^"]*"|'[^']*'|\S+)"""
@@ -132,7 +132,7 @@ def decision(payload: dict, ask: dict, protected: list[str] | None = None, home:
     args = call.get("args")
     if not isinstance(args, dict):
         args = {}
-    if protected and not (call.get("name") == "call_mcp_tool" and args.get("ServerName") == OWN_SERVER):
+    if protected and not (call.get("name") == "call_mcp_tool" and args.get("ServerName") in OWN_SERVERS):
         text = "\n".join(_path_like(call, args))
         hit = next((p for p in _spellings(protected, home)
                     if p and re.search(re.escape(p) + r"(?=$|[/\s'\"`;)|&>])", text, re.M)), None)
@@ -141,7 +141,7 @@ def decision(payload: dict, ask: dict, protected: list[str] | None = None, home:
     if call.get("name") == "run_command":
         found = _search(ask["commands"], str(args.get("CommandLine") or ""))
         what = found.group(0) if found else ""
-    elif call.get("name") == "call_mcp_tool" and args.get("ServerName") != OWN_SERVER:
+    elif call.get("name") == "call_mcp_tool" and args.get("ServerName") not in OWN_SERVERS:
         target = f"{args.get('ServerName') or '?'} {args.get('ToolName') or '?'}"
         words = tool_words(str(args.get("ToolName") or ""))
         found = _search(ask["tools"], words) if is_write_tool(words, ask["tools"]) else None
