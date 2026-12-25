@@ -211,6 +211,33 @@ class ReviewTest(RepoCase):
         self.answers("```json\n" + json.dumps({"approved": True, "findings": [{"description": "loses data"}]}) + "\n```")
         self.assertIn("loses data", am.review(NEON, self.repo, self.base)["text"])
 
+    def refuses_tools(self, times: int) -> Path:
+        """agy whose MCP tools the model refuses for the first `times` calls; the file counts them."""
+        calls = self.tmp / "calls"
+        self.agy.write_text(f"""#!/bin/sh
+echo x >> {calls}
+if [ $(wc -l < {calls}) -le {times} ]; then
+  echo 'AGY_ERROR: {{"short_error":"INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[187].parameters.properties[items].items: missing field."}}'
+  exit 1
+fi
+printf '```json\\n{{"approved": true, "findings": []}}\\n```\\n'
+""")
+        self.agy.chmod(0o755)
+        return calls
+
+    def test_a_review_refused_for_the_schema_of_an_mcp_tool_is_asked_again(self):
+        calls = self.refuses_tools(2)
+        got = am.review(NEON, self.repo, self.base)
+        self.assertEqual((got["status"], got["approved"]), ("ok", True))
+        self.assertEqual(len(calls.read_text().splitlines()), 3)
+
+    def test_a_schema_refused_every_time_fails_and_names_the_cause(self):
+        calls = self.refuses_tools(99)
+        got = am.review(NEON, self.repo, self.base)
+        self.assertEqual(got["status"], "failed")
+        self.assertIn("agy mcp disable", got["why"])
+        self.assertEqual(len(calls.read_text().splitlines()), am.TOOL_TRIES)
+
     def test_a_change_in_another_encoding_is_reviewed(self):
         (self.repo / "l.txt").write_bytes(b"caf\xe9\n")
         self.git("add", ".")

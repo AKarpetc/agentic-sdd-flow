@@ -21,6 +21,8 @@ RESET_RE = re.compile(r"[Rr]esets in ((?:\d+[dhms])+)")
 QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|quota reached|limit (?:reached|exceeded)|too many requests", re.IGNORECASE)
 SIGN_IN_RE = re.compile(r"not (?:logged|signed) in|please (?:log|sign) in|authentication required|UNAUTHENTICATED",
                         re.IGNORECASE)
+TOOL_SCHEMA_RE = re.compile(r"INVALID_ARGUMENT.*function_declarations\[", re.DOTALL)
+TOOL_TRIES = 4  # agy sends the MCP tools it has loaded by then, so the next try may go without the refused one
 UNKNOWN_RESET = timedelta(hours=1)
 REVIEW_SECONDS = 1500
 SHORT_ANSWER = 400  # the length of a complaint of the tool
@@ -290,6 +292,16 @@ def _git(runner: Runner, folder: Path, *argv: str) -> str:
 
 
 def _ask(spec: str, model: str, prompt: str, tree: Path, bundle: Path, runner: Runner) -> dict:
+    """The answer of agy, asked again while the model refuses the schema of an MCP tool."""
+    for _ in range(TOOL_TRIES):
+        got = _ask_once(spec, model, prompt, tree, bundle, runner)
+        if got.get("status") != "failed" or not TOOL_SCHEMA_RE.search(got["why"]):
+            return got
+    return {"status": "failed", "why": "the model refuses the schema of a tool of an MCP server of agy: find the "
+                                       f"server with `agy mcp list`, then `agy mcp disable` it; {got['why']}"[:500]}
+
+
+def _ask_once(spec: str, model: str, prompt: str, tree: Path, bundle: Path, runner: Runner) -> dict:
     argv = [agy_command() or "agy", "-p", prompt, "--model", model, "--mode", "plan", "--sandbox", "--add-dir", str(bundle)]
     try:
         out = runner(argv, cwd=str(tree), capture_output=True, text=True, errors="replace", timeout=REVIEW_SECONDS,
