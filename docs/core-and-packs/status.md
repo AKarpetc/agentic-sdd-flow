@@ -130,6 +130,7 @@ Known gaps:
 - An `sdd` run stops when no configured model reviews a task, and a writer that asks for a stronger model gets the next one of the stage.
 - `models.py` and `asf-hosts` work on the project named by `--project-dir`, whatever project the session runs in.
 - `asf-console` finds workers launched by hand on other machines under the names `team` prints, hears a hub that was made anew there and keeps `--base` for projects this machine has no clone of.
+- **Upgrade note:** restart open sessions after the update: until then the bot does not hear of the questions open in them.
 
 ## Done (2026-12-24, late night) — core 0.15.0, asf-console 0.3.0, asf-dotnet 0.5.3, asf-typescript/asf-swift/asf-python 0.2.3
 

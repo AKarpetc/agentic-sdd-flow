@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 import urllib.request
@@ -357,13 +358,25 @@ class Bot:
         if last is None:
             self._set("asked", str(self.hub.db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]))
             return
-        rows = self.hub.db.execute("SELECT id, sender, project, kind, text FROM messages WHERE id > ? AND recipient = ? "
+        rows = self.hub.db.execute("SELECT id, sender, project, kind, text, ref FROM messages WHERE id > ? AND recipient = ? "
                                    "ORDER BY id", (int(last), OWNER)).fetchall()
         for m in rows:
             if m["kind"] in ASKED_KINDS and (not keep or m["project"] in keep or not m["project"]):
-                worker = self.hub.db.execute("SELECT 1 FROM runs WHERE name = ? LIMIT 1", (m["sender"],)).fetchone()
-                self.send(f"❓ {m['sender']}: {m['text']}" + (f"\n/tell {m['sender']} <answer>" if worker else ""))
+                text = self._question(m)
+                if text:
+                    self.send(f"❓ {m['sender']}: {text}")
             self._set("asked", str(m["id"]))
+
+    def _question(self, m: sqlite3.Row) -> str:
+        """The question with the way to answer it; empty for a permission request, which comes with its buttons."""
+        if m["ref"].startswith("perm:"):
+            number = m["ref"].partition(":")[2]
+            if self.hub.db.execute("SELECT 1 FROM permissions WHERE id = ? AND worker = ?", (number, m["sender"])).fetchone():
+                return ""
+            # Another machine's request: its number means nothing to the commands of this one.
+            return m["text"].partition(" — answer: ")[0] + " — answer it on the machine it runs on"
+        worker = self.hub.db.execute("SELECT 1 FROM runs WHERE name = ? LIMIT 1", (m["sender"],)).fetchone()
+        return m["text"] + (f"\n/tell {m['sender']} <answer>" if worker else "")
 
     def _notify_open_questions(self, keep: set[str]) -> None:
         first = self._get("init") is None

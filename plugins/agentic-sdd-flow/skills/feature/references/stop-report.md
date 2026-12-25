@@ -80,7 +80,7 @@ session and the finish time of its newest record so the reader can tell.
 |---|---|---|
 | `done` | runs `superpowers:finishing-a-development-branch` (merge, push and PR declined), offers the extensions; ends with the branch and "not pushed" | — |
 | `blocked` | each of `openQuestions` with its task and its ruling from `rulings` | `T<id>: <answer>` |
-| `blocked` with `skippedModels` and task 0 | the stage nobody can work on, who is out and until when | `<stage>: <model>` → `stages` from `bin/models.py resolve <stage> --use <model>`, or `wait` → `--resume` after that time |
+| `blocked` with a question "Nobody can work on the stage …", of any task | the stage nobody can work on, who is out and until when | `<stage>: <model>` → `stages` from `bin/models.py resolve <stage> --use <model>`, or `wait` → `--resume` after that time |
 | `blocked`, ruling `no_ac_ids` | the spec has no `AC-` ids | `number them` or `no AC` |
 | `blocked`, ruling `missing_commits` | the approved task whose commits left the branch | `restored` or `redo T<id>` |
 | `contradiction` | per entry of `reconciled`: `claim`, `observed`, `verdict`, `confidence`, `evidence`, `staleSources`, `questions` | `T<id>: brief` or `T<id>: code` |

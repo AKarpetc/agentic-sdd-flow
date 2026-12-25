@@ -12,6 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ LAUNCH_SECONDS = 300
 GIT_TIMEOUT = 120
 BUSY_PAUSE, QUIET_PAUSE = 3.0, 15.0
 MAX_NAME = 64
+CLOCKS_APART = 120  # seconds the clocks of two machines may differ
 KNOWN_BY = 200  # characters by which a copy already made is recognised
 
 
@@ -93,14 +95,18 @@ class Mirror:
                 after = self.store.cursor(self.host.name, "in")
                 got = self.remote.sync(after=after, names=tracked)
                 self._follow(hub, got["workers"], tracked, began)
+                since = self.store.cursor(self.host.name, "since") or 0
                 for message in got["messages"]:
                     with self._apart(f"message #{message['id']}"):
-                        self._bring(hub, message)
+                        if datetime.fromisoformat(message["at"]).timestamp() >= since:
+                            self._bring(hub, message)
                     self.store.set_cursor(self.host.name, "in", message["id"])
                 anew = got["cursor"] < (after or 0)
                 if anew:  # that hub counts from one again, or came back from a backup: _copy knows what it has carried
                     self.store.forget_copies(self.host.name, 0)
+                    self.store.set_cursor(self.host.name, "since", self.store.cursor(self.host.name, "heard") or 0)
                 self.store.set_cursor(self.host.name, "in", 0 if anew else got["cursor"])
+                self.store.set_cursor(self.host.name, "heard", int(began) - CLOCKS_APART)
                 self._deliver()
                 self._send(hub)
             finally:

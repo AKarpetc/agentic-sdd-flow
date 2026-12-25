@@ -66,12 +66,20 @@ class _Count:
         content = message.get("content")
         if isinstance(message.get("usage"), dict):
             self.messages[str(message.get("id") or line_id)] = (subagent, str(message.get("model")), message["usage"])
-        if isinstance(content, str) and entry.get("type") == "user" and not entry.get("isMeta") and not subagent:
-            self.plain["prompts"] += 1
+        if entry.get("type") == "user" and not subagent:
+            self._prompt(entry)
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict):
                 self._block(block)
         self._system(entry)
+
+    def _prompt(self, entry: dict) -> None:
+        """What a person wrote, apart from prompts of `claude -p`; notifications and summaries are neither."""
+        origin = entry.get("origin") if isinstance(entry.get("origin"), dict) else {}
+        if origin.get("kind") == "human" or (not origin and entry.get("promptSource") == "typed"):
+            self.plain["prompts"] += 1
+        elif not origin and entry.get("promptSource") == "sdk":
+            self.plain["scripted"] += 1
 
     def _block(self, block: dict) -> None:
         kind, args = block.get("type"), block.get("input") if isinstance(block.get("input"), dict) else {}
@@ -138,7 +146,8 @@ def collect(root: Path, since: datetime, until: datetime) -> dict:
         sessions += seen and not subagent
     plain = count.plain
     return {"since": since.isoformat(), "until": until.isoformat(), "days": round((until - since).total_seconds() / 86400, 2),
-            "sessions": sessions, "prompts": plain["prompts"], "interrupts": plain["interrupts"],
+            "sessions": sessions, "prompts": plain["prompts"], "scripted": plain["scripted"],
+            "interrupts": plain["interrupts"],
             "compactions": {"auto": plain["auto"], "manual": plain["manual"],
                             "medianTokens": int(statistics.median(count.compacted)) if count.compacted else 0},
             "errors": plain["errors"], "denied": plain["denied"], "topErrors": [list(p) for p in count.errors.most_common(TOP)],
@@ -148,8 +157,8 @@ def collect(root: Path, since: datetime, until: datetime) -> dict:
 
 def lines(data: dict) -> list[str]:
     c, cost = data["compactions"], data["cost"]
-    out = [f"{data['since'][:10]} … {data['until'][:10]}: sessions {data['sessions']}, prompts {data['prompts']}, "
-           f"interrupts {data['interrupts']}",
+    out = [f"{data['since'][:10]} … {data['until'][:10]}: sessions {data['sessions']}, prompts {data['prompts']} "
+           f"(and {data['scripted']} of claude -p), interrupts {data['interrupts']}",
            f"compactions: {c['auto']} auto, {c['manual']} manual, median {c['medianTokens']} tokens before",
            f"cost: sessions ${cost['sessions']}, subagents ${cost['subagents']}"
            + (f"; no price for {', '.join(cost['unpriced'])}" if cost["unpriced"] else ""),

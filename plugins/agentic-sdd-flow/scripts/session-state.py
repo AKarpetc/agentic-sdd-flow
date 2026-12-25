@@ -102,9 +102,11 @@ def record(payload: dict) -> None:
             return  # a dispatched worker reports done itself; its supervisor handles an exit without it
         hub = Hub(busy_timeout=BUSY_TIMEOUT)
         try:
-            current = (hub.session(name) or {}).get("state")
-            if current == "done" and event not in LEAVE_DONE:
+            current = hub.session(name) or {}
+            if current.get("state") == "done" and event not in LEAVE_DONE:
                 return
+            if status is None and str(current.get("status") or "").startswith(ASKS):
+                status = ""  # answered: the words must not come back with a later state
             hub.join(name, "claude", project=project)
             hub.set_status(name, state=state, status=status)
         finally:

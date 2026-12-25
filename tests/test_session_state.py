@@ -75,6 +75,19 @@ class HookBindingTest(unittest.TestCase):
 
 
 class HookRunTest(unittest.TestCase):
+    def test_an_answered_question_leaves_no_words_behind(self):
+        env = {"ASF_HUB_SESSION": "w1"}
+        for answered in ("PostToolUse", "UserPromptSubmit", "Stop"):
+            with self.subTest(answered=answered):
+                self.run_hook(event("Notification", notification_type="permission_prompt", message="May I?"), env)
+                self.run_hook(event(answered), env)
+                hub = Hub(self.hub_dir / "hub.db")
+                self.addCleanup(hub.close)
+                self.assertEqual(hub.session("w1")["status"], "")
+                hub.set_status("w1", status="on the tests")
+                self.run_hook(event("Notification", notification_type="auth_success", message="ok"), env)
+                self.assertEqual(hub.session("w1")["status"], "on the tests")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -25,6 +25,11 @@ def usage(message_id: str, when: str, output: int, model: str = "claude-opus-5-6
         "id": message_id, "model": model, "content": content or [], "usage": {"input_tokens": 0, "output_tokens": output}}}
 
 
+def prompts(count: int, **ago) -> list[dict]:
+    return [{"type": "user", "timestamp": at(**(ago or {"hours": 1})), "origin": {"kind": "human"}, "promptSource": "typed",
+             "message": {"content": "do it"}} for _ in range(count)]
+
+
 def result(text: str, when: str) -> dict:
     return {"type": "user", "timestamp": when, "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": text}]}}
@@ -47,19 +52,23 @@ class SessionReportTest(unittest.TestCase):
 
     def test_prompts_interrupts_and_compactions_are_counted(self):
         self.write("s1.jsonl",
-                   {"type": "user", "timestamp": at(hours=3), "message": {"content": "do it"}},
+                   *prompts(2), {**prompts(1)[0], "message": {"content": [{"type": "text", "text": "with a picture"}]}},
+                   {"type": "user", "timestamp": at(hours=3), "promptSource": "sdk", "message": {"content": "claude -p"}},
                    {"type": "user", "timestamp": at(hours=3), "isMeta": True, "message": {"content": "meta"}},
+                   {"type": "user", "timestamp": at(hours=3), "isCompactSummary": True, "message": {"content": "so far"}},
+                   {"type": "user", "timestamp": at(hours=3), "promptSource": "system",
+                    "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>"}},
+                   {"type": "user", "timestamp": at(hours=3), "message": {"content": "<local-command-stdout>ok"}},
                    {"type": "user", "timestamp": at(hours=2), "message": {"content": [
                        {"type": "text", "text": "[Request interrupted by user for tool use]"}]}},
                    {"type": "system", "subtype": "compact_boundary", "timestamp": at(hours=1),
                     "compactMetadata": {"trigger": "auto", "preTokens": 300000}}, raw="{broken\n")
         got = self.collect()
-        self.assertEqual((got["sessions"], got["prompts"], got["interrupts"]), (1, 1, 1))
+        self.assertEqual((got["sessions"], got["prompts"], got["scripted"], got["interrupts"]), (1, 3, 1, 1))
         self.assertEqual(got["compactions"], {"auto": 1, "manual": 0, "medianTokens": 300000})
 
     def test_entries_outside_the_period_do_not_count(self):
-        self.write("s1.jsonl", {"type": "user", "timestamp": at(days=20), "message": {"content": "old"}},
-                   {"type": "user", "timestamp": at(days=1), "message": {"content": "new"}})
+        self.write("s1.jsonl", *prompts(1, days=20), *prompts(1, days=1))
         self.assertEqual(self.collect()["prompts"], 1)
 
     def test_tokens_cost_once_per_message_and_subagents_apart(self):
@@ -100,7 +109,7 @@ class SessionReportTest(unittest.TestCase):
                                         "Stop": {"runs": 1, "p50": 40, "p95": 40, "cancelled": 0}})
 
     def test_a_saved_report_is_compared_per_day(self):
-        self.write("s1.jsonl", *({"type": "user", "timestamp": at(hours=1), "message": {"content": "x"}},) * 14)
+        self.write("s1.jsonl", *prompts(14))
         saved = self.root / "out" / "before.json"
         out = io.StringIO()
         with redirect_stdout(out):

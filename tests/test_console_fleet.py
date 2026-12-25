@@ -299,6 +299,20 @@ class MailTest(Case):
         texts = [text for _, _, text in self.feed()]
         self.assertEqual((sum("after the reset" in t for t in texts), sum("before the reset" in t for t in texts)), (1, 1))
 
+    def test_what_was_said_before_the_reset_stays_there(self):
+        far = self.there()
+        far.post(SYSTEM, "an alert of last week", to=ORCH, kind="alert", system=True)
+        far.db.execute("UPDATE messages SET at = '2026-01-01T00:00:00+00:00' WHERE text = 'an alert of last week'")
+        self.fleet.store.set_cursor("pc", "in", far.last_id())
+        self.step()
+        self.fleet.store.set_cursor("pc", "in", 500)
+        self.there().post(FAR, "after the reset")
+        for _ in range(3):
+            self.step()
+        texts = " ".join(text for _, _, text in self.feed())
+        self.assertIn("after the reset", texts)
+        self.assertNotIn("last week", texts)
+
     def test_a_new_message_under_an_old_number_is_carried(self):
         self.there().post(FAR, "old words")
         self.step()

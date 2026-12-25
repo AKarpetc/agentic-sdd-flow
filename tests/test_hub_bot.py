@@ -252,6 +252,22 @@ class NotifyTest(BotCase):
         self.bot.poll_once(timeout=0)
         self.assertEqual(self.tg.sent(), ["❓ w1: Retry?\n/tell w1 <answer>"])
 
+    def test_a_permission_request_to_the_owner_comes_once_with_its_buttons(self):
+        self.learn()
+        self.hub.db.execute("INSERT INTO runs (id, name, tool, orchestrator, cwd, argv, state, started_at, supervisor_pid) "
+                            "VALUES (1, 'w1', 'antigravity', 'owner', '/', '[]', 'running', ?, ?)",
+                            (self.clock().isoformat(), os.getpid()))
+        permits.ask(self.hub, {"id": 1, "name": "w1", "orchestrator": "owner"}, "git push")
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent(), ["🔐 #1 w1 asks: git push"])
+
+    def test_a_permission_request_of_another_machine_names_no_command_of_this_one(self):
+        self.learn()
+        self.hub.post("w1", "[pc#7] #1 w1 asks: git push — answer: asf-hub permit 1 allow|deny", to="owner",
+                      kind="question", ref="perm:1")
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent(), ["❓ w1: [pc#7] #1 w1 asks: git push — answer it on the machine it runs on"])
+
     def test_other_messages_are_not_sent(self):
         self.learn()
         self.hub.join("orch", "claude")

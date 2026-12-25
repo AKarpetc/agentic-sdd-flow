@@ -92,7 +92,8 @@ class Store:
             db.execute("DELETE FROM workers WHERE name = ?", (name,))
 
     def cursor(self, host: str, way: str) -> int | None:
-        """The last message carried from the host (`in`) or to it (`out`)."""
+        """The last message carried from the host (`in`) or to it (`out`); in seconds, when the host was last heard
+        (`heard`) and what is older than its hub begun anew (`since`)."""
         with self._db() as db:
             row = db.execute("SELECT id FROM cursors WHERE host = ? AND way = ?", (host, way)).fetchone()
         return row["id"] if row else None
