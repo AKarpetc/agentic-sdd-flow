@@ -24,16 +24,17 @@ Keep the folder out of git when the files are nobody else's business.
 
 | When | What the hook does |
 |---|---|
-| a session reads or writes `<dir>/<KEY>.md` | ties the session to this task; the last file counts |
+| a session writes `<dir>/<KEY>.md`, or reads one while it has no task | ties the session to this task; reading another task's file later changes nothing |
 | a session without a file reaches `remindAt` | asks it to write one, twice at most: it may be a one-off question |
-| the file is `remindEvery` tokens behind | asks the session to bring it up to date |
+| the session has not written its file for `remindEvery` tokens | asks to bring it up to date, whoever else keeps it fresh |
 | before a compaction | tells the summary what to keep word for word: the user's requests and corrections, decisions, what was ruled out, next steps |
 | after it | puts the file back into the conversation and saves the summary as `<KEY>.summary.md` beside it, secrets masked |
 | a new session starts on a branch that carries the key, or its first prompt names the file | puts the file into the conversation |
 
 The file has the sections Goal, Done, In progress, Next, Decisions, Ruled out, Open questions and How to check. It is
 plain Markdown: write into it yourself, and the next session reads it. Up to 8 000 characters come back; a longer file is
-cut and names its path. To start a task in a new session, name it: "go on with ABC-7".
+cut and names its path. To go on with a task in a new session, name it: "go on with ABC-7"; that wins over the branch.
+`README.md`, `INDEX.md` and links that lead out of the folder are not tasks.
 
 Subagents and workers of the orchestrator are left alone: workers have a handover of their own
 ([orchestrate.md](orchestrate.md)). What a session is tied to is kept in `~/.agentic-sdd-flow/tasks/` for 30 days.

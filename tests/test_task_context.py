@@ -49,8 +49,8 @@ class Case(unittest.TestCase):
                            "transcript_path": str(self.log), **payload})
         return out if isinstance(out, str) else out["hookSpecificOutput"]["additionalContext"] if out else ""
 
-    def touch(self, tool: str, path: Path, **kw) -> str:
-        return self.fire("PostToolUse", tool_name=tool, tool_input={"file_path": str(path)}, **kw)
+    def touch(self, tool: str, path: Path, session: str = "s1", **kw) -> str:
+        return self.fire("PostToolUse", session, tool_name=tool, tool_input={"file_path": str(path)}, **kw)
 
 
 class ComeBackTest(Case):
@@ -60,9 +60,14 @@ class ComeBackTest(Case):
         self.assertIn("Add paging.", got)
         self.assertIn(str(self.tasks / "ABC-7.md"), got)
 
-    def test_reading_the_file_is_enough_and_the_last_one_counts(self):
+    def test_reading_a_file_ties_a_free_session_and_only_writing_moves_a_tied_one(self):
         self.touch("Read", self.file())
-        self.touch("Read", self.file("ABC-8", "# other\n"))
+        other = self.file("ABC-8", "# other\n")
+        self.touch("Read", other)
+        self.assertIn("Add paging.", self.fire("SessionStart", source="resume"))
+        self.fire("PostCompact", compact_summary="of ABC-7")
+        self.assertEqual([p.name for p in self.tasks.glob("*.summary.md")], ["ABC-7.summary.md"])
+        self.touch("Edit", other)
         self.assertIn("# other", self.fire("SessionStart", source="resume"))
 
     def test_another_session_starts_with_the_task_of_its_branch(self):
@@ -77,6 +82,32 @@ class ComeBackTest(Case):
         self.assertIn("Add paging.", self.fire("UserPromptSubmit", "s2", prompt="go on with abc-7 please"))
         self.assertEqual(self.fire("UserPromptSubmit", "s2", prompt="and ABC-7 again"), "")
         self.assertIn("# synonyms", self.fire("UserPromptSubmit", "s3", prompt="what is next in search-synonyms?"))
+
+    def test_a_ticket_key_wins_over_a_word_and_a_prompt_over_the_branch(self):
+        self.file()
+        self.file("paging", "# paging\n")
+        self.file("ABC-8", "# other\n")
+        subprocess.run(["git", "init", "-q", "-b", "feature/ABC-7-paging", str(self.root)], check=True, timeout=10)
+        self.assertIn("Add paging.", self.fire("SessionStart", source="startup"))
+        self.assertIn("# other", self.fire("UserPromptSubmit", prompt="no, ABC-8 first; the paging waits"))
+        self.assertEqual(self.fire("UserPromptSubmit", prompt="is it like ABC-7?"), "")
+        self.assertIn("# other", self.fire("SessionStart", source="compact"))
+
+    def test_a_readme_in_the_folder_is_no_task(self):
+        for name in ("README", "INDEX"):
+            self.assertEqual(self.fire("UserPromptSubmit", prompt=f"update the {self.file(name).stem.lower()}"), "")
+
+    def test_a_link_out_of_the_folder_is_not_followed(self):
+        secret = self.root / "secret.md"
+        secret.write_text("the key")
+        self.tasks.mkdir(parents=True)
+        (self.tasks / "LINK-1.md").symlink_to(secret)
+        self.assertEqual(self.fire("UserPromptSubmit", prompt="LINK-1"), "")
+        path = self.file()
+        self.touch("Write", path)
+        path.unlink()
+        path.symlink_to(secret)
+        self.assertNotIn("the key", self.fire("SessionStart", source="compact"))
 
     def test_nothing_comes_for_a_task_without_a_file(self):
         self.assertEqual(self.fire("UserPromptSubmit", prompt="do ABC-99"), "")
@@ -123,11 +154,32 @@ class RemindTest(Case):
         self.assertIn(str(path), self.fire("PostToolUse", tool_name="Bash", tool_input={}))
         self.used(160_000)
         self.assertEqual(self.fire("UserPromptSubmit", prompt="ok"), "")
-        os.utime(path, (path.stat().st_mtime + 5,) * 2)  # written by a shell command
+        os.utime(path, (path.stat().st_mtime + 5,) * 2)
         self.used(216_000)
-        self.assertEqual(self.fire("PostToolUse", tool_name="Bash", tool_input={}), "")
+        self.assertEqual(self.fire("PostToolUse", tool_name="Bash", tool_input={"command": f"cat >> {path.name}"}), "")
         self.used(280_000)
         self.assertIn("ABC-7", self.fire("PostToolUse", tool_name="Bash", tool_input={}))
+
+    def test_a_file_another_session_keeps_fresh_does_not_speak_for_this_one(self):
+        path = self.file()
+        self.used(90_000)
+        self.touch("Write", path)
+        os.utime(path, (path.stat().st_mtime + 5,) * 2)
+        self.used(155_000)
+        self.assertIn(str(path), self.fire("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}))
+
+    def test_the_size_from_before_a_resume_or_a_compaction_is_no_reason(self):
+        for source in ("resume", "compact"):
+            for tied in (True, False):
+                with self.subTest(source=source, tied=tied):
+                    session = f"{source}-{tied}"
+                    self.used(200_000)
+                    if tied:
+                        self.touch("Write", self.file(), session=session)
+                    self.fire("SessionStart", session, source=source)
+                    self.assertEqual(self.fire("UserPromptSubmit", session, prompt="ok"), "")
+                    self.used(60_000 if source == "compact" else 205_000)
+                    self.assertEqual(self.fire("PostToolUse", session, tool_name="Bash", tool_input={}), "")
 
     def test_the_count_starts_again_after_a_compaction(self):
         self.used(300_000)
@@ -138,7 +190,8 @@ class RemindTest(Case):
         self.assertIn("ABC-7", self.fire("PostToolUse", tool_name="Bash", tool_input={}))
 
     def test_a_session_without_a_file_is_asked_right_after_a_compaction(self):
-        self.assertIn(str(self.tasks), self.fire("SessionStart", source="compact"))
+        said = [bool(self.fire("SessionStart", source="compact")) for _ in range(4)]
+        self.assertEqual(said, [True, True, False, False])
 
     def test_subagents_and_workers_are_left_alone(self):
         self.used(90_000)
@@ -208,6 +261,30 @@ class ScriptTest(Case):
             with self.subTest(raw=raw):
                 out = self.run_script(raw)
                 self.assertEqual((out.returncode, out.stdout), (0, ""))
+
+    def test_parallel_hooks_keep_the_tie_and_ask_once(self):
+        path = self.file()
+        self.used(90_000)
+
+        def together(session: str, *inputs: tuple[str, dict]) -> list[str]:
+            procs = [subprocess.Popen([sys.executable, str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                     for _ in inputs]
+            for proc, (tool, args) in zip(procs, inputs):
+                proc.stdin.write(json.dumps({"hook_event_name": "PostToolUse", "session_id": session, "tool_name": tool,
+                                             "transcript_path": str(self.log), "tool_input": args}))
+                proc.stdin.close()
+            out = [proc.stdout.read() for proc in procs]
+            for proc in procs:
+                proc.wait(20)
+                proc.stdout.close()
+            return [text for text in out if text]
+
+        bash = ("Bash", {"command": "ls"})
+        for turn in range(8):
+            with self.subTest(turn=turn):
+                self.assertEqual(len(together(f"asked-{turn}", *[bash] * 5)), 1)
+                together(f"tied-{turn}", ("Write", {"file_path": str(path)}), *[bash] * 4)
+                self.assertIn("Add paging.", self.fire("SessionStart", f"tied-{turn}", source="compact"))
 
     def test_the_core_binds_it_to_its_events(self):
         hooks = json.loads((Path(_paths.CORE_ROOT) / "hooks" / "hooks.json").read_text())["hooks"]
