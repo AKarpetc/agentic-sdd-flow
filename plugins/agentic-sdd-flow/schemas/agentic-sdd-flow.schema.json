@@ -13,6 +13,16 @@
       "type": "string",
       "description": "Directory for feature plans and SDD artefacts."
     },
+    "taskContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Keep a file per task, <dir>/<KEY>.md, that comes back into a session after a compaction and into a new session of the task; without this block there is none.",
+      "properties": {
+        "dir": { "type": "string", "description": "Folder of the task files, relative to the project root (default <plansDir>/tasks)." },
+        "remindAt": { "type": "integer", "minimum": 0, "description": "Context size in tokens at which a session without a task file is asked for one (default 80000)." },
+        "remindEvery": { "type": "integer", "minimum": 0, "description": "Tokens after which a session is asked to bring its task file up to date (default 60000); 0 turns the reminders off." }
+      }
+    },
     "adrDir": {
       "type": "string",
       "description": "Directory for Architecture Decision Records."

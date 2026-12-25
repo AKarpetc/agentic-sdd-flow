@@ -258,6 +258,24 @@ def orchestration_config(cfg: dict) -> dict | None:
     return merged
 
 
+TASK_CONTEXT_DEFAULTS = {"remindAt": 80000, "remindEvery": 60000}
+
+
+def task_context_config(cfg: dict) -> dict | None:
+    """The `taskContext` block with defaults filled, or None when the config has none: `dir` under the project, and the
+    context sizes in tokens at which a session is reminded (`remindEvery` 0: never)."""
+    raw = cfg.get("taskContext")
+    if not isinstance(raw, dict):
+        return None
+    merged = {"dir": os.path.join(str(cfg.get("plansDir") or DEFAULTS["plansDir"]), "tasks"), **TASK_CONTEXT_DEFAULTS}
+    if isinstance(raw.get("dir"), str) and raw["dir"].strip():
+        merged["dir"] = raw["dir"].strip()
+    for key in TASK_CONTEXT_DEFAULTS:
+        if isinstance(raw.get(key), int) and not isinstance(raw[key], bool) and raw[key] >= 0:
+            merged[key] = raw[key]
+    return merged
+
+
 def data_dir():
     """Per-machine state directory for the plugin."""
     path = os.environ.get("CLAUDE_PLUGIN_DATA") or os.path.join(os.path.expanduser("~"), ".agentic-sdd-flow")
