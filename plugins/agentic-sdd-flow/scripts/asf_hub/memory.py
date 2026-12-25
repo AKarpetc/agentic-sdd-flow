@@ -112,10 +112,15 @@ def parse_note(path: Path) -> dict | None:
         return None
     fields: dict[str, str] = {}
     rows = head.splitlines()
+    skip = 0  # rows already read as the value above them
     for i, line in enumerate(rows):
+        if i < skip:
+            continue
         key, sep, value = line.strip().partition(":")
         if sep and key in ("name", "description", "type") and key not in fields:
-            more = itertools.takewhile(lambda row, at=_indent(line): not row.strip() or _indent(row) > at, rows[i + 1:])
+            more = list(itertools.takewhile(lambda row, at=_indent(line): not row.strip() or _indent(row) > at,
+                                            rows[i + 1:]))
+            skip = i + 1 + len(more)
             parts = ["" if BLOCK_SCALAR_RE.fullmatch(value.strip()) else value, *more]
             fields[key] = _front_value(" ".join(" ".join(parts).split()))
     lines = [ln.strip("#-* ") for ln in body.splitlines() if ln.strip()]

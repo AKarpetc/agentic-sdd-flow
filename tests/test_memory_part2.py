@@ -716,6 +716,9 @@ class ImportClaudeTest(MemoryCase):
                                 "metadata:\n  type: project\n---\nbody\n", encoding="utf-8")
                 got = memory.parse_note(note)
                 self.assertEqual((got["text"], got["kind"]), ("Orders are paged by cursor", "episodic"))
+        note.write_text("---\ndescription: >\n  Two kinds\n  type: a word of the text\ntype: project\n---\n", encoding="utf-8")
+        got = memory.parse_note(note)
+        self.assertEqual((got["text"], got["kind"]), ("Two kinds type: a word of the text", "episodic"))
         note.write_text("---\nA page.\ndescription: not front matter\n", encoding="utf-8")
         self.assertIsNone(memory.parse_note(note))
 

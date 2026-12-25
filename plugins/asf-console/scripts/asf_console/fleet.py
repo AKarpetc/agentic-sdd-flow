@@ -103,7 +103,11 @@ class Fleet:
         row = self.store.worker(worker) if self.store else None
         if row:
             return row["host"], row["there"]
-        there, _, name = worker.rpartition(".")  # launched there by hand and not followed yet: Mirror.home_name
+        for name, mirror in self.mirrors.items():  # launched there by hand and not followed yet
+            for seen in self.pollers[name].state(all_finished=True)["workers"]:
+                if mirror.home_name(seen["name"]) == worker:
+                    return name, seen["name"]
+        there, _, name = worker.rpartition(".")
         return (name, there) if there and name in self.mirrors else (self.home, worker)
 
     def tell(self, host: str | None, worker: str, text: str, now: bool = False, by: str = OWNER) -> dict:

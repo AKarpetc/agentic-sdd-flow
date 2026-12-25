@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -117,6 +117,23 @@ class SessionReportTest(unittest.TestCase):
             self.assertEqual(code, 0)
             report.main(["--root", str(self.root), "--days", "7", "--against", str(saved)], now=NOW)
         self.assertIn("prompts: 2.0 a day, was 1.0", out.getvalue())
+
+    def test_a_time_without_a_zone_is_skipped(self):
+        self.write("s1.jsonl", {**prompts(1)[0], "timestamp": "2026-12-25T10:00:00"}, *prompts(1))
+        self.assertEqual(self.collect()["prompts"], 1)
+
+    def test_a_period_of_nothing_or_a_foreign_file_is_one_line(self):
+        foreign = self.root / "foreign.json"
+        foreign.write_text('{"days": 0}')
+        for argv in (["--days", "0"], ["--against", str(foreign)]):
+            err = io.StringIO()
+            with self.subTest(argv=argv), redirect_stderr(err), redirect_stdout(io.StringIO()):
+                self.assertEqual(report.main(["--root", str(self.root), *argv], now=NOW), 2)
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
+        with redirect_stdout(io.StringIO()):
+            saved = self.root / "tiny.json"
+            self.assertEqual(report.main(["--root", str(self.root), "--days", "0.001", "--save", str(saved)], now=NOW), 0)
+            self.assertEqual(report.main(["--root", str(self.root), "--against", str(saved)], now=NOW), 0)
 
     def test_an_empty_period_is_reported(self):
         out = io.StringIO()

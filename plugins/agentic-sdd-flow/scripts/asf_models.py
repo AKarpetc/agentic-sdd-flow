@@ -299,7 +299,7 @@ def _ask(spec: str, model: str, prompt: str, tree: Path, bundle: Path, runner: R
     """The answer of agy, asked again while the model refuses the schema of an MCP tool."""
     for _ in range(TOOL_TRIES):
         got = _ask_once(spec, model, prompt, tree, bundle, runner)
-        if got.get("status") != "failed" or not TOOL_SCHEMA_RE.search(got["why"]):
+        if not got.pop("refused", False):
             return got
     return {"status": "failed", "why": "the model refuses the schema of a tool of an MCP server of agy: find the "
                                        f"server with `agy mcp list`, then `agy mcp disable` it; {got['why']}"[:500]}
@@ -326,7 +326,9 @@ def _ask_once(spec: str, model: str, prompt: str, tree: Path, bundle: Path, runn
     if SIGN_IN_RE.search(said):
         return {"why": "agy is not signed in", "until": None}
     if out.returncode != 0 or not text.strip():
-        return {"status": "failed", "why": ((f"{text}\n{noise}".strip().splitlines() or ["no answer"])[-1])[:300]}
+        rows = f"{text}\n{noise}".strip().splitlines() or ["no answer"]
+        refused = next((row for row in rows if TOOL_SCHEMA_RE.search(row)), "")
+        return {"status": "failed", "why": (refused or rows[-1])[:300], **({"refused": True} if refused else {})}
     return {"status": "ok", "text": text.strip(), "unparsed": True}
 
 

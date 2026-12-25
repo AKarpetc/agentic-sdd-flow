@@ -218,6 +218,7 @@ class ReviewTest(RepoCase):
 echo x >> {calls}
 if [ $(wc -l < {calls}) -le {times} ]; then
   echo 'AGY_ERROR: {{"short_error":"INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[187].parameters.properties[items].items: missing field."}}'
+  echo 'conversation saved' >&2
   exit 1
 fi
 printf '```json\\n{{"approved": true, "findings": []}}\\n```\\n'

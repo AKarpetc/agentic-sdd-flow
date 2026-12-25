@@ -37,9 +37,10 @@ def _entries(path: Path, since: datetime, until: datetime) -> Iterator[dict]:
             try:
                 entry = json.loads(line)
                 when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00"))
+                inside = since <= when <= until
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-            if since <= when <= until:
+            if inside:
                 yield entry
 
 
@@ -145,7 +146,7 @@ def collect(root: Path, since: datetime, until: datetime) -> dict:
             seen = True
         sessions += seen and not subagent
     plain = count.plain
-    return {"since": since.isoformat(), "until": until.isoformat(), "days": round((until - since).total_seconds() / 86400, 2),
+    return {"since": since.isoformat(), "until": until.isoformat(), "days": (until - since).total_seconds() / 86400,
             "sessions": sessions, "prompts": plain["prompts"], "scripted": plain["scripted"],
             "interrupts": plain["interrupts"],
             "compactions": {"auto": plain["auto"], "manual": plain["manual"],
@@ -193,13 +194,15 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
             raise ValueError("--days must be above 0")
         before = json.loads(args.against.read_text(encoding="utf-8")) if args.against else None
         data = collect(args.root or transcripts_dir(), until - timedelta(days=args.days), until)
+        told = lines(data) + (compared(data, before) if before is not None else [])
         if args.save:
             args.save.parent.mkdir(parents=True, exist_ok=True)
             args.save.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    except (OSError, ValueError) as exc:
-        print(f"session-report: {exc}", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as exc:
+        reason = exc if isinstance(exc, (OSError, ValueError)) else f"{args.against} is not a saved report"
+        print(f"session-report: {reason}", file=sys.stderr)
         return 2
-    print("\n".join(lines(data) + (compared(data, before) if before else [])))
+    print("\n".join(told))
     return 0
 
 

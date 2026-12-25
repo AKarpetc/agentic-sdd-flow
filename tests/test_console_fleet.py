@@ -509,6 +509,14 @@ class LockTest(Case):
         [worker] = wait_for(lambda: self.fleet.state()["workers"])
         self.assertEqual((worker["name"], worker["home_name"]), ("acme-api-abc-7-claude", shown))
 
+    def test_a_long_or_ending_name_is_found_too(self):
+        poller = self.fleet.pollers["pc"]
+        names = ["w" * 63, "acme-api-abc-9-claude-pc"]
+        with patch.object(poller, "state", return_value={"workers": [{"name": name} for name in names]}):
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(self.fleet._find(None, self.fleet.mirrors["pc"].home_name(name)), ("pc", name))
+
     def test_a_worker_that_ended_before_it_was_seen_can_be_collected(self):
         self.step()
         self.by_hand("ABC-7")
