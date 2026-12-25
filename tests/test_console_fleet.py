@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -120,6 +121,16 @@ class LaunchTest(Case):
             self.launch()
         self.assertEqual(self.owner_of(), "")
         self.assertEqual(self.launch(base="origin/main")["name"], FAR)
+
+    def test_a_project_only_there_starts_from_the_base_that_was_asked_for(self):
+        pc = self.pcs["pc"]
+        git(pc.repo, "branch", "old")
+        (pc.repo / "b.txt").write_text("two\n")
+        git(pc.repo, "add", ".")
+        git(pc.repo, "commit", "-q", "-m", "two")
+        self.fleet.mirrors["pc"].local.projects.clear()
+        self.launch(base="old")
+        self.assertFalse((pc.src / "acme-api-ABC-1" / "b.txt").exists())
 
     def test_a_ticket_taken_here_is_refused_before_anything_happens_there(self):
         self.hub.claim("acme-api-abc-1-claude", "ticket:ABC-1")
@@ -277,6 +288,32 @@ class MailTest(Case):
         self.step()
         got = self.pcs["pc"].rows("SELECT sender, text, kind, mode FROM messages WHERE recipient = ?", FAR)
         self.assertEqual(got, [{"sender": ORCH, "text": "50", "kind": "request", "mode": "steer"}])
+
+    def test_a_hub_begun_anew_there_is_heard_from_its_first_message(self):
+        self.there().post(FAR, "before the reset")
+        self.step()
+        self.fleet.store.set_cursor("pc", "in", 500)
+        self.there().post(FAR, "after the reset")
+        self.step()
+        self.step()
+        texts = [text for _, _, text in self.feed()]
+        self.assertEqual((sum("after the reset" in t for t in texts), sum("before the reset" in t for t in texts)), (1, 1))
+
+    def test_a_new_message_under_an_old_number_is_carried(self):
+        self.there().post(FAR, "old words")
+        self.step()
+        self.there().db.execute("UPDATE messages SET text = 'new words' WHERE text = 'old words'")
+        self.fleet.store.set_cursor("pc", "in", 500)
+        self.step()
+        self.step()
+        self.assertTrue(any("new words" in text for _, _, text in self.feed()))
+
+    def test_a_long_reason_leaves_the_words_of_the_worker(self):
+        mirror = self.fleet.mirrors["pc"]
+        mirror._copy(self.hub, {"id": 900, "text": "paging is in", "recipient": ORCH, "project": "acme-api", "kind": "done",
+                                "mode": "queue", "ref": ""}, FAR, "\n" + "x" * 5000)
+        [text] = [t for _, _, t in self.feed() if "[pc#900]" in t]
+        self.assertTrue(text.startswith("[pc#900] paging is in\nxxx"))
 
     def test_a_copy_made_before_a_crash_is_not_made_again(self):
         self.there().post(FAR, "step one")
@@ -448,6 +485,52 @@ class LockTest(Case):
             self.fleet.tell("pc", "acme-api-abc-1-claude", "go on", by="far-orch")
         self.assertEqual(len(self.pcs["pc"].rows("SELECT * FROM runs")), 1)
 
+    def test_a_worker_launched_there_by_hand_is_found_by_the_name_team_shows(self):
+        self.by_hand("ABC-7")
+        shown = "acme-api-abc-7-claude.pc"
+        for seen in (False, True):  # before the mirror has seen it, and after
+            with self.subTest(seen=seen):
+                self.assertEqual(self.fleet._find(None, shown), ("pc", "acme-api-abc-7-claude"))
+                self.step()
+        [worker] = wait_for(lambda: self.fleet.state()["workers"])
+        self.assertEqual((worker["name"], worker["home_name"]), ("acme-api-abc-7-claude", shown))
+
+    def test_a_worker_that_ended_before_it_was_seen_can_be_collected(self):
+        self.step()
+        self.by_hand("ABC-7")
+        self.pcs["pc"].rows("UPDATE runs SET state = 'exited', ended_at = started_at")
+        there = {"name": "acme-api-abc-7-claude", "host": "pc"}
+        self.assertEqual({k: self.fleet._with_branch(there)[k] for k in ("collected", "locked", "home_name")},
+                         {"collected": None, "locked": "", "home_name": "acme-api-abc-7-claude.pc"})
+        self.assertIn("error", self.fleet.collect("pc", "acme-api-abc-7-claude"))
+
+    def test_a_worker_that_ends_while_a_message_is_on_its_way_resumes_in_turn(self):
+        self.launch()
+        self.step()
+        self.end()
+        mirror, stale = self.fleet.mirrors["pc"], dict(self.fleet.store.worker(FAR))
+        self.assertEqual(stale["state"], "live")
+        self.step()
+        held = []
+        real = mirror.remote.tell
+
+        def tell(**kw):
+            held.append(mirror.starting.locked())
+            return real(**kw)
+
+        with patch.object(self.fleet.store, "find", return_value=stale), patch.object(mirror.remote, "tell", side_effect=tell):
+            self.assertEqual(self.fleet.tell("pc", FAR, "go on", by=ORCH)["how"], "resume")
+        self.assertEqual(held, [True])
+
+    def test_a_worker_whose_ticket_was_freed_takes_it_again_when_it_is_told_to_go_on(self):
+        self.launch()
+        self.step()
+        self.end()
+        self.fleet.mirrors["pc"].forget_lock(FAR)
+        self.assertEqual(self.fleet.tell("pc", FAR, "go on", by=ORCH)["how"], "resume")
+        self.step()
+        self.assertEqual(self.owner_of(), FAR)
+
     def by_hand(self, key: str) -> None:
         pc = self.pcs["pc"]
         orch = json.loads((pc.src / ".claude" / "agentic-sdd-flow.json").read_text())["orchestration"]
@@ -575,7 +658,16 @@ class BranchTest(Case):
         self.assertIn("still on pc: the repository has a git remote \"pc\"", text)
         again = self.fleet.collect("pc", FAR)
         self.assertIn("git remote", again["error"])
-        self.assertTrue(Path(again["report"]).is_file() if again["report"] else True)
+        self.assertEqual(Path(again["report"]).read_text(), "# Done\n")
+
+    def test_a_worker_launched_there_by_hand_under_another_project_name_is_collected(self):
+        mirror = self.fleet.mirrors["pc"]
+        mirror.local = replace(mirror.local, projects={"api": self.mac.repo})
+        self.commit("paging.py")
+        seen = {**mirror.remote.sync(after=None, names=[FAR])["workers"][0], "listed": "api"}
+        self.fleet.store.drop(FAR)
+        mirror._add(seen, "live")
+        self.assertEqual(self.fleet.collect("pc", FAR)["error"], "")
 
 
     def test_a_long_fetch_holds_up_neither_a_launch_nor_a_message(self):

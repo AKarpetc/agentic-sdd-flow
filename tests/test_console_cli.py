@@ -208,6 +208,8 @@ class WorkerCommandTest(Base):
         self.assertEqual(self.main("team")[1].splitlines(), [
             "mac: 1 working, room for 2 more", "pc: no connection since 14:05: no route", "pc2: connecting",
             "w-pc (pc) A-1 - waiting: Which size?"])
+        self.fleet.answer["workers"][0].update(name="w", home_name="w.pc")
+        self.assertIn("w.pc (pc) A-1", self.main("team")[1])
 
 
 class HostsCheckTest(Base):

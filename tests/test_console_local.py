@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -197,6 +198,40 @@ class StateTest(Base):
         self.assertLess(len([q for q in asked if "FROM messages" in q and "recipient =" not in q]), 4)
 
 
+class ProjectsTest(Base):
+    def test_a_machine_without_tools_is_checked_all_the_same(self):
+        self.host.config = replace(self.host.config, tools=())
+        self.assertEqual(self.host.doctor(), [])
+
+    def test_a_worker_names_its_project_as_the_config_does(self):
+        self.running()
+        [seen] = self.host.sync()["workers"]
+        self.assertEqual((seen["project"], seen["listed"]), (self.repo.name, "acme"))
+
+    def test_a_clone_made_meanwhile_is_found_by_itself(self):
+        found: dict[str, list[Path]] = {}
+        with patch("asf_console.local.clones.by_origin", side_effect=lambda roots, missing: dict(found)) as scan:
+            host = LocalHost(replace(self.host.config, wanted={"shop": "x/shop"}), hub_factory=self.host.hub_factory,
+                             probe=lambda: self.snap)
+            found["shop"] = [self.repo]
+            self.assertNotIn("shop", host.state()["host"]["projects"])  # looked a moment ago
+            with patch("asf_console.local.time.monotonic", return_value=time.monotonic() + 61):
+                self.assertIn("shop", host.state()["host"]["projects"])
+                host.state()
+        self.assertEqual(scan.call_count, 2)
+
+    def test_the_machine_line_stands_a_project_found_while_it_is_made(self):
+        projects = self.host.config.projects
+        real = self.host._orchestration
+
+        def grows(project: str):
+            projects[f"new{len(projects)}"] = self.repo
+            real(project)
+
+        with patch.object(self.host, "_orchestration", side_effect=grows):
+            self.assertIn("acme", self.host.state()["host"]["projects"])
+
+
 class ActionTest(Base):
     def test_answers_carry_no_command_line(self):
         run = self.running()
@@ -250,6 +285,19 @@ class BrokenOffTest(Base):
         text = "x" * 5000
         self.host.tell(WORKER, text)
         self.assertEqual(self.host.done_since("tell", {"worker": WORKER, "text": text}, self.since())["how"], "message")
+
+    def test_only_a_stop_made_since_then_counts(self):
+        run = self.running()
+        params = {"worker": WORKER}
+        self.hub.post("owner", f"stopped {WORKER}", to=WORKER, kind="event")
+        self.hub.db.execute("UPDATE runs SET state = 'stopped' WHERE id = ?", (run["id"],))
+        self.assertEqual(self.host.done_since("stop", params, self.since())["state"], "stopped")
+        self.clock.tick(minutes=1)
+        self.assertIsNone(self.host.done_since("stop", params, self.since()))  # the second one is to kill it
+        self.end(run, "stopped")
+        self.assertEqual(self.host.done_since("stop", params, self.since())["state"], "stopped")
+        self.clock.tick(minutes=1)
+        self.assertIsNone(self.host.done_since("stop", params, self.since()))
 
     def test_a_resume_whose_supervisor_never_started_is_undone(self):
         self.end(self.running())

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 from asf_hub.dispatch import subprocess_runner
 from asf_hub.store import HubError
@@ -32,7 +33,9 @@ def run(config: Config, versions: dict[str, str]) -> dict[str, list[str]]:
     for project, repo in config.local.projects.items():
         code, out, _ = subprocess_runner(["git", "-C", str(repo), "remote"], None, None, GIT_TIMEOUT)
         remotes[project] = out.split() if code == 0 else []
-    found = {config.home: LocalHost(config.local).doctor() + git_remote_clash(config, remotes) + [
+    here = replace(config.local, projects={project: repo for project, repo in config.local.projects.items()
+                                           if config.home in config.machines_of(project)})
+    found = {config.home: LocalHost(here).doctor() + git_remote_clash(config, remotes) + [
         f"placement.{project}: no such project" for project in config.strangers]}
     with ThreadPoolExecutor(8) as pool:
         found.update(zip((host.name for host in config.others), pool.map(ask, config.others)))

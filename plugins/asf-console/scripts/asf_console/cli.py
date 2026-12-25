@@ -188,7 +188,7 @@ def _team(args: argparse.Namespace) -> None:
         facts = f"{host['live']} working, room for {host['slots']} more" if host["online"] else \
             "connecting" if host["online"] is None else f"no connection since {host['since']}: {host['error']}"
         lines.append(f"{host['name']}: {facts}")
-    lines += [f"{w['name']} ({w['host']}) {w['card']} - {w['state']}: {w['text']}" for w in out["workers"]]
+    lines += [f"{w.get('home_name') or w['name']} ({w['host']}) {w['card']} - {w['state']}: {w['text']}" for w in out["workers"]]
     _show(args, out, "\n".join(lines))
 
 
@@ -216,7 +216,7 @@ def _place(args: argparse.Namespace) -> None:
     hosts.place(args.project, args.machines)
     _projects(args)
     if not launchd.restart():
-        print("restart asf-console run: it reads hosts.json when it starts")
+        print("restart asf-console run: it reads hosts.json when it starts", file=sys.stderr)
 
 
 def _clone(args: argparse.Namespace) -> None:
@@ -282,10 +282,12 @@ def _add_worker_commands(commands: argparse._SubParsersAction) -> None:
     p = more.add_parser("place", help="let a project, or * for all the others, run on these machines")
     p.add_argument("project")
     p.add_argument("machines", nargs="+", metavar="MACHINE", help='names from hosts.json, or "all"')
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     p.set_defaults(run=_place)
     p = more.add_parser("clone", help="clone a project onto a machine it may run on")
     p.add_argument("project")
     p.add_argument("--host", required=True)
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     p.set_defaults(run=_clone)
     c = commands.add_parser("hosts", help="the machines of hosts.json").add_subparsers(dest="what", required=True)
     c = c.add_parser("check", help="what keeps each machine from taking workers")

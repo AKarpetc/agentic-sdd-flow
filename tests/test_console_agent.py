@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -154,8 +155,12 @@ class LinkTest(unittest.TestCase):
         return link
 
     def test_answers_find_their_requests_in_any_order(self):
-        link = self.link("(time.sleep(.2) if r['method']=='slow' else None); say(r,ok=True,result=r['method'])")
-        self.assertEqual(link.call("1", "quick", {}, 5), "quick")
+        link = self.link("held=globals().setdefault('held',[]); held.append(r)\n if len(held)==2:\n"
+                         "  for one in reversed(held): say(one,ok=True,result=one['method'])")
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(link.call, "1", "slow", {}, 5)
+            second = pool.submit(link.call, "2", "quick", {}, 5)
+            self.assertEqual((first.result(), second.result()), ("slow", "quick"))
 
     def test_errors_keep_their_kind(self):
         link = self.link("say(r,ok=False,error='full',kind='room')")
@@ -206,7 +211,7 @@ class FakeLink:
     """Follows a script: each step is a result, an exception, or None for the hello."""
 
     def __init__(self, steps: list):
-        self.steps, self.asked, self.alive = steps, [], True
+        self.steps, self.asked, self.alive, self.reason = steps, [], True, ""
 
     def call(self, request: str, method: str, params: dict, timeout: float):
         if method == "hello":
@@ -270,6 +275,17 @@ class RemoteTest(unittest.TestCase):
             if self.tries > before:
                 at.append(second)
         self.assertEqual(at, [0, 5, 15, 35, 75, 135])
+
+    def test_a_connection_that_ends_at_once_says_its_own_reason(self):
+        link = FakeLink([{"workers": []}])
+        host = self.remote(Disconnected("an old reason"), link)
+        with self.assertRaises(Disconnected):
+            host.state()
+        self.now = 60.0
+        host.state()
+        link.alive, link.reason = False, "the connection to pc ended: reboot"
+        with self.assertRaisesRegex(Disconnected, "reboot"):
+            host.state()
 
     def test_an_action_does_not_wait_for_the_pause(self):
         host = self.remote(Disconnected("down"), FakeLink([{"state": "stopped"}]))

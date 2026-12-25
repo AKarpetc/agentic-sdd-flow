@@ -110,7 +110,7 @@ class RemoteHost:
             if self._link and self._link.alive:
                 return self._link
             if not now and self._clock() < self._next_try:
-                raise Disconnected(self._error)
+                raise Disconnected(self._error or (self._link.reason if self._link else ""))
             try:
                 self._link = self._open()
             except HubError as exc:
@@ -118,7 +118,7 @@ class RemoteHost:
                 self._next_try = self._clock() + PAUSES[min(self._failures, len(PAUSES) - 1)]
                 self._failures += 1
                 raise Disconnected(self._error) from exc
-            self._failures = 0
+            self._failures, self._error = 0, ""
             self._next_try = self._clock() + PAUSES[0]
             return self._link
 

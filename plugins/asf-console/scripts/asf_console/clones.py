@@ -14,11 +14,12 @@ PORT_RE = re.compile(r"^([^/:]+):\d+/")
 
 def _place(url: str) -> str:
     """host/owner/name of a repository address in any spelling."""
-    text = url.strip()
-    text = text.split("://", 1)[1] if "://" in text else text
+    _, scheme, rest = url.strip().partition("://")
+    text = rest if scheme else url.strip()
     head, _, path = text.partition("/")
     text = f"{head.rsplit('@', 1)[-1]}/{path}" if path else text.rsplit("@", 1)[-1]
-    return PORT_RE.sub(r"\1/", text).replace(":", "/", 1).rstrip("/").removesuffix(".git")
+    text = PORT_RE.sub(r"\1/", text) if scheme else text  # git@host:12345/name has a folder there, no port
+    return text.replace(":", "/", 1).rstrip("/").removesuffix(".git")
 
 
 def address(url: str) -> str:

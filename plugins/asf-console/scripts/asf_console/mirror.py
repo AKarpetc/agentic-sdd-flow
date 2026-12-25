@@ -28,6 +28,7 @@ LAUNCH_SECONDS = 300
 GIT_TIMEOUT = 120
 BUSY_PAUSE, QUIET_PAUSE = 3.0, 15.0
 MAX_NAME = 64
+KNOWN_BY = 200  # characters by which a copy already made is recognised
 
 
 class Mirror:
@@ -96,9 +97,10 @@ class Mirror:
                     with self._apart(f"message #{message['id']}"):
                         self._bring(hub, message)
                     self.store.set_cursor(self.host.name, "in", message["id"])
-                if got["cursor"] < (after or 0):
-                    self.store.forget_copies(self.host.name, got["cursor"])
-                self.store.set_cursor(self.host.name, "in", got["cursor"])
+                anew = got["cursor"] < (after or 0)
+                if anew:  # that hub counts from one again, or came back from a backup: _copy knows what it has carried
+                    self.store.forget_copies(self.host.name, 0)
+                self.store.set_cursor(self.host.name, "in", 0 if anew else got["cursor"])
                 self._deliver()
                 self._send(hub)
             finally:
@@ -171,7 +173,7 @@ class Mirror:
         lock = there["key"] if card and str(there["key"]).endswith(f":{card}") else ""
         name = self.home_name(there["name"])
         self.store.save(name, there=there["name"], host=self.host.name, state=state, lock=lock, card=card,
-                        project=there["project"], branch=there["branch"], orchestrator=there["orchestrator"],
+                        project=there.get("listed") or there["project"], branch=there["branch"], orchestrator=there["orchestrator"],
                         launched_at=0)
         return self.store.worker(name) or {}
 
@@ -227,17 +229,18 @@ class Mirror:
     def _copy(self, hub: Hub, message: dict, sender: str, tail: str = "", ref: str | None = None) -> None:
         """Posts the copy into this hub; twice is as good as once."""
         mark = f"[{self.host.name}#{message['id']}]"
-        begun = self.store.begin_copy(self.host.name, message["id"])
-        if begun == "done":
+        if self.store.begin_copy(self.host.name, message["id"]) == "done":
             return
-        if begun == "begun":
-            row = hub.db.execute("SELECT id FROM messages WHERE sender = ? AND substr(text, 1, ?) = ?",
-                                 (sender, len(mark), mark)).fetchone()
-            if row:
-                self.store.end_copy(self.host.name, message["id"], row["id"])
-                return
+        tail = tail[:MAX_TEXT // 2]
+        text = message["text"][:MAX_TEXT - len(mark) - len(tail) - 1]
+        known = f"{mark} {text}".rstrip()[:KNOWN_BY]  # the number alone may be of the hub before this one
+        row = hub.db.execute("SELECT id FROM messages WHERE sender = ? AND substr(text, 1, ?) = ?",
+                             (sender, len(known), known)).fetchone()
+        if row:
+            self.store.end_copy(self.host.name, message["id"], row["id"])
+            return
         to = self.store.find(self.host.name, message["recipient"])
-        text = message["text"][:MAX_TEXT - len(mark) - len(tail) - 1] + tail
+        text += tail
         copy = hub.post(sender, f"{mark} {text}", to=to["name"] if to else message["recipient"],
                         project=message["project"], kind=message["kind"] if message["kind"] in KINDS else "update",
                         ref=message["ref"] if ref is None else ref,

@@ -25,6 +25,7 @@ from .hosts import HostConfig
 RECENT = timedelta(hours=24)
 MAX_RUNS = 2000
 PAGE_EVENTS = 200
+LOOK_AGAIN = 60.0  # seconds between two searches for a clone that is not there yet
 LOG_TAIL = 65536
 LIVE = ("waiting", "starting", "working")
 GIT_TIMEOUT = 120
@@ -60,6 +61,7 @@ class LocalHost:
         self._look_for_clones()
 
     def _look_for_clones(self) -> None:
+        self._looked = time.monotonic()
         missing = {p: key for p, key in self.config.wanted.items() if p not in self.config.projects}
         found = clones.by_origin(self.config.roots, missing)
         self.config.projects.update({project: repos[0] for project, repos in found.items() if len(repos) == 1})
@@ -119,12 +121,15 @@ class LocalHost:
 
     def _line(self, h: Hub) -> dict:
         """What the machine still takes, by the limits of its first project."""
-        orch = next((o for o in map(self._orchestration, self.config.projects) if o), None)
+        if set(self.config.wanted) - set(self.config.projects) and time.monotonic() - self._looked > LOOK_AGAIN:
+            self._look_for_clones()
+        projects = list(self.config.projects)  # another request may add a clone meanwhile
+        orch = next((o for o in map(self._orchestration, projects) if o), None)
         room = dispatch.room(h, resources.settings(orch), probe=self.probe)
         snap = room.snapshot
         used = round(100 * (1 - snap.available / snap.total)) if snap.total and snap.available is not None else None
         return {"name": self.config.name, "live": room.live, "slots": room.slots, "memory": used,
-                "projects": sorted(self.config.projects), "tools": list(self.config.tools)}
+                "projects": sorted(projects), "tools": list(self.config.tools)}
 
     def _worker(self, h: Hub, run: dict, session: dict, said: _Said, asked: list[dict]) -> dict:
         question = self._open_question(h, run, session, said)
@@ -202,8 +207,9 @@ class LocalHost:
             perm = permits.decide(h, perm_id, allow, OWNER)
             return {"id": perm["id"], "state": perm["state"]}
 
-    def _project(self, project: str, tool: str, look: bool = True) -> tuple[Path, dict]:
-        """The project's repository and its orchestration config, when this machine can run `tool` there."""
+    def _project(self, project: str, tool: str | None, look: bool = True) -> tuple[Path, dict]:
+        """The project's repository and its orchestration config, when this machine can run `tool` there; without
+        `tool` only the project itself is looked at."""
         if look and project in self.config.wanted and project not in self.config.projects:
             self._look_for_clones()
         repo = self.config.projects.get(project)
@@ -217,7 +223,7 @@ class LocalHost:
         if repo is None:
             raise HubError(f'project "{project}" is not in hosts.json: add its folder under '
                            f"hosts.{self.config.name}.projects")
-        if tool not in self.config.tools:
+        if tool is not None and tool not in self.config.tools:
             raise HubError(f'tool "{tool}": {self.config.name} has {", ".join(self.config.tools)}')
         if not (repo / ".git").exists():
             raise HubError(f"{self.config.name}: {repo} is not a git repository")
@@ -326,7 +332,7 @@ class LocalHost:
         self._look_for_clones()
         for project in {**self.config.projects, **self.config.wanted}:
             try:
-                self._project(project, self.config.tools[0], look=False)
+                self._project(project, None, look=False)
             except HubError as exc:
                 found.append(f"{project}: {exc}")
         return found
@@ -366,6 +372,7 @@ class LocalHost:
             latest: dict[str, dict] = {}
             for run in dispatch.runs(h, limit=MAX_RUNS):
                 latest.setdefault(run["name"], run)
+            listed = {repo.name: project for project, repo in list(self.config.projects.items())}
             workers = []
             for run in latest.values():
                 live = run["state"] in dispatch.ALIVE_STATES or dispatch.stopping(run)
@@ -373,7 +380,7 @@ class LocalHost:
                     session = h.session(run["name"]) or {}
                     workers.append({**{k: run[k] for k in (
                         "id", "name", "tool", "key", "card", "project", "branch", "orchestrator", "started_at")},
-                        "live": live, "state": session.get("state") or "idle", "status": session.get("status") or ""})
+                        "listed": listed.get(run["project"], run["project"]), "live": live, "state": session.get("state") or "idle", "status": session.get("status") or ""})
             last = h.last_id()  # before the messages are read: one that comes in between belongs to the next round
             if after is None:
                 return {"workers": workers, "messages": [], "cursor": last}
@@ -434,7 +441,11 @@ class LocalHost:
                 return None  # a half-made folder makes the repeat refuse
             worker = str(params.get("worker") or params.get("to"))
             if method == "stop":
-                return {"name": worker, "state": "stopped"} if dispatch.last_run(h, worker)["state"] == "stopped" else None
+                run = dispatch.last_run(h, worker)
+                told = h.db.execute("SELECT 1 FROM messages WHERE recipient = ? AND at >= ? AND kind = 'event' AND "
+                                    "substr(text, 1, 8) = 'stopped '", (run["name"], at)).fetchone()
+                done = run["state"] == "stopped" and (told or (run["ended_at"] or "") >= at)
+                return {"name": worker, "state": "stopped"} if done else None
             sent = h.db.execute("SELECT id FROM messages WHERE recipient = ? AND at >= ? AND text = ? AND kind != 'event'",
                                 (worker, at, params["text"].strip()[:MAX_TEXT])).fetchone()
             if method == "post":

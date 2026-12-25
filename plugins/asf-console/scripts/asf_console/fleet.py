@@ -5,7 +5,6 @@ import json
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -74,14 +73,15 @@ class Fleet:
                 "hidden": sum(state["hidden"] for state in states)}
 
     def _with_branch(self, worker: dict) -> dict:
-        """A worker of another machine with what was collected from it and whether it holds its ticket here."""
+        """A worker of another machine with its name in this hub, what was collected from it and whether it holds its
+        ticket here."""
         mirror = self.mirrors.get(worker.get("host", ""))
         if mirror is None or self.store is None:
             return worker
         row = self.store.find(mirror.host.name, worker["name"])
         if row is None:
-            return worker
-        return {**worker, "collected": json.loads(row["collected"]) if row["collected"] else None,
+            return {**worker, "home_name": mirror.home_name(worker["name"]), "collected": None, "locked": ""}
+        return {**worker, "home_name": row["name"], "collected": json.loads(row["collected"]) if row["collected"] else None,
                 "locked": row["lock"] if row["state"] != "ended" and not row["unlocked"] else ""}
 
     def machine(self, name: object) -> Poller:
@@ -101,7 +101,10 @@ class Fleet:
             self.machine(host)
             return host, worker
         row = self.store.worker(worker) if self.store else None
-        return (row["host"], row["there"]) if row else (self.home, worker)
+        if row:
+            return row["host"], row["there"]
+        there, _, name = worker.rpartition(".")  # launched there by hand and not followed yet: Mirror.home_name
+        return (name, there) if there and name in self.mirrors else (self.home, worker)
 
     def tell(self, host: str | None, worker: str, text: str, now: bool = False, by: str = OWNER) -> dict:
         host, worker = self._find(host, worker)
@@ -109,15 +112,22 @@ class Fleet:
         if mirror is None:
             return self.machine(host).host.tell(worker, text, now=now, by=by)
         row = self._store.find(host, worker) or mirror.adopt(worker)
-        with mirror.starting if row["state"] == "ended" else nullcontext():
-            return self._tell_far(mirror, row["name"], text, now, by)
+        out = None if row["state"] == "ended" else self._tell_far(mirror, row["name"], text, now, by, alone=False)
+        if out is None:
+            with mirror.starting:
+                out = self._tell_far(mirror, row["name"], text, now, by, alone=True)
+        assert out is not None
+        return out
 
-    def _tell_far(self, mirror: Mirror, name: str, text: str, now: bool, by: str) -> dict:
+    def _tell_far(self, mirror: Mirror, name: str, text: str, now: bool, by: str, alone: bool) -> dict | None:
         """A finished worker takes its ticket again before it goes on; a ticket taken meanwhile refuses. One thought
-        live may have ended unseen: then it goes on all the same, and the mirror sees to the ticket."""
+        live may have ended unseen: then it goes on all the same, and the mirror sees to the ticket. None when the
+        worker has ended and the caller does not hold `mirror.starting` (`alone`)."""
         with mirror.turn:
             row = self._store.worker(name) or {}
             ended = row["state"] == "ended"  # another message may have resumed it since
+            if ended and not alone:
+                return None
             if ended:
                 self._claim(name, row["lock"], mirror)
                 self._store.save(name, state="launching", renewed_at=self.clock(), unlocked=0)
@@ -125,7 +135,7 @@ class Fleet:
         try:
             out = mirror.remote.tell(worker=row["there"], text=text, now=now, by=by)
             if out["how"] == "resume" and not ended:
-                self._store.save(name, state="launching", renewed_at=0)
+                self._store.save(name, state="launching", renewed_at=0, unlocked=0)
         except HubError as exc:
             if ended and not (isinstance(exc, Disconnected) and exc.sent):
                 self._release(name, row["lock"])
@@ -160,7 +170,7 @@ class Fleet:
     def collect(self, host: str | None, worker: str) -> dict:
         host, worker = self._find(host, worker)
         mirror = self._mirror(host, "its branch is already here")
-        return mirror.collect(self._row(host, worker)["name"])
+        return mirror.collect((self._store.find(host, worker) or mirror.adopt(worker))["name"])
 
     def unlock(self, host: str | None, worker: str) -> dict:
         host, worker = self._find(host, worker)
@@ -201,7 +211,8 @@ class Fleet:
             raise HubError(f"{host}: {there['problem']}")
         repo = Path(there.get("repo") or mirror.host.projects[project])
         with mirror.starting:
-            return {"host": host, **self._dispatch_far(mirror, project, repo, key, brief, tool, model, by, commit, reuse)}
+            return {"host": host, **self._dispatch_far(mirror, project, repo, key, brief, tool, model, by, commit, base,
+                                                       reuse)}
 
     def _commit(self, project: str, base: str | None) -> str | None:
         """The commit a worker elsewhere starts from, by the clone of this machine; None without a clone."""
@@ -233,9 +244,9 @@ class Fleet:
         return max(fit, key=lambda name: (name != self.home, found[name]["slots"], -names.index(name)))
 
     def _dispatch_far(self, mirror: Mirror, project: str, repo: Path, key: str, brief: str, tool: str,
-                      model: str | None, by: str, commit: str | None, reuse: bool) -> dict:
+                      model: str | None, by: str, commit: str | None, base: str | None, reuse: bool) -> dict:
         """The ticket's lock is taken in this hub first and given back when the launch is refused; when nobody knows
-        whether it happened, the mirror finds out."""
+        whether it happened, the mirror finds out. `base` counts where this machine has no clone to name the commit."""
         key = key.strip()
         name = check_name(f"{repo.name}-{key.lower()}-{tool}-{mirror.host.name}")
         known = self._store.worker(name)
@@ -251,7 +262,8 @@ class Fleet:
                              renewed_at=self.clock(), unlocked=0, conflict="", collected="")
             try:
                 mirror.remote.dispatch(project=project, key=key, brief=far_brief(brief, mirror.host.name, str(repo)),
-                                       tool=tool, model=model, by=by, name=name, base=commit or "HEAD", reuse=reuse)
+                                       tool=tool, model=model, by=by, name=name, base=commit or base or "HEAD",
+                                       reuse=reuse)
             except HubError as exc:
                 if not (isinstance(exc, Disconnected) and exc.sent):
                     self._release(name, lock)

@@ -89,6 +89,10 @@ class CloneTest(Case):
             with self.subTest(url=url):
                 self.assertEqual(clones.address(url), "github.com/acme/api")
 
+    def test_a_group_named_by_a_number_is_no_port(self):
+        self.assertEqual(clones.address("git@git.acme.io:12345/api.git"), "git.acme.io/12345/api")
+        self.assertEqual(clones.over_https("git@git.acme.io:12345/api.git"), "https://git.acme.io/12345/api.git")
+
     def test_clones_are_found_by_name_and_by_origin_worktrees_are_not(self):
         bare = origin(self.tmp)
         root = self.tmp / "src"
@@ -194,8 +198,26 @@ class TwoComputersTest(Case):
         self.assertEqual(self.read()["placement"], {"*": ["mac"], "acme-api": ["mac", "pc"]})
         self.assertIn("acme-api: mac, pc", self.main("projects")[1])
         with patch.object(launchd, "restart", return_value=False):
-            self.assertIn("asf-console run", self.main("projects", "place", "*", "all")[1])
+            self.assertIn("asf-console run", self.main("projects", "place", "*", "all")[2])
         self.assertEqual(self.read()["placement"]["*"], "all")
+
+    def test_json_goes_after_the_command_and_stays_json(self):
+        self.config({"*": ["mac"]})
+        with patch.object(launchd, "restart", return_value=False):
+            for argv in (("projects", "place", "acme-api", "mac", "--json"), ("projects", "--json", "place", "acme-api", "mac")):
+                with self.subTest(argv=argv):
+                    code, out, err = self.main(*argv)
+                    self.assertEqual((code, json.loads(out)["acme-api"]), (0, ["mac"]))
+                    self.assertIn("asf-console run", err)
+        self.assertTrue(cli._parser().parse_args(["projects", "clone", "a", "--host", "pc", "--json"]).json)
+
+    def test_this_machine_answers_only_for_projects_it_may_run(self):
+        self.write(placement={"shop": ["pc"]}, hosts={
+            "mac": {"projects": {"shop": "/nowhere/shop", "api": "/nowhere/api"}, "tools": ["claude"]},
+            "pc": {"ssh": ["false"]}})
+        found = " ".join(json.loads(self.main("hosts", "check", "--json")[1])["mac"])
+        self.assertIn("/nowhere/api", found)
+        self.assertNotIn("/nowhere/shop", found)
 
     def test_a_wrong_change_leaves_the_file_alone(self):
         self.config({"*": ["mac"]})
