@@ -123,6 +123,10 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-25, night) — core 0.16.0, asf-console 0.3.2, asf-dotnet 0.5.5, asf-typescript/asf-swift/asf-python 0.2.5
+
+The task file: with the `taskContext` block a session keeps `<dir>/<KEY>.md` — done, decided, ruled out, next — and a hook brings it back after a compaction and into a new session of the task ([task-context.md](../task-context.md)). The packs carry only the shared config reader.
+
 ## Done (2026-12-25) — core 0.15.1, asf-console 0.3.1, asf-dotnet 0.5.4, asf-typescript/asf-swift/asf-python 0.2.4
 
 - The Telegram bot writes only when the owner is asked something: a `question` or `request` to `owner`, a question a session has kept open for 5 minutes, a worker's permission request ([orchestrate.md](../orchestrate.md)).
