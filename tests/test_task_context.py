@@ -119,6 +119,23 @@ class ComeBackTest(Case):
         self.assertLess(len(got), 10_000)
         self.assertIn("read the rest", got)
 
+    def test_one_file_under_two_spellings_is_one_task(self):
+        path = self.file()
+        link = self.root.parent / "link"
+        link.symlink_to(self.root)
+        self.used(90_000)
+        self.touch("Write", link / "temp" / "plans" / "tasks" / "ABC-7.md")
+        self.assertIn(f'file="{path}"', self.fire("SessionStart", source="compact"))
+        self.fire("PostToolUse", tool_name="Write", tool_input={"file_path": "temp/plans/tasks/ABC-7.md"})
+        self.assertIn(f'file="{path}"', self.fire("SessionStart", source="compact"))
+
+    def test_an_old_state_that_another_session_has_just_removed_is_no_matter(self):
+        state = self.root.parent / "state"
+        state.mkdir()
+        (state / "gone.json").symlink_to(state / "nowhere")
+        self.touch("Write", self.file())
+        self.assertIn("Add paging.", self.fire("SessionStart", source="compact"))
+
     def test_a_deleted_file_is_forgotten(self):
         path = self.file()
         self.touch("Write", path)

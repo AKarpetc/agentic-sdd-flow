@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -90,8 +90,9 @@ def _save(session: str, tie: Tie) -> None:
     path = _state_path(session)
     if not path.exists():
         for old in path.parent.glob("*.*"):
-            if old.stat().st_mtime < time.time() - KEEP_DAYS * 86400:
-                old.unlink(missing_ok=True)
+            with suppress(OSError):  # another session may have removed it
+                if old.stat().st_mtime < time.time() - KEEP_DAYS * 86400:
+                    old.unlink()
     _replace(path, json.dumps(asdict(tie)))
 
 
@@ -158,10 +159,10 @@ def _tie_to(tie: Tie, path: Path, by: str, used: int) -> None:
     tie.saved, tie.asked, tie.times = used, used, 0
 
 
-def _wrote(tie: Tie, tool: object, args: dict) -> bool:
+def _wrote(tie: Tie, tool: object, path: Path | None, args: dict) -> bool:
     """Whether this session wrote its file by this call; another session's change says nothing about this one."""
     if tool in WRITE_TOOLS:
-        return args.get("file_path") == tie.file
+        return str(path) == tie.file
     return (tool == "Bash" and Path(tie.file).name in str(args.get("command") or "")
             and Path(tie.file).stat().st_mtime != tie.mtime)
 
@@ -171,10 +172,11 @@ def _follow(tie: Tie, payload: dict, folder: Path, used: int) -> None:
     tool = payload.get("tool_name")
     args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     name = args.get("file_path")
-    if tool in FILE_TOOLS and isinstance(name, str) and _is_task(Path(name), folder) and name != tie.file \
+    path = (Path(str(payload.get("cwd") or ".")) / name).resolve() if isinstance(name, str) and name else None
+    if tool in FILE_TOOLS and path and _is_task(path, folder) and str(path) != tie.file \
             and (tool in WRITE_TOOLS or not tie.file):
-        _tie_to(tie, Path(name), "write" if tool in WRITE_TOOLS else "read", used)
-    elif tie.file and _wrote(tie, tool, args):
+        _tie_to(tie, path, "write" if tool in WRITE_TOOLS else "read", used)
+    elif tie.file and _wrote(tie, tool, path, args):
         tie.by, tie.mtime, tie.saved = "write", Path(tie.file).stat().st_mtime, used
 
 
@@ -215,7 +217,7 @@ def handle(payload: dict) -> str | dict | None:
     settings = asf_config.task_context_config(config)
     if settings is None:
         return None
-    folder, event = root / settings["dir"], str(payload.get("hook_event_name"))
+    folder, event = (root / settings["dir"]).resolve(), str(payload.get("hook_event_name"))
     session = str(payload.get("session_id") or "unknown")
     used = _used(payload) if event in ("UserPromptSubmit", "PostToolUse") else 0
     with _alone(session):
