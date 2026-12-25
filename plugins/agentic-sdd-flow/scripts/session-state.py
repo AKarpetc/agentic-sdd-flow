@@ -13,12 +13,12 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from asf_hub import redact  # noqa: E402
+from asf_hub import ASKS, redact  # noqa: E402
 
 MAX_STATUS = 200
 REPEAT_SECONDS = 60
 BUSY_TIMEOUT = 0.3
-WAITING = ("idle_prompt", "elicitation_dialog", "agent_needs_input")
+QUESTIONS = {"permission_prompt": "blocked", "elicitation_dialog": "waiting", "agent_needs_input": "waiting"}
 STATES = {
     "SessionStart": "idle",
     "UserPromptSubmit": "working",
@@ -41,12 +41,10 @@ def transition(payload: dict) -> tuple[str, str | None] | None:
     name = payload.get("hook_event_name")
     if name == "Notification":
         kind = payload.get("notification_type")
-        message = mask(str(payload.get("message") or ""))
-        if kind == "permission_prompt":
-            return "blocked", message
-        if kind in WAITING:
-            return "waiting", message
-        return None
+        message = str(payload.get("message") or "")
+        if kind in QUESTIONS:
+            return QUESTIONS[kind], mask(ASKS + message)
+        return ("waiting", mask(message)) if kind == "idle_prompt" else None
     if name == "StopFailure":
         return "blocked", mask(f"error: {payload.get('error') or 'unknown'}")
     state = STATES.get(str(name))

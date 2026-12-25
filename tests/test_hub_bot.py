@@ -180,34 +180,97 @@ class PlainPasswordTest(BotCase):
 
 
 class NotifyTest(BotCase):
+    """Telegram gets questions only; everything else waits in /status."""
+
+    ASKING = "asks you: Claude needs your permission to use AskUserQuestion"
+
+    def learn(self) -> None:
+        self.hub.join("w1", "claude")
+        self.bot.poll_once(timeout=0)
+
+    def later(self, **kw) -> None:
+        self.clock.tick(**kw)
+        self.bot.poll_once(timeout=0)
+
     def test_the_first_poll_learns_the_state_without_sending(self):
         self.hub.join("w1", "claude")
-        self.hub.set_status("w1", state="blocked", status="x")
+        self.hub.set_status("w1", state="blocked", status=self.ASKING)
+        self.hub.post("w1", "an old question", to="owner", kind="question")
+        self.clock.tick(minutes=10)
+        self.bot.poll_once(timeout=0)
+        self.later(minutes=10)
+        self.assertEqual(self.tg.sent(), [])
+
+    def test_states_that_ask_nothing_are_not_sent(self):
+        self.learn()
+        for state, status in (("working", ""), ("idle", ""), ("done", "finished"), ("blocked", "error: rate_limit"),
+                              ("waiting", "Claude is waiting for your input"), ("waiting", "report ready")):
+            with self.subTest(state=state, status=status):
+                self.hub.set_status("w1", state=state, status=status)
+                self.later(minutes=10)
+                self.assertEqual(self.tg.sent(), [])
+
+    def test_a_failed_run_is_not_sent(self):
+        self.learn()
+        self.hub.db.execute("INSERT INTO runs (name, tool, orchestrator, cwd, argv, log, report, state, started_at, "
+                            "ended_at) VALUES ('w1', 'claude', 'orch', '/', '[]', '', '', 'failed', ?, ?)",
+                            (self.clock().isoformat(), self.clock().isoformat()))
+        self.later(minutes=10)
+        self.assertEqual(self.tg.sent(), [])
+
+    def test_a_question_open_in_a_session_is_sent_once_after_five_minutes(self):
+        self.learn()
+        self.hub.set_status("w1", state="blocked", status=self.ASKING)
+        self.later(minutes=4)
+        self.assertEqual(self.tg.sent(), [])
+        self.later(minutes=1)
+        self.later(minutes=30)
+        self.assertEqual(self.tg.sent(), ["❓ w1 " + self.ASKING])
+
+    def test_a_question_answered_within_five_minutes_is_not_sent(self):
+        self.learn()
+        self.hub.set_status("w1", state="blocked", status=self.ASKING)
+        self.later(minutes=2)
+        self.hub.set_status("w1", state="working")
+        self.later(minutes=10)
+        self.assertEqual(self.tg.sent(), [])
+
+    def test_a_question_or_request_to_the_owner_is_sent_once_at_once(self):
+        self.learn()
+        self.hub.post("w1", "Deploy failed twice: retry or skip the window?", to="owner", kind="question")
+        self.hub.post("w1", "Renew the Vault token", to="owner", kind="request")
+        self.bot.poll_once(timeout=0)
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent(), ["❓ w1: Deploy failed twice: retry or skip the window?",
+                                          "❓ w1: Renew the Vault token"])
+
+    def test_a_workers_question_says_how_to_answer(self):
+        self.learn()
+        self.hub.db.execute("INSERT INTO runs (name, tool, orchestrator, cwd, argv, started_at) "
+                            "VALUES ('w1', 'claude', 'orch', '/', '[]', ?)", (self.clock().isoformat(),))
+        self.hub.post("w1", "Retry?", to="owner", kind="question")
+        self.bot.poll_once(timeout=0)
+        self.assertEqual(self.tg.sent(), ["❓ w1: Retry?\n/tell w1 <answer>"])
+
+    def test_other_messages_are_not_sent(self):
+        self.learn()
+        self.hub.join("orch", "claude")
+        for to, kind in (("owner", "update"), ("owner", "done"), ("owner", "event"), ("all", "question"),
+                         ("orch", "question")):
+            self.hub.post("w1", "text", to=to, kind=kind)
         self.bot.poll_once(timeout=0)
         self.assertEqual(self.tg.sent(), [])
 
-    def test_a_session_turning_blocked_waiting_or_done_is_sent_once(self):
-        self.hub.join("w1", "claude")
-        self.hub.set_status("w1", state="working")
+    def test_a_question_whose_sending_failed_is_sent_on_the_next_poll(self):
+        self.learn()
+        self.hub.post("w1", "Retry?", to="owner", kind="question")
+        self.tg.failing.add("sendMessage")
+        with self.assertRaises(RuntimeError):
+            self.bot.poll_once(timeout=0)
+        self.tg.failing.clear()
+        self.tg.calls.clear()
         self.bot.poll_once(timeout=0)
-        self.clock.tick(minutes=1)
-        self.hub.set_status("w1", state="blocked", status="Claude needs your permission to use Bash")
-        self.bot.poll_once(timeout=0)
-        self.bot.poll_once(timeout=0)
-        self.assertEqual(self.tg.sent(), ["! w1 blocked — Claude needs your permission to use Bash"])
-        self.clock.tick(minutes=1)
-        self.hub.set_status("w1", state="done", status="")
-        self.bot.poll_once(timeout=0)
-        self.assertEqual(self.tg.sent()[-1], "✓ w1 done")
-
-    def test_working_and_idle_are_not_sent(self):
-        self.hub.join("w1", "claude")
-        self.bot.poll_once(timeout=0)
-        self.hub.set_status("w1", state="working")
-        self.bot.poll_once(timeout=0)
-        self.hub.set_status("w1", state="idle")
-        self.bot.poll_once(timeout=0)
-        self.assertEqual(self.tg.sent(), [])
+        self.assertEqual(self.tg.sent(), ["❓ w1: Retry?"])
 
 
 class PermissionTest(BotCase):
@@ -414,10 +477,12 @@ class ProjectBotsTest(BotCase):
         self.hub.join("b", "claude", project="Other")
         acme.poll_once(timeout=0)
         self.clock.tick(minutes=1)
-        self.hub.set_status("a", state="blocked", status="needs permission")
-        self.hub.set_status("b", state="blocked", status="needs permission")
+        for name in ("a", "b"):
+            self.hub.set_status(name, state="blocked", status="asks you: needs permission")
+            self.hub.post(name, "Go on?", to="owner", kind="question", project="Acme" if name == "a" else "Other")
+        self.clock.tick(minutes=5)
         acme.poll_once(timeout=0)
-        self.assertEqual(self.tg.sent(), ["! a blocked — needs permission"])
+        self.assertEqual(self.tg.sent(), ["❓ a: Go on?", "❓ a asks you: needs permission"])
         self.tg.message("/status")
         acme.poll_once(timeout=0)
         self.assertIn("a blocked", self.tg.sent()[-1])

@@ -1,4 +1,4 @@
-"""Hub bot: Telegram without a model — the brief, state notifications and guarded commands for the owner.
+"""Hub bot: Telegram without a model — the brief, questions to the owner and guarded commands.
 
 Only the owner's chat is served. Reading (/status) needs nothing; acting (/orch, /stop, /tell) needs ASF_BOT_PASSWORD
 sent as a plain message when one is set: a 4-hour window ending by local midnight, an hour's lockout after five wrong
@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import brief, dispatch, permits
+from . import ASKS, brief, dispatch, permits
 from .redact import scrub
 from .store import OWNER, Hub, HubError, hub_dir, local_time
 
@@ -34,8 +34,9 @@ STRANGER_WINDOW = timedelta(hours=1)
 PENDING_TTL = timedelta(minutes=10)
 BUTTON_RE = re.compile(r"perm:(\d+):(allow|deny)\Z")
 DECIDED = {"allowed": "✓", "denied": "✗", "gone": "—"}
-NOTIFY = {"blocked": "!", "waiting": "?", "done": "✓"}
-FAILED_RUNS = ("failed", "lost")
+ASKING_STATES = ("blocked", "waiting")
+ASKED_KINDS = ("question", "request")
+UNANSWERED = timedelta(minutes=5)
 HELP = ("/status — who needs you, who works, failed runs\n"
         "<password> — open acting commands for 4 h (the message is deleted)\n"
         "/lock — close them now\n"
@@ -343,33 +344,40 @@ class Bot:
     # ---------- notifications ----------
 
     def notify(self) -> None:
-        """One message with every session that turned blocked, waiting or done and every newly failed run."""
-        first = self._get("init") is None
-        lines = []
+        """Questions only: messages to the owner, questions a session left open for UNANSWERED, permission requests."""
         keep = set(self.settings.projects)
+        self._notify_messages(keep)
+        self._notify_open_questions(keep)
+        self._set("init", "1")
+        self._notify_permissions([*keep, ""] if keep else None)
+
+    def _notify_messages(self, keep: set[str]) -> None:
+        """Each new question or request to the owner; the first poll only learns where the hub's messages end."""
+        last = self._get("asked")
+        if last is None:
+            self._set("asked", str(self.hub.db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]))
+            return
+        rows = self.hub.db.execute("SELECT id, sender, project, kind, text FROM messages WHERE id > ? AND recipient = ? "
+                                   "ORDER BY id", (int(last), OWNER)).fetchall()
+        for m in rows:
+            if m["kind"] in ASKED_KINDS and (not keep or m["project"] in keep or not m["project"]):
+                worker = self.hub.db.execute("SELECT 1 FROM runs WHERE name = ? LIMIT 1", (m["sender"],)).fetchone()
+                self.send(f"❓ {m['sender']}: {m['text']}" + (f"\n/tell {m['sender']} <answer>" if worker else ""))
+            self._set("asked", str(m["id"]))
+
+    def _notify_open_questions(self, keep: set[str]) -> None:
+        first = self._get("init") is None
         for s in self.hub.sessions():
-            if s["tool"] == "human" or (keep and s["project"] not in keep):
+            if s["state"] not in ASKING_STATES or not s["status"].startswith(ASKS) or (keep and s["project"] not in keep):
                 continue
             signature = f"{s['state']}|{s['status_at']}"
             if self._get(f"seen:{s['name']}") == signature:
                 continue
-            self._set(f"seen:{s['name']}", signature)
-            mark = NOTIFY.get(s["state"])
-            asking = s["state"] == "blocked" and str(s["status"] or "").startswith("permission #")
-            if not first and mark and not asking:
-                status = f" — {s['status']}" if s["status"] and s["state"] != "done" else ""
-                lines.append(f"{mark} {s['name']} {s['state']}{status}")
-        for r in dispatch.runs(self.hub, limit=50):
-            if r["state"] not in FAILED_RUNS or (keep and r["project"] not in keep) or self._get(f"run:{r['id']}"):
-                continue
-            self._set(f"run:{r['id']}", r["state"])
             if not first:
-                code = f", code {r['exit_code']}" if r["exit_code"] is not None else ""
-                lines.append(f"✗ #{r['id']} {r['name']} {r['card']} {r['state']}{code}")
-        self._set("init", "1")
-        if lines:
-            self.send("\n".join(lines))
-        self._notify_permissions([*keep, ""] if keep else None)
+                if self.hub.clock() - datetime.fromisoformat(s["status_at"]) < UNANSWERED:
+                    continue
+                self.send(f"❓ {s['name']} {s['status']}")
+            self._set(f"seen:{s['name']}", signature)
 
     def _notify_permissions(self, projects: list[str] | None) -> None:
         """Each new request once with Allow/Deny buttons; once decided anywhere, its message shows the outcome."""

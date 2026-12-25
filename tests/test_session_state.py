@@ -32,13 +32,14 @@ class TransitionTest(unittest.TestCase):
     def test_permission_prompt_blocks_with_the_notification_text(self):
         got = hook.transition(event("Notification", notification_type="permission_prompt",
                                     message="Claude needs your permission to use Bash"))
-        self.assertEqual(got, ("blocked", "Claude needs your permission to use Bash"))
+        self.assertEqual(got, ("blocked", "asks you: Claude needs your permission to use Bash"))
 
-    def test_questions_and_idle_prompts_mean_waiting(self):
-        for kind in ("idle_prompt", "elicitation_dialog", "agent_needs_input"):
+    def test_questions_and_idle_prompts_mean_waiting_and_only_questions_say_so(self):
+        for kind, status in (("idle_prompt", "m"), ("elicitation_dialog", "asks you: m"),
+                             ("agent_needs_input", "asks you: m")):
             with self.subTest(kind=kind):
                 self.assertEqual(hook.transition(event("Notification", notification_type=kind, message="m")),
-                                 ("waiting", "m"))
+                                 ("waiting", status))
 
     def test_other_notifications_change_nothing(self):
         self.assertIsNone(hook.transition(event("Notification", notification_type="auth_success", message="ok")))
@@ -163,7 +164,7 @@ class HookRunTest(unittest.TestCase):
                             message="Claude needs your permission to use Bash"))
         got = self.sessions()["web-api-abcdef-claude"]
         self.assertEqual((got["project"], got["state"], got["status"]),
-                         ("web-api", "blocked", "Claude needs your permission to use Bash"))
+                         ("web-api", "blocked", "asks you: Claude needs your permission to use Bash"))
 
     def test_the_same_state_within_a_minute_is_not_written_again(self):
         env = {"ASF_HUB_SESSION": "w1"}

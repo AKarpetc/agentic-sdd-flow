@@ -88,8 +88,9 @@ The core's `session-state.py` hook keeps each recorded session's `state` current
 | Event | State |
 |---|---|
 | `UserPromptSubmit`, `PostToolUse` | `working` |
-| `Notification` `permission_prompt`, `StopFailure` | `blocked` (status: the notification text or `error: <type>`) |
-| `Notification` `idle_prompt`, `elicitation_dialog`, `agent_needs_input` | `waiting` (status: the notification text) |
+| `Notification` `permission_prompt`, `StopFailure` | `blocked` (status: `asks you: <notification text>` or `error: <type>`) |
+| `Notification` `elicitation_dialog`, `agent_needs_input` | `waiting` (status: `asks you: <notification text>`) |
+| `Notification` `idle_prompt` | `waiting` (status: the notification text) |
 | `SessionStart`, `Stop`, `Interrupt` | `idle` |
 | `SessionEnd` | `done` |
 
@@ -244,9 +245,9 @@ two-step verification.
 | `/deny <id>`, Deny button | no | denies it |
 | `/lock` | no | closes the acting commands now |
 
-The bot sends one line when a session turns `blocked`, `waiting` or `done` and when a run fails, never the same
-state twice, and each permission request with its buttons; once a request is decided anywhere its message shows the
-outcome. While a worker runs it polls Telegram every 3 s, otherwise every 25 s; a project bot also sends requests
+The bot writes only when you are asked something: a `question` or `request` posted to `owner`, a question or permission
+prompt a session has kept open for 5 minutes, and each worker permission request with its buttons; once a request is
+decided anywhere its message shows the outcome. Finished, idle and failed work is in `/status`. While a worker runs it polls Telegram every 3 s, otherwise every 25 s; a project bot also sends requests
 that carry no project. Stickers and photos are not taken as a password. Its offset, window and what it sent live in
 the hub's `meta` table.
 
