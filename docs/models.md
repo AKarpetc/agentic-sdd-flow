@@ -50,4 +50,6 @@ quota comes back; until then the model is not asked again (`~/.agentic-sdd-flow/
 everybody who did not take part and why. When nobody of a stage is left, the work stops and asks you.
 
 Antigravity reviews in plan mode and a sandbox, in a detached worktree of its own. Its findings go through the same
-check as those of any other reviewer.
+check as those of any other reviewer. A Gemini model refuses a request when an MCP server of `agy` describes a tool with
+a schema it does not take; the review is then asked again, up to four times. When that does not help, `agy mcp list` shows
+the servers and `agy mcp disable` turns one off.

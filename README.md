@@ -374,6 +374,12 @@ Agents: 3 (2 measured, 1 not measured) · cache 80% of input · $2.00 + unpriced
 
 Only subagents are counted, not the main session. Antigravity and Codex runs are not measured yet.
 
+`bin/session-report.py [--days 14] [--save FILE] [--against FILE]` looks at a whole period instead: it counts sessions,
+prompts, interrupts, compactions, tool errors and denials, skills, agents, hook times and cost over Claude Code's own
+transcripts of every project on the machine. `--save` keeps the numbers as JSON, `--against` compares with saved ones per
+day. Only counts and the first words of tool errors are kept, with secrets masked. Claude Code deletes a transcript after
+30 days (`cleanupPeriodDays`).
+
 ## Session hub and orchestrator
 
 `bin/asf-hub` is a session hub shared by parallel agent sessions on one machine: sessions and their states,

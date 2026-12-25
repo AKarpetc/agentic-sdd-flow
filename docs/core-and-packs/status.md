@@ -123,6 +123,14 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-25) — core 0.15.1, asf-console 0.3.1, asf-dotnet 0.5.4, asf-typescript/asf-swift/asf-python 0.2.4
+
+- The Telegram bot writes only when the owner is asked something: a `question` or `request` to `owner`, a question a session has kept open for 5 minutes, a worker's permission request ([orchestrate.md](../orchestrate.md)).
+- `bin/session-report.py` counts a period of work from Claude Code's transcripts and compares it with a saved one.
+- An `sdd` run stops when no configured model reviews a task, and a writer that asks for a stronger model gets the next one of the stage.
+- `models.py` and `asf-hosts` work on the project named by `--project-dir`, whatever project the session runs in.
+- `asf-console` finds workers launched by hand on other machines under the names `team` prints, hears a hub that was made anew there and keeps `--base` for projects this machine has no clone of.
+
 ## Done (2026-12-24, late night) — core 0.15.0, asf-console 0.3.0, asf-dotnet 0.5.3, asf-typescript/asf-swift/asf-python 0.2.3
 
 - Models by stage: the `models` block says who plans, writes and reviews, with `and`/`or`, `escalateAfter`, `risky` and the project's own `reviewers`; a request in the conversation wins for that ticket, quotas are remembered and whoever did not take part is named ([models.md](../models.md)). The comparison with one model for everything is still to be measured.

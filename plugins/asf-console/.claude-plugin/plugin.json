@@ -1,6 +1,6 @@
 {
   "name": "asf-console",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A local web page over the agentic-sdd-flow session hub: the workers it launched, their conversations, and answering, stopping and launching them.",
   "author": { "name": "Artyom Karpets" },
   "homepage": "https://github.com/AKarpetc/agentic-sdd-flow",

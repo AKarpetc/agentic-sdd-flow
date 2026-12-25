@@ -8,7 +8,7 @@
     {
       "name": "agentic-sdd-flow",
       "description": "Spec-driven agentic development flow \u2014 language-agnostic core",
-      "version": "0.15.0",
+      "version": "0.15.1",
       "source": "./plugins/agentic-sdd-flow",
       "author": {
         "name": "Artyom Karpets"
@@ -17,7 +17,7 @@
     {
       "name": "asf-dotnet",
       "description": ".NET language pack for agentic-sdd-flow",
-      "version": "0.5.3",
+      "version": "0.5.4",
       "source": "./plugins/asf-dotnet",
       "author": {
         "name": "Artyom Karpets"
@@ -26,7 +26,7 @@
     {
       "name": "asf-typescript",
       "description": "TypeScript and JavaScript language pack for agentic-sdd-flow",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "source": "./plugins/asf-typescript",
       "author": {
         "name": "Artyom Karpets"
@@ -35,7 +35,7 @@
     {
       "name": "asf-python",
       "description": "Python language pack for agentic-sdd-flow",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "source": "./plugins/asf-python",
       "author": {
         "name": "Artyom Karpets"
@@ -44,7 +44,7 @@
     {
       "name": "asf-swift",
       "description": "Swift language pack for agentic-sdd-flow",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "source": "./plugins/asf-swift",
       "author": {
         "name": "Artyom Karpets"
@@ -53,7 +53,7 @@
     {
       "name": "asf-console",
       "description": "Local web page over the agentic-sdd-flow session hub",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "source": "./plugins/asf-console",
       "author": {
         "name": "Artyom Karpets"

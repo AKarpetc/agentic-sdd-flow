@@ -30,7 +30,8 @@ into a folder on yours. On Linux keep `asf-console run` alive yourself.
 | `asf-console collect WORKER` | fetches a worker's branch and report again |
 | `asf-console team [--all]` | the machines and their workers |
 
-The last five go through the running service and take `--json`.
+The last five go through the running service and take `--json`. `WORKER` is the name `team` prints: a worker launched by
+hand on another machine has the machine at its end, `acme-api-abc-7-claude.pc`.
 
 The service keeps the `PATH` that `install` was called with, so call it where `claude` and `git` are found. Workers do
 not depend on the service: they go on while it is stopped or restarted.
