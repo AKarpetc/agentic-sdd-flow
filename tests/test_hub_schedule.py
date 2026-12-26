@@ -130,9 +130,19 @@ class AddTest(ScheduleCase):
             self.add()
         self.assertEqual(schedule.listing(self.hub), [])
 
-    def test_a_worker_does_not_plan_runs(self):
-        with patch.dict(os.environ, {"ASF_HUB_WORKER": "1"}), self.assertRaisesRegex(HubError, "worker"):
-            self.add()
+    def test_a_worker_neither_plans_nor_starts_nor_cancels_runs(self):
+        row = self.add()
+        with patch.dict(os.environ, {"ASF_HUB_WORKER": "1"}):
+            for act in (lambda: self.add(at="03:00"), lambda: schedule.run_now(self.hub, row["id"], self.launch),
+                        lambda: schedule.cancel(self.hub, ME, row["id"])):
+                with self.assertRaisesRegex(HubError, "worker"):
+                    act()
+
+    def test_the_check_asks_for_the_programs_the_waiting_runs_start(self):
+        self.assertEqual(schedule.tools(self.hub), {"claude"})
+        self.config({"orchestration": {"tools": {"antigravity": {"command": "/opt/agy"}}}})
+        self.add(tool="antigravity")
+        self.assertEqual(schedule.tools(self.hub), {"/opt/agy"})
 
     def test_a_second_waiting_run_of_the_key_at_that_time_names_the_first(self):
         first = self.add()
@@ -453,6 +463,8 @@ class CliTest(ScheduleCase):
         self.assertIn("ABC-7", text)
         self.assertEqual(self.cli("schedule", "cancel", "1", "--as", ME)[0], 0)
         self.assertIn("nothing is scheduled", self.cli("schedule", "list")[1])
+        for argv in (["schedule", "--all"], ["schedule", "list", "--all"]):
+            self.assertIn("cancelled by", self.cli(*argv)[1])
 
     def test_a_tick_holds_the_mac_sets_the_alarms_and_leaves_its_mark(self):
         soon = datetime.now(timezone.utc).astimezone() + timedelta(minutes=2)

@@ -69,4 +69,4 @@ The session gets a brief with the task and the rules of working alone:
 | `asf-hub schedule check` | the timer, the alarm, the charger, the lid; exit code 1 when something is missing |
 | `asf-hub schedule uninstall` | stop the timer |
 
-A worker session cannot schedule runs. The timer's log is `~/.agentic-sdd-flow/hub/schedule.log`.
+A worker session cannot schedule, start or cancel runs. The timer's log is `~/.agentic-sdd-flow/hub/schedule.log`.

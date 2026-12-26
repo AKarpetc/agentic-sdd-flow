@@ -106,8 +106,8 @@ def _alarm(h: Hub, args: argparse.Namespace) -> tuple[object, list[str]]:
 
 def _check(h: Hub, args: argparse.Namespace) -> tuple[object, list[str]]:
     out = [f"! {gap}" for gap in _gaps(h)] or ["the minute timer runs" + (", the wake alarm is allowed" if power.is_mac() else "")]
-    if not power.tool_found("claude"):
-        out.append("! the timer does not find claude: run asf-hub schedule install from a shell that does")
+    out += [f"! the timer does not find {tool}: run asf-hub schedule install from a shell that does"
+            for tool in sorted(schedule.tools(h)) if not power.tool_found(tool)]
     if power.is_mac():
         plugged, shut = power.supply()
         out += [f"wake set for {moment.astimezone():%Y-%m-%d %H:%M}" for moment in sorted(power.alarms())]
@@ -149,10 +149,10 @@ def register(sub: argparse._SubParsersAction, command: Callable[..., argparse.Ar
              emit: Callable[..., None]) -> None:
     top = command(sub, "schedule", "runs that start at their time with nobody at the keyboard: " + ", ".join(VERBS),
                   _handler("list", emit))
-    top.set_defaults(all=False)
+    top.add_argument("--all", action="store_true", help="also the schedules that are over")
     verbs = top.add_subparsers(dest="verb", metavar="ACTION")
     parsers = {verb: command(verbs, verb, help_, _handler(verb, emit)) for verb, (_, help_) in VERBS.items()}
-    parsers["list"].add_argument("--all", action="store_true")
+    parsers["list"].add_argument("--all", action="store_true", default=argparse.SUPPRESS)
     for verb in ("cancel", "run"):
         parsers[verb].add_argument("id", type=int, help="the number in brackets of asf-hub schedule list")
     c = parsers["add"]

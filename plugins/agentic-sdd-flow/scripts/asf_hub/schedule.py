@@ -25,6 +25,7 @@ TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)\Z")
 KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,30}\Z")
 MAX_TASK = 20_000
 LATE = "2h"
+TOOL_COMMAND = {"claude": "claude", "antigravity": "agy"}
 NEAR = timedelta(minutes=5)
 MISSED_SHOWN = timedelta(hours=24)
 SLEPT = "the machine was off or asleep, or its minute timer is not installed"
@@ -116,13 +117,26 @@ def _plan(row: dict, key: str, brief: Path) -> dispatch.Plan:
                          base=row["base"], no_worktree=not row["worktree"], model=row["model"] or None)
 
 
+def _refuse_worker() -> None:
+    if os.environ.get("ASF_HUB_WORKER"):
+        raise HubError("a worker does not schedule, start or cancel runs: ask the owner or the orchestrator")
+
+
+def tools(h: Hub) -> set[str]:
+    """The programs the waiting schedules start; claude when none waits."""
+    out = set()
+    for row in listing(h):
+        configured = ((_orchestration(row["root"]) or {}).get("tools") or {}).get(row["tool"]) or {}
+        out.add(dispatch.tool_command(row["tool"], str(configured.get("command") or TOOL_COMMAND[row["tool"]])))
+    return out or {"claude"}
+
+
 def add(h: Hub, by: str, at: str, key: str, task: str, root: Path | str, repo: Path | str, every: str | None = None,
         tool: str = "claude", model: str | None = None, worktree: bool = False, base: str = "HEAD",
         late: str = LATE) -> dict:
     """A new schedule; everything a launch checks is checked now, while somebody can still fix it."""
     by, task, days = check_name(by), str(task or "").strip(), _days(every)
-    if os.environ.get("ASF_HUB_WORKER"):
-        raise HubError("a worker does not schedule runs: ask the owner or the orchestrator")
+    _refuse_worker()
     if not task:
         raise HubError("the task is empty: say what to do and when it is done")
     if len(task) > MAX_TASK:
@@ -183,6 +197,7 @@ def missed(h: Hub, projects: list[str] | None = None) -> list[dict]:
 
 def cancel(h: Hub, by: str, schedule_id: int) -> dict:
     """Takes a waiting schedule out; a run it started goes on."""
+    _refuse_worker()
     done = h.db.execute("UPDATE schedules SET next_at = NULL, outcome = ? WHERE id = ? AND next_at IS NOT NULL",
                         (f"cancelled by {check_name(by)}", int(schedule_id))).rowcount
     if not done:
@@ -284,6 +299,7 @@ def tick(h: Hub, launch: Launch = dispatch.dispatch) -> list[str]:
 
 def run_now(h: Hub, schedule_id: int, launch: Launch = dispatch.dispatch) -> dict:
     """Starts the schedule's task at once; its own time stays."""
+    _refuse_worker()
     row = get(h, schedule_id)
     _refuse_second(h, row)
     run = _start(h, row, h.clock(), launch)
