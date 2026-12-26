@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from asf_hub import dispatch
+from asf_hub import dispatch, redact
 from asf_hub.store import CLAIM_TTL, OWNER, Hub, HubError, check_name
 
 from .hosts import Config
@@ -92,6 +92,19 @@ class Fleet:
 
     def transcript(self, host: str, worker: str, start: int | None = None, version: str | None = None) -> dict:
         return self.machine(host).host.transcript(worker=worker, start=start, version=version)
+
+    def notes(self) -> dict:
+        """The notes of every connected machine, the latest first, and why a machine's are missing. The machines are
+        asked at once: one that is slow holds up the answer only once."""
+        def ask(name: str) -> tuple[list[dict], str]:
+            try:
+                return self.pollers[name].host.notes()["notes"], ""
+            except Exception as exc:  # whatever breaks one machine must not hide the notes of the others
+                return [], f"{name}: {redact.scrub(str(exc)) or type(exc).__name__}"
+        with ThreadPoolExecutor(max_workers=max(1, len(self.pollers))) as pool:
+            answers = list(pool.map(ask, list(self.pollers)))
+        found = sorted((note for rows, _ in answers for note in rows), key=lambda n: n["updated_at"], reverse=True)
+        return {"notes": found, "missing": [why for _, why in answers if why]}
 
     # ---------- actions ----------
 

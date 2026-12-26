@@ -3,6 +3,9 @@ export const STRINGS = {
   en: {
     title: "Workers",
     launch: "Launch a worker",
+    notes: "Notes",
+    findNotes: "Find by ticket, project or word",
+    noNotes: "No notes.",
     machineLive: "{live} working",
     machineRoom: "room for {slots} more",
     machineMemory: "memory {memory}%",
@@ -92,6 +95,9 @@ export const STRINGS = {
   ru: {
     title: "Воркеры",
     launch: "Запустить воркера",
+    notes: "Заметки",
+    findNotes: "Найти по задаче, проекту или слову",
+    noNotes: "Заметок нет.",
     machineLive: "работает: {live}",
     machineRoom: "поместится ещё: {slots}",
     machineMemory: "память {memory}%",

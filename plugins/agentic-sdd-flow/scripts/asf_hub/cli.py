@@ -1,4 +1,4 @@
-"""Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks, mcp,
+"""Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks, notes, mcp,
 the orchestrator's dispatch, supervise, wait, runs, team, tell and stop, the local page ui and import.
 
 Other hub modules add their commands through a `register(sub)` function called from `build_parser`."""
@@ -14,8 +14,8 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 
-from . import (bot, brief, dispatch, effects, events, importer, mcp, memory, memory_cli, orchestrator, permits,
-               resources, store, ui)
+from . import (bot, brief, dispatch, effects, events, importer, mcp, memory, memory_cli, notes, orchestrator,
+               permits, resources, store, ui)
 from .store import Hub, HubBusy, HubError, local_time
 
 EXIT_ERROR, EXIT_BUSY, EXIT_NO_ROOM = 1, 3, 4
@@ -184,6 +184,35 @@ def _locks(hub: Hub, args: argparse.Namespace) -> int:
     _touch(hub, args)
     rows = hub.locks()
     emit(args, rows, [store.lock_line(lk) for lk in rows], "no locks")
+    return 0
+
+
+@uses_hub
+def _note(hub: Hub, args: argparse.Namespace) -> int:
+    by = need_name(args, "note")
+    if args.archive:
+        if args.id is None:
+            raise HubError("--archive needs --id")
+        note = notes.archive(hub, by, args.id)
+    else:
+        fields = {"title": args.title, "text": " ".join(args.text) or None, "links": args.link,
+                  "project": args.project, "ref": args.ref}
+        note = notes.add(hub, by, **fields) if args.id is None else notes.update(hub, by, args.id, **fields)
+    emit(args, note, [notes.line(note)])
+    return 0
+
+
+@uses_hub
+def _notes(hub: Hub, args: argparse.Namespace) -> int:
+    _touch(hub, args)
+    words = " ".join(args.query)
+    if words.isdigit():
+        note = notes.get(hub, int(words))
+        emit(args, note, [notes.whole(note)])
+        return 0
+    project = args.project or notes.home_of()
+    rows = notes.find(hub, None if args.all or project == notes.EVERY else [project], words, args.archived)
+    emit(args, rows, [notes.line(n) for n in rows], "no notes")
     return 0
 
 
@@ -488,6 +517,20 @@ def register(sub: argparse._SubParsersAction) -> None:
     c.add_argument("key")
     c.add_argument("--force", action="store_true")
     command(sub, "locks", "live locks", _locks)
+    c = command(sub, "note", "leave a note for later sessions and the owner: note --as NAME --title T [--link L]... "
+                '[--project P] [--ref R] "text"; --id ID changes one, --id ID --archive takes it out of the lists', _note)
+    c.add_argument("text", nargs="*")
+    c.add_argument("--title", help="what it is about, in one line")
+    c.add_argument("--link", action="append", help="a file or a web address; again for each one")
+    c.add_argument("--project", help="the project it is about (default: the project of this folder)")
+    c.add_argument("--ref", help="ticket or branch")
+    c.add_argument("--id", type=int, help="change this note; what is left out stays")
+    c.add_argument("--archive", action="store_true", help="with --id: the note no longer holds")
+    c = command(sub, "notes", "the project's notes, the latest first: notes [WORDS | ID] [--project P | --all]", _notes)
+    c.add_argument("query", nargs="*", help="words that all stand in the note, or one note's id for its whole text")
+    c.add_argument("--project", help="a project's notes (default: those of the project of this folder)")
+    c.add_argument("--all", action="store_true", help="notes of every project")
+    c.add_argument("--archived", action="store_true", help="archived ones too")
     command(sub, "feed", "recent messages, sessions online and live locks (the default command)", _feed)
     help_ = "serve the hub tools over MCP on stdio; the session name comes from ASF_HUB_SESSION"
     sub.add_parser("mcp", help=help_, description=help_).set_defaults(handler=_mcp)

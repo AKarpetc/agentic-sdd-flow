@@ -183,6 +183,11 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(self.ask("GET", f"/api/transcript?{query}")[0], 404)
         self.assertEqual(self.ask("GET", "/api/transcript?host=mac&worker=w1&start=x")[0], 400)
 
+    def test_the_notes_need_the_token_and_come_with_what_is_missing(self):
+        self.assertEqual(self.ask("GET", "/api/notes", Authorization="")[0], 403)
+        self.host.error = HubError("no hub")
+        self.assertEqual(self.ask("GET", "/api/notes"), (200, {"notes": [], "missing": ["mac: no hub"]}))
+
     def test_the_actions_reach_the_machine_and_refresh_its_state(self):
         self.ask("GET", "/api/state")
         self.assertEqual(self.ask("POST", "/api/tell", {"host": "mac", "worker": "w1", "text": "hi", "now": True}),

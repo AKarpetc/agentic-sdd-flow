@@ -1,7 +1,7 @@
 /** The page of the worker console: machines, workers, one conversation and the owner's actions. */
 import { el, update } from "./dom.mjs";
 import {
-  age, branchFacts, filterWorkers, groupEvents, hostFacts, idOf, pickLanguage, readHash, shortened, translator, writeHash,
+  age, branchFacts, filterWorkers, findNotes, groupEvents, hostFacts, idOf, pickLanguage, readHash, shortened, translator, writeHash,
 } from "./logic.mjs";
 
 const POLL_MS = 3000;
@@ -523,6 +523,43 @@ async function launch(event) {
   }
 }
 
+// ---------- notes ----------
+
+let notes = [];
+
+async function openNotes() {
+  const dialog = $("notes-dialog");
+  const error = dialog.querySelector(".error");
+  error.textContent = "";
+  if (!notes.length) $("notes-list").replaceChildren(el("p", {}, t("loading")));
+  dialog.showModal();
+  try {
+    const answer = await api("/api/notes");
+    ({ notes } = answer);
+    error.textContent = answer.missing.join("; ");
+    renderNotes();
+  } catch (failure) {
+    if (!notes.length) $("notes-list").replaceChildren();
+    error.textContent = timedOut(failure) || failure instanceof TypeError ? t("noService") : failure.message;
+  }
+}
+
+function renderNotes() {
+  const shown = findNotes(notes, $("notes-find").value);
+  update($("notes-list"), shown.length ? shown.map(noteNode) : [el("p", {}, t("noNotes"))]);
+}
+
+/** One note; only a web address becomes a link, the page cannot open a file. */
+function noteNode(note) {
+  const facts = [hosts.length > 1 ? note.host : null, note.project, note.ref, clock(note.updated_at), note.updated_by];
+  return el("article", { class: "note", "data-key": `note ${note.host}/${note.id}` },
+    el("h3", {}, note.title),
+    el("p", { class: "facts" }, facts.filter(Boolean).join(" · ")),
+    note.text ? el("p", { class: "text" }, note.text) : null,
+    ...note.links.map((link) => el("p", { class: "text" }, /^https?:\/\//.test(link)
+      ? el("a", { href: link, target: "_blank", rel: "noreferrer" }, link) : el("code", {}, link))));
+}
+
 // ---------- the loop ----------
 
 function render() {
@@ -584,13 +621,17 @@ function route() {
 function start() {
   document.documentElement.lang = language;
   for (const [id, key] of Object.entries({
-    title: "title", launch: "launch", "launch-title": "launch",
+    title: "title", launch: "launch", "launch-title": "launch", notes: "notes", "notes-title": "notes",
     "launch-yes": "start",
   })) $(id).textContent = t(key);
   document.querySelectorAll("dialog .cancel").forEach((button) => {
     button.textContent = t("cancel");
     button.addEventListener("click", () => button.closest("dialog").close());
   });
+  $("notes-find").placeholder = t("findNotes");
+  $("notes-find").setAttribute("aria-label", t("findNotes"));
+  $("notes-find").addEventListener("input", renderNotes);
+  $("notes").addEventListener("click", openNotes);
   $("launch").addEventListener("click", openLaunch);
   $("launch-form").addEventListener("submit", launch);
   addEventListener("hashchange", route);

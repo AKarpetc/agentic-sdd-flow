@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import asf_config
-from asf_hub import dispatch, events, permits, redact, resources
+from asf_hub import dispatch, events, notes, permits, redact, resources
 from asf_hub.store import MAX_TEXT, OWNER, SYSTEM, Hub, HubError
 
 from . import clones, transcript
@@ -25,6 +25,7 @@ from .hosts import HostConfig
 RECENT = timedelta(hours=24)
 MAX_RUNS = 2000
 PAGE_EVENTS = 200
+MAX_NOTES = 200
 LOOK_AGAIN = 60.0  # seconds between two searches for a clone that is not there yet
 LOG_TAIL = 65536
 LIVE = ("waiting", "starting", "working")
@@ -184,6 +185,14 @@ class LocalHost:
         if version == now:
             return {"unchanged": True}
         return {"version": now, "total": total, "start": start, "events": found[start:]}
+
+    def notes(self) -> dict:
+        """The notes sessions left in this machine's hub, the latest first."""
+        with self._hub() as h:
+            return {"notes": [{**{key: n[key] for key in ("id", "project", "ref", "updated_by", "updated_at")},
+                               "host": self.config.name, "title": redact.scrub(n["title"]),
+                               "text": redact.scrub(n["text"]), "links": [redact.scrub(x) for x in n["links"]]}
+                              for n in notes.find(h, limit=MAX_NOTES)]}
 
     # ---------- actions of the owner or an orchestrator ----------
 

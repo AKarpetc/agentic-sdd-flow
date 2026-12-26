@@ -105,6 +105,15 @@ dialog::backdrop { background: rgb(10 20 24 / .5); }
 dialog h2 { font-size: 18px; margin-bottom: 12px; }
 dialog p { margin-bottom: 12px; }
 .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+#notes-dialog { width: min(820px, calc(100vw - 32px)); }
+#notes-find { width: 100%; margin-bottom: 12px; }
+#notes-list { max-height: 60vh; overflow-y: auto; }
+.note { padding: 12px 0; border-top: 1px solid var(--line); }
+.note h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.note p { margin: 4px 0 0; }
+.note .facts { font-size: 13px; color: var(--soft); }
+.note .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.note a { color: var(--brand); }
 #launch-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 #launch-fields label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
 #launch-fields :is(input, select, textarea) { width: 100%; font-size: 15px; font-weight: 400; min-height: 40px; }

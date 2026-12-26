@@ -22,7 +22,7 @@ from asf_console.hosts import Config, HostConfig
 from asf_console.link import Disconnected, TryLater
 from asf_console.local import LocalHost
 from asf_console.store import Store
-from asf_hub import dispatch
+from asf_hub import dispatch, notes
 from asf_hub.store import SYSTEM, Hub, HubBusy, HubError
 
 KEY = "ABC-1"
@@ -97,6 +97,19 @@ class Case(unittest.TestCase):
         wait_for(lambda: "session_id" in log.read_text())
         os.killpg(pid, 15)
         wait_for(lambda: self.pcs[name].rows("SELECT ended_at FROM runs WHERE name = ?", worker)[-1]["ended_at"])
+
+
+class NotesTest(Case):
+    def test_the_notes_of_all_machines_come_together_the_latest_first(self):
+        notes.add(self.hub, ORCH, "Here", "token of the queue is in the vault")
+        far = self.pcs["pc"].hub()
+        self.addCleanup(far.close)
+        note = notes.add(far, "far-claude", "There", "Next: CSV")
+        far.db.execute("UPDATE notes SET updated_at = '2099-01-01T00:00:00+00:00' WHERE id = ?", (note["id"],))
+        wait_for(lambda: self.fleet.pollers["pc"].state()["host"]["online"])
+        got = self.fleet.notes()
+        self.assertEqual(([(n["host"], n["title"]) for n in got["notes"]], got["missing"]),
+                         ([("pc", "There"), ("mac", "Here")], []))
 
 
 class LaunchTest(Case):

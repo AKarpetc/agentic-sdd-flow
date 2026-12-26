@@ -58,6 +58,15 @@ export function filterWorkers(workers, host) {
   return host ? workers.filter((worker) => worker.host === host) : workers;
 }
 
+/** The notes in which every word of `words` stands. */
+export function findNotes(notes, words) {
+  const wanted = words.toLowerCase().split(/\s+/).filter(Boolean);
+  return notes.filter((note) => {
+    const where = [note.project, note.ref, note.title, note.text, ...note.links].join(" ").toLowerCase();
+    return wanted.every((word) => where.includes(word));
+  });
+}
+
 /** Runs of steps (commands, edits, reads) become one group; `at` is the index of its first event. */
 export function groupEvents(events, start = 0) {
   const groups = [];

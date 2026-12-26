@@ -161,6 +161,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._check_token()
         if url.path == "/api/state":
             return self.server.fleet.state(all_finished=query.get("finished") == "all")
+        if url.path == "/api/notes":
+            return self.server.fleet.notes()
         if url.path == "/api/transcript":
             start = query.get("start")
             if start is not None and not start.isdecimal():

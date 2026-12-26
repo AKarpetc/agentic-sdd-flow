@@ -24,7 +24,7 @@ Link `bin/asf-hub` into a folder on your `PATH` to type `asf-hub` alone.
 
 | File | What it holds |
 |---|---|
-| `hub.db` | sessions, messages, read marks, locks and worker runs (SQLite in WAL mode; a writer waits up to 10 s for another) |
+| `hub.db` | sessions, messages, read marks, locks, project notes and worker runs (SQLite in WAL mode; a writer waits up to 10 s for another) |
 | `runs/<run-id>.log` | a worker's output |
 | `runs/<run-id>.supervisor.log` | the output of the process that watches the worker |
 
@@ -237,6 +237,7 @@ two-step verification.
 | Command | Needs the password | Does |
 |---|---|---|
 | `/status` | no | `asf-hub brief` |
+| `/notes [words]`, `/notes <id>` | no | the latest notes of the bot's projects; one whole note |
 | `/orch` | yes | starts the orchestrator in Terminal; talk to it in the Claude app, Remote Control `orchestrator` |
 | `/tell <worker> <text>` | yes | `asf-hub tell` from the owner: the worker gets it at its next step |
 | `/now <worker> <text>` | yes | the same with `--now`: the worker's current turn ends with it |
@@ -277,6 +278,8 @@ time).
 | `asf-hub claim KEY --as NAME [--ttl 2h] [--note N]` | take a lock or extend your own |
 | `asf-hub release KEY --as NAME [--force]` | release your lock; `--force` releases another session's |
 | `asf-hub locks` | live locks |
+| `asf-hub note --as NAME --title T [--link L]… [--project P] [--ref R] "text"` | leave a note ([Notes](#notes)); `--id ID` changes one, `--id ID --archive` takes it out of the lists |
+| `asf-hub notes [WORDS \| ID] [--project P \| --all] [--archived]` | the project's notes, the latest first, or one whole note |
 | `asf-hub feed` | recent messages, sessions online and live locks (also what `asf-hub` alone prints) |
 | `asf-hub mcp` | serve the hub tools over MCP on stdio |
 | `asf-hub capacity [--project-dir DIR]` | how many workers can start on this machine now, with the memory, CPU and worker-limit numbers |
@@ -301,7 +304,7 @@ worktree `<worktreeRoot or the repository's parent>/<repo>-<KEY>`, branch from `
 
 The core's `.mcp.json` declares the `asf-hub` server (`python3 <plugin>/scripts/asf-hub.py mcp`), so every Claude
 Code session with the plugin has it. Its tools: `hub_join`, `hub_read`, `hub_post`, `hub_set_status`,
-`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`, `hub_brief`, `hub_permit`. A tool call without a session name uses
+`hub_get_status`, `hub_who`, `hub_claim`, `hub_release`, `hub_locks`, `hub_note`, `hub_notes`, `hub_brief`, `hub_permit`. A tool call without a session name uses
 `ASF_HUB_SESSION`; workers launched by `dispatch` get it set to their name. To give Antigravity or Codex the same
 tools, register that command in their MCP settings with the absolute path of your checkout.
 
@@ -378,6 +381,23 @@ How to check) and posts `done` with that path as `ref`. The supervisor then comm
 "orchestration": { "relay": { "at": 0.7, "max": 5, "handoffTimeout": "10m", "window": { "default": 1000000, "haiku": 200000 } } }
 ```
 
+## Notes
+
+What a later session or you will need — a handoff, an open question, a decision, where a document is — a session leaves in
+the hub, not only in its chat: a title, a few lines (up to 4 000 characters) and up to 10 links to files or web pages. The
+core contract asks every session for it.
+
+- **Where.** A note belongs to a project: the one the session works in, or the one it names. A workspace sees the notes
+  of all the projects inside it. `ref` ties a note to a ticket or a branch.
+- **Who reads.** A new session of the project starts with a list of up to 12 notes changed in the last 30 days: title,
+  date, author and links. It opens a whole one with `hub_notes(id)` and finds others by words. You read them with
+  `asf-hub notes`, on the hub page, on the console page and with `/notes` in Telegram.
+- **One note per subject.** A second one with the same title is refused and names the first, to be updated by its id. A
+  note that no longer holds is archived; it stays readable by its id, and an update brings it back.
+- **Refused:** a link to a file that does not exist, and text that looks like a password or a token.
+
+A fact worth keeping for good goes to [Memory](#memory), the state of a task to its [task file](task-context.md).
+
 ## Memory
 
 One memory per machine for every agent: what a session found out — how to build and test, a trap of a stand, a
@@ -441,8 +461,8 @@ otherwise; a map of another core version is built again, and a tree with uncommi
 To read the workers' conversations and act on them from a page, use [the worker console](console.md).
 
 `asf-hub ui` serves a page on `127.0.0.1` only (port `8765` by default) and prints its address with a token, new on
-every run unless `--token` is given. It shows the sessions, worker runs, locks and the feed, refreshes every 15
-seconds, and lets you message a session and release a lock (it asks first when the holder is still active). A
+every run unless `--token` is given. It shows the sessions, worker runs, locks, notes and the feed, refreshes every 15
+seconds, and lets you message a session, archive a note and release a lock (it asks first when the holder is still active). A
 request without the token, or a write whose `Host` is not the local address, gets 403.
 
 ## Import

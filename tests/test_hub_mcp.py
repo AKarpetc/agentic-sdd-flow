@@ -1,4 +1,4 @@
-"""Session hub MCP server: JSON-RPC handshake, the nine hub tools, tool errors and the plugin registration."""
+"""Session hub MCP server: JSON-RPC handshake, the hub tools, tool errors and the plugin registration."""
 from __future__ import annotations
 
 import io
@@ -76,7 +76,7 @@ class ProtocolTest(McpTestCase):
         reply = self.server().handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tools = reply["result"]["tools"]
         self.assertEqual(tuple(t["name"] for t in tools), mcp.TOOL_NAMES)
-        self.assertEqual(len(mcp.TOOL_NAMES), 14)
+        self.assertEqual(len(mcp.TOOL_NAMES), 16)
         join = next(t for t in tools if t["name"] == "hub_join")
         self.assertEqual(join["inputSchema"]["properties"]["tool"]["enum"], list(store.TOOLS))
         self.assertEqual(join["inputSchema"]["required"], ["name", "tool"])

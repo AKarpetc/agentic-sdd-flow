@@ -1,4 +1,4 @@
-"""Local page of the session hub: sessions, runs, locks, the feed and a form to message sessions.
+"""Local page of the session hub: sessions, runs, locks, notes, the feed and a form to message sessions.
 
 The server binds 127.0.0.1 only; every route needs the per-run token, and writes also need a local Host."""
 from __future__ import annotations
@@ -9,10 +9,10 @@ import html
 import http.server
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import dispatch
+from . import dispatch, notes
 from .store import KINDS, Hub, HubError, age_text, local_time
 
 HOST = "127.0.0.1"
@@ -44,6 +44,7 @@ tr.stale td{color:var(--mut);background:var(--attn)}
 .msg{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 14px;margin:6px 0}
 .msg.k-alert{border-color:#dc2626} .msg.k-event{border-left:4px solid #7c3aed}
 .msg.k-request,.msg.k-question{border-left:4px solid #d97706} .msg.k-done{border-left:4px solid #2563eb}
+td .text{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere} .notes .mono{overflow-wrap:anywhere}
 .msg .text{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 form.new{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin:10px 0}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -66,6 +67,8 @@ F.text.onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefaul
 document.querySelectorAll('button.unlock').forEach(b=>b.onclick=async()=>{
  if(b.dataset.stale!=='1'&&!confirm('Unlock '+b.dataset.key+'? Its holder is still active.'))return;
  if(await api('unlock',{key:b.dataset.key}))location.reload()});
+document.querySelectorAll('button.archive').forEach(b=>b.onclick=async()=>{
+ if(await api('archive',{id:b.dataset.id}))location.reload()});
 setInterval(async()=>{if(F.text.value.trim()||document.activeElement===F.text)return;
  try{const q=new URLSearchParams({since:HUB.last,project:HUB.project,token:TOKEN});
   const r=await fetch('/api/feed?'+q);if(!r.ok)return;const j=await r.json();
@@ -83,9 +86,10 @@ def _js(value: object) -> str:
     return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def page_version(snapshot: dict, runs: list[dict]) -> str:
-    """Changes when the snapshot or a run's state changes, so the polling page knows to redraw."""
-    sig = [snapshot["version"], [(r["id"], r["state"], r["alive"], r["exit_code"]) for r in runs]]
+def page_version(snapshot: dict, runs: list[dict], found: Sequence[dict]) -> str:
+    """Changes when the snapshot, a run's state or a note changes, so the polling page knows to redraw."""
+    sig = [snapshot["version"], [(r["id"], r["state"], r["alive"], r["exit_code"]) for r in runs],
+           [(n["id"], n["updated_at"]) for n in found]]
     return hashlib.sha1(json.dumps(sig).encode()).hexdigest()[:16]
 
 
@@ -132,6 +136,21 @@ def _locks(locks: list[dict]) -> str:
     return f"<table><tr><th>Key</th><th>Held by</th><th>Until</th><th>Note</th><th></th></tr>{rows}</table>"
 
 
+def _notes(found: Sequence[dict]) -> str:
+    """The notes table; Archive takes a note that no longer holds out of it."""
+    if not found:
+        return "<p class=ok>No notes.</p>"
+    def link(target: str) -> str:
+        shown = f'<a href="{_e(target)}" rel=noreferrer>{_e(target)}</a>' if notes.URL_RE.match(target) else _e(target)
+        return f"<div class='meta mono'>{shown}</div>"
+    rows = "".join(
+        f'<tr><td>#{_e(n["id"])}</td><td>{_e(n["project"])}<div class=meta>{_e(n["ref"])}</div></td>'
+        f'<td><b>{_e(n["title"])}</b><div class=text>{_e(n["text"])}</div>{"".join(map(link, n["links"]))}</td>'
+        f'<td class=meta>{_e(local_time(n["updated_at"]))}<br>{_e(n["updated_by"])}</td>'
+        f'<td><button class=archive data-id="{_e(n["id"])}">Archive</button></td></tr>' for n in found)
+    return f"<table class=notes><tr><th>Note</th><th>Project</th><th>What</th><th>Updated</th><th></th></tr>{rows}</table>"
+
+
 def _message(m: dict) -> str:
     """One feed message."""
     where = f'<span class=tag>{_e(m["project"])}</span>' if m["project"] else ""
@@ -162,14 +181,15 @@ def _form(sessions: list[dict], projects: list[str], project: str) -> str:
             f'<datalist id=names><option value=all>{names}</datalist><datalist id=projects>{plist}</datalist>')
 
 
-def render_page(snapshot: dict, runs: list[dict], token: str, project: str | None) -> str:
-    """The whole page: sessions, runs, locks, the message form and the feed, polling /api/feed every 15 s."""
+def render_page(snapshot: dict, runs: list[dict], token: str, project: str | None,
+                found: Sequence[dict] = ()) -> str:
+    """The whole page: sessions, runs, locks, notes, the message form and the feed, polling /api/feed every 15 s."""
     project = project or ""
     sessions, locks, messages = snapshot["sessions"], snapshot["locks"], snapshot["messages"]
-    used = {s["project"] for s in sessions} | {m["project"] for m in messages} | {project}
+    used = {s["project"] for s in sessions} | {m["project"] for m in messages} | {n["project"] for n in found} | {project}
     projects = sorted((p for p in used if p), key=str.lower)
     feed = "".join(_message(m) for m in reversed(messages)) or "<p class=ok>No messages.</p>"
-    hub = {"last": snapshot["last_id"], "version": page_version(snapshot, runs), "project": project}
+    hub = {"last": snapshot["last_id"], "version": page_version(snapshot, runs, found), "project": project}
     return (f'<!doctype html><html lang=en><head><meta charset=utf-8>'
             f'<meta name=viewport content="width=device-width,initial-scale=1"><title>Session hub</title>'
             f'<style>{CSS}</style></head><body><header><div><h1>Session hub</h1><div class=meta>who works on what, '
@@ -178,9 +198,14 @@ def render_page(snapshot: dict, runs: list[dict], token: str, project: str | Non
             f'<h2>Sessions · {len(sessions)}</h2>{_sessions(sessions)}'
             f'<h2>Runs · {len(runs)}</h2>{_runs(runs)}'
             f'<h2>Locks · {len(locks)}</h2>{_locks(locks)}'
+            f'<h2>Notes · {len(found)}</h2>{_notes(found)}'
             f'<h2>Message sessions</h2>{_form(sessions, projects, project)}'
             f'<h2>Feed</h2><div class=chips>{_chips(projects, project, token)}</div>{feed}'
             f'<script>const TOKEN={_js(token)},HUB={_js(hub)},POLL={POLL_MS};{JS}</script></body></html>')
+
+
+def _found(h: Hub, project: str | None) -> list[dict]:
+    return notes.find(h, [project] if project else None)
 
 
 def page_url(port: int, token: str, project: str | None) -> str:
@@ -245,7 +270,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == "/":
             def page(h: Hub) -> tuple[int, object]:
                 return 200, render_page(h.snapshot(0, project), dispatch.runs(h, limit=RUNS_LIMIT),
-                                        self.server.token, project)
+                                        self.server.token, project, _found(h, project))
             return self._hub(page)
         try:
             since = int(qs.get("since") or 0)
@@ -254,12 +279,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         def feed(h: Hub) -> tuple[int, object]:
             snap, runs = h.snapshot(since, project), dispatch.runs(h, limit=RUNS_LIMIT)
-            return 200, {**snap, "runs": runs, "page_version": page_version(snap, runs)}
+            return 200, {**snap, "runs": runs, "page_version": page_version(snap, runs, _found(h, project))}
         return self._hub(feed)
 
     def do_POST(self) -> None:  # noqa: N802  (http.server's name)
         path = urlsplit(self.path).path
-        if path not in ("/api/unlock", "/api/post"):
+        if path not in ("/api/unlock", "/api/post", "/api/archive"):
             return self._json(404, {"error": "no such action"})
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -272,6 +297,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(403, {"error": "forbidden: open the address asf-hub ui printed"})
         if path == "/api/unlock":
             return self._hub(lambda h: (200, h.release(PAGE_SENDER, form.get("key", ""), force=True)))
+
+        if path == "/api/archive":
+            if not form.get("id", "").isdecimal():
+                return self._json(400, {"error": "id: a note's number"})
+            return self._hub(lambda h: (200, notes.archive(h, PAGE_SENDER, int(form["id"]))))
 
         def post(h: Hub) -> tuple[int, object]:
             h.join(PAGE_SENDER, "human")

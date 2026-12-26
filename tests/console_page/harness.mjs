@@ -27,9 +27,9 @@ export function gate() {
 }
 
 /** Starts a service and a page on it; `answer(path, body, query)` may return a promise, an `{error}` or nothing. */
-export async function open(t, { workers, events = {}, hidden = [], others = [], width = 1200, height = 700, at = null, answer = () => {} }) {
+export async function open(t, { workers, notes = [], events = {}, hidden = [], others = [], width = 1200, height = 700, at = null, answer = () => {} }) {
   const service = {
-    workers, events, hidden, others, answer, log: [],
+    workers, notes, events, hidden, others, answer, log: [],
     host: { name: "mac", online: true, live: 1, slots: 1, memory: 50, projects: ["acme"], tools: ["claude"], error: "" },
     posts: (path) => service.log.filter((one) => one.path === path),
   };
@@ -46,7 +46,7 @@ export async function open(t, { workers, events = {}, hidden = [], others = [], 
     const body = raw ? JSON.parse(raw) : null;
     service.log.push({ path: url.pathname, body, query: url.searchParams });
     const given = await service.answer(url.pathname, body, url.searchParams);
-    const out = given ?? ({ "/api/state": state, "/api/transcript": transcript }[url.pathname]?.(url.searchParams)
+    const out = given ?? ({ "/api/state": state, "/api/transcript": transcript, "/api/notes": () => ({ notes: service.notes, missing: [] }) }[url.pathname]?.(url.searchParams)
       ?? { how: "message", name: "NEW", host: "mac" });
     response.writeHead(out.error && !("commits" in out) ? 400 : 200, { "Content-Type": "application/json" });
     return response.end(JSON.stringify(out));

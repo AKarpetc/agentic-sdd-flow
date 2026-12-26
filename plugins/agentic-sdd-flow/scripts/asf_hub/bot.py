@@ -1,6 +1,6 @@
 """Hub bot: Telegram without a model — the brief, questions to the owner and guarded commands.
 
-Only the owner's chat is served. Reading (/status) needs nothing; acting (/orch, /stop, /tell) needs ASF_BOT_PASSWORD
+Only the owner's chat is served. Reading (/status, /notes) needs nothing; acting (/orch, /stop, /tell) needs ASF_BOT_PASSWORD
 sent as a plain message when one is set: a 4-hour window ending by local midnight, an hour's lockout after five wrong
 passwords; an action sent while locked runs once the password follows within 10 minutes. The bot's offset, window and
 what it already notified live in the hub's meta table, so a restart neither repeats nor loses."""
@@ -20,13 +20,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import ASKS, brief, dispatch, permits
+from . import ASKS, brief, dispatch, notes, permits
 from .redact import scrub
 from .store import OWNER, Hub, HubError, hub_dir, local_time
 
 API = "https://api.telegram.org"
 POLL_TIMEOUT = 25
 SHORT_POLL = 3
+NOTES_SHOWN = 15
 CHUNK = 4000
 WINDOW = timedelta(hours=4)
 LOCKOUT = timedelta(hours=1)
@@ -39,6 +40,7 @@ ASKING_STATES = ("blocked", "waiting")
 ASKED_KINDS = ("question", "request")
 UNANSWERED = timedelta(minutes=5)
 HELP = ("/status — who needs you, who works, failed runs\n"
+        "/notes [words] — notes the sessions left; /notes <id> — one whole note\n"
         "<password> — open acting commands for 4 h (the message is deleted)\n"
         "/lock — close them now\n"
         "/orch — start the orchestrator; talk to it in the Claude app (Remote Control)\n"
@@ -213,6 +215,8 @@ class Bot:
             self.send(HELP)
         elif command == "/status":
             self.send("\n".join(brief.lines(brief.collect(self.hub, self.settings.projects))))
+        elif command == "/notes":
+            self.send(self._notes(rest.strip()))
         elif command == "/unlock":
             if rest:
                 self._delete(msg)
@@ -226,6 +230,17 @@ class Bot:
             self.send(self._decide(rest.strip(), False))
         else:
             self.send("For a conversation open the orchestrator in the Claude app (/orch starts it).\n\n" + HELP)
+
+    def _notes(self, words: str) -> str:
+        """The latest notes of the bot's projects, or one whole note by its id."""
+        projects = self.settings.projects
+        if words.isdigit():
+            note = notes.get(self.hub, int(words))
+            if projects and not {note["project"], note["home"]} & set(projects):
+                return f"note {words} belongs to another project"
+            return notes.whole(note)
+        rows = notes.find(self.hub, projects or None, words, limit=NOTES_SHOWN)
+        return "\n".join(f"[{n['id']}] {n['project']} · {n['title']}" for n in rows) or "no notes"
 
     def button(self, query: dict) -> None:
         """A press on a permission request's button: Deny at once, Allow inside the password window."""

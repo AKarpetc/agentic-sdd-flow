@@ -12,7 +12,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import _paths  # noqa: F401  (puts the core scripts/ on sys.path)
-from asf_hub import cli, ui
+from asf_hub import cli, notes, ui
 from asf_hub.store import Hub
 
 TOKEN = "t0ken-for-tests"
@@ -141,6 +141,15 @@ class WriteTest(UiTestCase):
         status, body = self.request("POST", "/api/unlock", {"key": "ticket:ABC-9", "token": TOKEN})
         self.assertEqual(status, 400)
         self.assertIn("not held", json.loads(body)["error"])
+
+    def test_archive_takes_a_note_off_the_page(self):
+        note = notes.add(self.hub, "a-claude", "Handoff", "Next: CSV", project="acme")
+        self.assertIn(b"Next: CSV", self.request("GET", f"/?token={TOKEN}&project=acme")[1])
+        self.assertNotIn(b"Next: CSV", self.request("GET", f"/?token={TOKEN}&project=blog")[1])
+        self.assertEqual(self.request("POST", "/api/archive", {"id": note["id"], "token": "wrong"})[0], 403)
+        self.assertEqual(self.request("POST", "/api/archive", {"id": "x", "token": TOKEN})[0], 400)
+        self.assertEqual(self.request("POST", "/api/archive", {"id": note["id"], "token": TOKEN})[0], 200)
+        self.assertNotIn(b"Next: CSV", self.request("GET", f"/?token={TOKEN}")[1])
 
     def test_post_from_page_is_from_human(self):
         fields = {"to": "a-claude", "kind": "request", "text": "rebase please", "project": "acme", "token": TOKEN}

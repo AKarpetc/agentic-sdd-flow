@@ -13,6 +13,7 @@
 <header>
   <h1 id="title"></h1>
   <div id="machines" role="group"></div>
+  <button id="notes" type="button"></button>
   <button id="launch" type="button" class="primary"></button>
 </header>
 <p id="notice" role="alert" hidden></p>
@@ -24,6 +25,13 @@
   <h2 id="ask-title"></h2>
   <p id="ask-text"></p>
   <div class="buttons"><button type="button" class="cancel"></button><button type="button" class="danger" id="ask-yes"></button></div>
+</dialog>
+<dialog id="notes-dialog" aria-labelledby="notes-title">
+  <h2 id="notes-title"></h2>
+  <input id="notes-find" type="search" autocomplete="off">
+  <p class="error" role="alert"></p>
+  <div id="notes-list"></div>
+  <div class="buttons"><button type="button" class="cancel"></button></div>
 </dialog>
 <dialog id="launch-dialog" aria-labelledby="launch-title">
   <form id="launch-form">

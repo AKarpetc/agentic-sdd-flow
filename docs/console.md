@@ -61,6 +61,9 @@ rest.
   there is one already) and launches the worker under the orchestrator name `owner`. The project needs an
   `orchestration` block in its `.claude/agentic-sdd-flow.json`, as for [`asf-hub dispatch`](orchestrate.md).
 
+- **Notes.** What sessions left in the hubs of the connected machines ([Notes](orchestrate.md#notes)), with a search by
+  words. A machine that did not answer is named.
+
 Everything on the page is done as `owner`, so a worker takes it as the owner's word.
 
 ## Settings

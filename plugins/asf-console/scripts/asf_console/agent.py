@@ -24,7 +24,7 @@ from .hosts import HostConfig
 from .local import LocalHost
 
 PROTOCOL = 1
-READS = ("state", "transcript", "check", "doctor", "sync", "bundle")
+READS = ("state", "transcript", "check", "doctor", "sync", "bundle", "notes")
 WRITES = ("tell", "stop", "dispatch", "post", "clone")
 KEEP_SECONDS = 7 * 24 * 3600
 WAIT_SECONDS = 170

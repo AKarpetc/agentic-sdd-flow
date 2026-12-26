@@ -22,7 +22,8 @@ Claude app. Each part runs without a model unless a model is the point.
 |---|---|---|
 | Hub | SQLite store of sessions and their states, messages with read receipts, locks, worker runs, permission requests and side-effect receipts; one CLI and MCP server, `asf-hub` | `~/.agentic-sdd-flow/hub/hub.db` |
 | Session hooks | record each Claude Code session's state in the hub, deliver its messages (`queue`, `steer`, `interrupt`), refuse a repeated MR or comment, put `agy` on `PATH` | the core's `hooks/hooks.json` |
-| Telegram bot | `/status`, `/tell`, `/now`, `/stop`, `/orch`; Allow and Deny buttons on permission requests; one bot per project, kept alive by launchd | `asf-hub bot` |
+| Project notes | handoffs, open questions and links to documents a session leaves for later ones; a new session starts with the list ([docs/orchestrate.md](docs/orchestrate.md#notes)) | `hub_note`, `hub_notes`, `asf-hub notes` |
+| Telegram bot | `/status`, `/notes`, `/tell`, `/now`, `/stop`, `/orch`; Allow and Deny buttons on permission requests; one bot per project, kept alive by launchd | `asf-hub bot` |
 | Console | a local page with the workers, their conversations and the owner's actions; kept alive by launchd | `asf-console`, `127.0.0.1:8766` |
 | Orchestrator | one cheap long-lived Haiku session with only the hub: answers "status", hands out instructions, relays workers' questions; the hub wakes it, it never polls | `~/.agentic-sdd-flow/orchestrator-<name>/`, Remote Control |
 | Models by stage | who plans, writes and reviews, by the project config or your word for this ticket; quotas are remembered ([docs/models.md](docs/models.md)) | `models` in `.claude/agentic-sdd-flow.json`, `bin/models.py` |
@@ -387,7 +388,7 @@ day. Only counts and the first words of tool errors are kept, with secrets maske
 messages, locks on tickets and files, and the worker runs an orchestrator launches. It is a SQLite file
 (`$ASF_HUB_DIR`, else `~/.agentic-sdd-flow/hub/hub.db`) and needs only `python3`. The core's `.mcp.json`
 declares the `asf-hub` MCP server next to `postgres-mcp` and `mssql-mcp`, so every session with the plugin
-gets the `hub_*` tools. A local page (`asf-hub ui`, `127.0.0.1` only) shows the sessions, runs, locks and feed.
+gets the `hub_*` tools. A local page (`asf-hub ui`, `127.0.0.1` only) shows the sessions, runs, locks, notes and feed.
 
 ```
 /agentic-sdd-flow:orchestrate ABC-1 ABC-2 ABC-3 --claude 2 --antigravity 1
@@ -412,7 +413,7 @@ The core's `.mcp.json` declares three servers. `asf-hub` needs no setup; the two
 
 | Server | Set | Access |
 |---|---|---|
-| `asf-hub` (core, `scripts/asf-hub.py mcp`) | nothing; optional `ASF_HUB_DIR` (database folder) and `ASF_HUB_SESSION` (default session name) | read-write on the local hub database through the nine `hub_*` tools — see [Session hub and orchestrator](#session-hub-and-orchestrator) |
+| `asf-hub` (core, `scripts/asf-hub.py mcp`) | nothing; optional `ASF_HUB_DIR` (database folder) and `ASF_HUB_SESSION` (default session name) | read-write on the local hub database through the `hub_*` tools — see [Session hub and orchestrator](#session-hub-and-orchestrator) |
 | `postgres-mcp` ([crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp), MIT) | `ASF_POSTGRES_URI=postgresql://user:pass@host:5432/db` | `--access-mode=restricted`: read-only SQL, `explain_query` (with hypothetical indexes when `hypopg` is installed), index and health analysis |
 | `mssql-mcp` ([@connorbritain/mssql-mcp-reader](https://github.com/ConnorBritain/mssql-mcp-reader), MIT, pinned to reader `0.6.1` over core `0.7.0`) | `ASF_MSSQL_SERVER`, `ASF_MSSQL_DATABASE`, `ASF_MSSQL_USER`, `ASF_MSSQL_PASSWORD`; optional `ASF_MSSQL_PORT` (default `1433`), `ASF_MSSQL_TRUST_CERT` (`true` for a self-signed dev certificate) | reader tier — the 14 read-only tools are the only ones registered, so no write or DDL tool is exposed; the one remaining execution path, `run_script`, runs only files under `SCRIPTS_PATH`, which is left unset |
 

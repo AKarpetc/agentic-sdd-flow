@@ -427,3 +427,33 @@ describe("other machines", () => {
     assert.match(await page.textContent("#no-projects"), /not connected/);
   });
 });
+
+describe("notes", () => {
+  const note = (id, over) => ({ id, host: "mac", project: "acme", ref: "", title: `note ${id}`, text: "", links: [],
+    updated_by: "a-claude", updated_at: new Date().toISOString(), ...over });
+
+  it("lists them, finds by word and links only web addresses", async (t) => {
+    const { page } = await open(t, { workers: AB(), notes: [
+      note(1, { ref: "ABC-1", text: "Next: <b>CSV</b>", links: ["https://example.com/a", "/docs/handoff.md"] }), note(2)] });
+    await page.click("#notes");
+    await page.waitForSelector(".note");
+    assert.equal(await page.locator(".note").count(), 2);
+    assert.deepEqual(await page.locator(".note a").evaluateAll((all) => all.map((a) => a.href)), ["https://example.com/a"]);
+    assert.equal(await page.textContent(".note code"), "/docs/handoff.md");
+    assert.ok((await page.textContent(".note")).includes("Next: <b>CSV</b>"));
+    await page.fill("#notes-find", "abc-1 csv");
+    assert.equal(await page.locator(".note").count(), 1);
+    await page.fill("#notes-find", "nothing");
+    assert.equal(await page.textContent("#notes-list"), "No notes.");
+    await page.click("#notes-dialog .cancel");
+    assert.equal(await page.isVisible("#notes-dialog"), false);
+  });
+
+  it("says which machine did not answer and shows the others", async (t) => {
+    const { page } = await open(t, { workers: AB(),
+      answer: (path) => (path === "/api/notes" ? { notes: [note(1)], missing: ["pc: no connection"] } : undefined) });
+    await page.click("#notes");
+    await page.waitForSelector(".note");
+    assert.equal(await page.textContent("#notes-dialog .error"), "pc: no connection");
+  });
+});

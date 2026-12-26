@@ -59,8 +59,8 @@ class RemoteHost:
         self._error = ""
 
     def __getattr__(self, method: str) -> Callable[..., Any]:
-        """`state`, `transcript`, `check`, `doctor`, `sync`, `tell`, `stop`, `dispatch` and `post` go to the agent."""
-        if method not in (*WRITES, "state", "transcript", "check", "doctor", "sync"):
+        """`state`, `transcript`, `notes`, `check`, `doctor`, `sync`, `tell`, `stop`, `dispatch` and `post` go to the agent."""
+        if method not in (*WRITES, "state", "transcript", "notes", "check", "doctor", "sync"):
             raise AttributeError(method)
         return lambda **params: self.call(method, **params)
 

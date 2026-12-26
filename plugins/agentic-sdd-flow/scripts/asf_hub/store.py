@@ -32,6 +32,22 @@ TTL_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 KEY_EXAMPLES = "ticket:ABC-1, file:<path>, deploy:<env>"
 
 META = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)"
+# Outside MIGRATIONS: a session still on an older plugin refuses a newer schema version, but not a table it does not know.
+NOTES = """
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    home TEXT NOT NULL,
+    ref TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    links TEXT NOT NULL DEFAULT '[]',
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    archived_at TEXT
+)"""
 
 MIGRATIONS: list[str] = [
     """
@@ -274,6 +290,7 @@ class Hub:
     def _migrate(self) -> None:
         """Applies the pending MIGRATIONS in one write transaction; a current database takes no write lock."""
         self.db.execute(META)
+        self.db.execute(NOTES)
         if self._schema_version() == len(MIGRATIONS):
             return
         with self._tx() as db:
