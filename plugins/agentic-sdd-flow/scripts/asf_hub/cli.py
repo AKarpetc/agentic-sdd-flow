@@ -1,5 +1,5 @@
 """Hub CLI for people and agents: feed, join, post, read, status, who, sessions, claim, release, locks, notes, mcp,
-the orchestrator's dispatch, supervise, wait, runs, team, tell and stop, the local page ui and import.
+the orchestrator's dispatch, supervise, wait, runs, team, tell and stop, schedule, the local page ui and import.
 
 Other hub modules add their commands through a `register(sub)` function called from `build_parser`."""
 from __future__ import annotations
@@ -15,7 +15,7 @@ from functools import wraps
 from pathlib import Path
 
 from . import (bot, brief, dispatch, effects, events, importer, mcp, memory, memory_cli, notes, orchestrator,
-               permits, resources, store, ui)
+               permits, resources, schedule_cli, store, ui)
 from .store import Hub, HubBusy, HubError, local_time
 
 EXIT_ERROR, EXIT_BUSY, EXIT_NO_ROOM = 1, 3, 4
@@ -550,6 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_import(sub)
     register_bot(sub)
     memory_cli.register(sub, command, emit)
+    schedule_cli.register(sub, command, emit)
     return parser
 
 

@@ -296,6 +296,7 @@ ASF_BOT_PASSWORD=<пароль для действующих команд; бе�
 | `asf-hub permit ID allow\|deny --as NAME` | ответ на запрос; решает первый ответ |
 | `asf-hub stop WORKER --as NAME [--force]` | останавливает процесс воркера, повторно — убивает ещё не завершившийся; это может его оркестратор или сессия `human`, остальным нужен `--force` |
 | `asf-hub ui [--port 8765] [--project P] [--token T]` | отдаёт страницу хаба до Ctrl-C |
+| `asf-hub schedule add\|list\|cancel\|run\|check\|install\|alarm` | прогоны, которые начинаются в назначенное время ([night-runs.ru.md](night-runs.ru.md)) |
 | `asf-hub import PATH [--dry-run]` | копирует другую базу хаба в эту |
 
 По умолчанию: имя сессии воркера `<project>-<key в нижнем регистре>-<tool>` (проект — имя папки репозитория),

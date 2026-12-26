@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from . import dispatch, permits
-from .store import STATES, Hub
+from . import dispatch, permits, schedule
+from .store import STATES, Hub, local_time
 
 MAX_CHARS = 1500
 MAX_ROWS = 6
@@ -50,6 +50,9 @@ def collect(hub: Hub, projects: list[str] | None = None) -> dict:
                          "card": r["card"]} for r in failed],
         "locks": len(hub.locks()),
         "permissions": [{"id": p["id"], "line": permits.line(p)} for p in permits.pending(hub, projects or None)],
+        "missed": [{"key": s["key"], "at": s["last_due"], "outcome": s["outcome"]} for s in schedule.missed(hub, projects)],
+        "scheduled": [{"key": s["key"], "at": s["next_at"], "outcome": s["outcome"]}
+                      for s in schedule.listing(hub, projects)],
     }
 
 
@@ -68,7 +71,7 @@ def _section(title: str, rows: list[str]) -> list[str]:
 
 def lines(data: dict) -> list[str]:
     """The brief as text for a terminal or a chat message, at most MAX_CHARS long."""
-    if not data["counts"] and not data["failed_runs"] and not data["runs_alive"] and not data["permissions"]:
+    if not any(data[k] for k in ("counts", "failed_runs", "runs_alive", "permissions", "missed", "scheduled")):
         return ["no active sessions"]
     total = sum(data["counts"].values())
     parts = [f"{total} sessions: " + " · ".join(f"{n} {state}" for state, n in data["counts"].items())]
@@ -89,6 +92,10 @@ def lines(data: dict) -> list[str]:
         f"  #{r['id']} {r['name']} {r['card']} {r['state']}"
         + (f", code {r['exit_code']}" if r["exit_code"] is not None else "")
         for r in data["failed_runs"]])
+    out += _section("Missed runs (24 h):", [f"  {s['key']} {local_time(s['at'])} — {_cut(s['outcome'])}" for s in data["missed"]])
+    out += _section("Scheduled:", [
+        f"  {s['key']} {local_time(s['at'])}" + (f" — {_cut(s['outcome'])}" if s["outcome"].startswith("waiting") else "")
+        for s in data["scheduled"]])
     text = "\n".join(out)
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS - 1] + "…"

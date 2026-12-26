@@ -32,7 +32,8 @@ TTL_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 KEY_EXAMPLES = "ticket:ABC-1, file:<path>, deploy:<env>"
 
 META = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)"
-# Outside MIGRATIONS: a session still on an older plugin refuses a newer schema version, but not a table it does not know.
+# NOTES and SCHEDULES stay outside MIGRATIONS: a session still on an older plugin refuses a newer schema version, but not a
+# table it does not know.
 NOTES = """
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY,
@@ -47,6 +48,28 @@ CREATE TABLE IF NOT EXISTS notes (
     updated_by TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     archived_at TEXT
+)"""
+SCHEDULES = """
+CREATE TABLE IF NOT EXISTS schedules (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL,
+    project TEXT NOT NULL,
+    root TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    worktree INTEGER NOT NULL DEFAULT 0,
+    base TEXT NOT NULL DEFAULT 'HEAD',
+    task TEXT NOT NULL,
+    days TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL,
+    late TEXT NOT NULL,
+    next_at TEXT,
+    last_due TEXT,
+    last_run INTEGER,
+    outcome TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL
 )"""
 
 MIGRATIONS: list[str] = [
@@ -291,6 +314,7 @@ class Hub:
         """Applies the pending MIGRATIONS in one write transaction; a current database takes no write lock."""
         self.db.execute(META)
         self.db.execute(NOTES)
+        self.db.execute(SCHEDULES)
         if self._schema_version() == len(MIGRATIONS):
             return
         with self._tx() as db:

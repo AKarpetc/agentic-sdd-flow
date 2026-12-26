@@ -294,6 +294,7 @@ time).
 | `asf-hub permit ID allow\|deny --as NAME` | answer one; the first answer wins |
 | `asf-hub stop WORKER --as NAME [--force]` | stop a worker's process, a second time kill one that has not ended; its orchestrator or a `human` session may, others need `--force` |
 | `asf-hub ui [--port 8765] [--project P] [--token T]` | serve the hub page until Ctrl-C |
+| `asf-hub schedule add\|list\|cancel\|run\|check\|install\|alarm` | runs that start at their time ([night-runs.md](night-runs.md)) |
 | `asf-hub import PATH [--dry-run]` | copy another hub database into this one |
 
 Defaults: worker session name `<project>-<key in lower case>-<tool>` (the project is the repository's folder name),
