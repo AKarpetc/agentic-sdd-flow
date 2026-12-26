@@ -88,7 +88,7 @@ def prompt_for(task, arm):
     ])
 
 
-def prepare_workspace(root, name, task, overlay=None):
+def prepare_workspace(root, name, task, overlay=None, project_config=None):
     """A fresh copy of the task's fixture; a task overlay (tasks/<name>.overlay/) is copied on top of it, so a
     task can ship its own docs, CI file or a variant of a source file without touching the shared fixture."""
     workspace = os.path.join(root, name)
@@ -100,6 +100,9 @@ def prepare_workspace(root, name, task, overlay=None):
                                                                    "__pycache__", ".pytest_cache", "acceptance_hidden"))
     if overlay:
         shutil.copytree(os.path.join(TASKS, overlay), workspace, dirs_exist_ok=True)
+    if project_config:
+        os.makedirs(os.path.join(workspace, ".claude"), exist_ok=True)
+        shutil.copyfile(project_config, os.path.join(workspace, ".claude", "agentic-sdd-flow.json"))
     git = ["git", "-C", workspace, "-c", "user.name=bench", "-c", "user.email=bench@example.com"]
     subprocess.run(["git", "init", "-q", "-b", "main", workspace], check=True)
     subprocess.run(git + ["add", "."], check=True)
@@ -336,7 +339,7 @@ def run_pair(task, arm_name, arm, root, timeout, max_turns, port, model=None, re
     name = "%s-%s" % (task, arm_name) + ("" if repeat <= 1 else "-r%d" % repeat)
     timeout = timeout or MANIFEST.get(task, {}).get("timeout", 5400)
     max_turns = max_turns or MANIFEST.get(task, {}).get("maxTurns", 120)
-    workspace = prepare_workspace(root, name, task, MANIFEST.get(task, {}).get("overlay"))
+    workspace = prepare_workspace(root, name, task, MANIFEST.get(task, {}).get("overlay"), arm.get("projectConfig"))
     stream_path = os.path.join(root, name + ".stream.jsonl")
     prompt = prompt_for(task, arm)
     if force_tier and arm_name == "plugin":
@@ -381,7 +384,7 @@ def dry_run(task, arm_name, arm, root, max_turns, model=None, repeat=1, force_ti
     With `score`, the acceptance checker also runs on the untouched workspace."""
     name = "%s-%s" % (task, arm_name) + ("" if repeat <= 1 else "-r%d" % repeat)
     max_turns = max_turns or MANIFEST.get(task, {}).get("maxTurns", 120)
-    workspace = prepare_workspace(root, name, task, MANIFEST.get(task, {}).get("overlay"))
+    workspace = prepare_workspace(root, name, task, MANIFEST.get(task, {}).get("overlay"), arm.get("projectConfig"))
     prompt = prompt_for(task, arm)
     if force_tier and arm_name == "plugin":
         prompt += "\n\nRoute for this run: take the `%s` route and do not re-decide it." % force_tier
@@ -436,6 +439,9 @@ def main():
     parser.add_argument("--plugin-dir", action="append", default=[],
                         help="plugin arm only: load these plugin checkouts instead of the installed plugins, to measure "
                              "another version on today's machine")
+    parser.add_argument("--project-config", metavar="FILE",
+                        help="plugin arm only: the workspace gets this file as .claude/agentic-sdd-flow.json, e.g. with a "
+                             "`models` block")
     parser.add_argument("--dry-run", action="store_true",
                         help="prepare each cell's workspace and write its prompt and argv, but start no session")
     parser.add_argument("--score-untouched", action="store_true",
@@ -451,6 +457,8 @@ def main():
         if args.entry:
             plugin["instruction"] = plugin["instruction"].replace("/asf-dotnet:dotnet-feature", args.entry)
         arms["plugin"] = plugin
+    if args.project_config:
+        arms["plugin"] = dict(arms["plugin"], projectConfig=os.path.abspath(args.project_config))
     tasks = list(args.task or [])
     language = args.language or "dotnet"
     for klass in args.klass or []:

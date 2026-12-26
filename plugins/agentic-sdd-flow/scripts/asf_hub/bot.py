@@ -13,6 +13,7 @@ import re
 import sqlite3
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,6 +30,7 @@ POLL_TIMEOUT = 25
 SHORT_POLL = 3
 NOTES_SHOWN = 15
 CHUNK = 4000
+RETRY_PAUSES = (1, 2)
 WINDOW = timedelta(hours=4)
 LOCKOUT = timedelta(hours=1)
 MAX_FAILS = 5
@@ -111,18 +113,31 @@ def load_settings(path: Path | None = None, name: str | None = None, require_cha
 class TelegramApi:
     """Bot API calls over urllib; a reply with ok=false raises RuntimeError with Telegram's description."""
 
-    def __init__(self, token: str):
-        self.token = token
+    def __init__(self, token: str, opener: Callable[..., Any] = urllib.request.urlopen,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.token, self.opener, self.sleep = token, opener, sleep
 
     def __call__(self, method: str, params: dict) -> Any:
         timeout = float(params.get("timeout", 0)) + 15
         req = urllib.request.Request(f"{API}/bot{self.token}/{method}", data=json.dumps(params).encode(),
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — a fixed https endpoint
+        with self._open(req, timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if not data.get("ok"):
             raise RuntimeError(f"Telegram {method}: {data.get('description', 'error')}")
         return data.get("result")
+
+    def _open(self, req: urllib.request.Request, timeout: float) -> Any:
+        """Tries again at once when the connection breaks while it is made. URLError means the request did not go out, so
+        nothing is sent twice; a failure after that is raised."""
+        for pause in RETRY_PAUSES:
+            try:
+                return self.opener(req, timeout=timeout)
+            except urllib.error.HTTPError:
+                raise
+            except urllib.error.URLError:
+                self.sleep(pause)
+        return self.opener(req, timeout=timeout)
 
 
 def _midnight(now: datetime) -> datetime:

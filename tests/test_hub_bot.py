@@ -1,10 +1,12 @@
 """Hub bot: Telegram without a model — brief, notifications, guarded commands, the orchestrator launch."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -604,6 +606,40 @@ class OrchestratorProfileTest(unittest.TestCase):
                 reply = orchestrator.launch(hub, Path(tmp) / "core", runner=lambda argv: opened.append(argv))
             self.assertIn("already running", reply)
             self.assertEqual(opened, [])
+
+
+class ConnectionTest(unittest.TestCase):
+    """Telegram connections that break while they are being made."""
+
+    def api(self, *answers):
+        self.pauses, answers = [], list(answers)
+
+        def opener(req, timeout):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(answer)
+
+        self.left = answers
+        return bot.TelegramApi("t", opener=opener, sleep=self.pauses.append)
+
+    def test_a_connection_reset_while_it_is_made_is_tried_again_at_once(self):
+        reset = urllib.error.URLError(ConnectionResetError(54, "Connection reset by peer"))
+        self.assertEqual(self.api(reset, reset, b'{"ok": true, "result": 7}')("getMe", {}), 7)
+        self.assertEqual(self.pauses, [1, 2])
+
+    def test_a_connection_that_keeps_breaking_is_reported(self):
+        down = [urllib.error.URLError("no route") for _ in range(3)]
+        with self.assertRaisesRegex(urllib.error.URLError, "no route"):
+            self.api(*down)("getMe", {})
+        self.assertEqual(self.left, [])
+
+    def test_what_telegram_may_have_received_is_not_sent_twice(self):
+        for error in (TimeoutError("The read operation timed out"), ConnectionResetError(54, "reset"),
+                      urllib.error.HTTPError("https://example.com", 429, "Too Many Requests", {}, None)):
+            with self.subTest(error=error), self.assertRaises(type(error)):
+                self.api(error, b'{"ok": true}')("sendMessage", {"text": "hi"})
+            self.assertEqual(len(self.left), 1)
 
 
 if __name__ == "__main__":

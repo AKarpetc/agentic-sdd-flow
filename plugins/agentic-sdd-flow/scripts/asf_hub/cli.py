@@ -11,6 +11,7 @@ import secrets
 import sqlite3
 import sys
 from collections.abc import Callable
+from datetime import datetime
 from functools import wraps
 from pathlib import Path
 
@@ -427,7 +428,7 @@ def _bot(args: argparse.Namespace) -> int:
         if args.action == "once":
             print(f"handled {b.poll_once(timeout=0)} updates")
             return 0
-        bot.run_forever(b, lambda line: print(line, file=sys.stderr, flush=True))
+        bot.run_forever(b, lambda line: print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {line}", file=sys.stderr, flush=True))
         return 0
     finally:
         hub.close()

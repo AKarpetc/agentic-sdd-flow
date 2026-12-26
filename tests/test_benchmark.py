@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -350,6 +351,18 @@ NODE_TASKS = {t: m for t, m in MANIFEST.items() if m.get("language") == "typescr
 NODE_MODULES = all(os.path.isdir(os.path.join(BENCH, load("run").fixture_for(t)["path"], "node_modules")) for t in NODE_TASKS)
 
 
+class ProjectConfig(unittest.TestCase):
+    def test_the_workspace_starts_with_the_given_config_committed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = os.path.join(tmp, "models.json")
+            with open(config, "w", encoding="utf-8") as handle:
+                handle.write('{"models": {}}')
+            workspace = load("run").prepare_workspace(tmp, "T1-plugin", "T1", project_config=config)
+            tracked = subprocess.run(["git", "-C", workspace, "show", "HEAD:.claude/agentic-sdd-flow.json"], capture_output=True,
+                                     text=True, timeout=20)
+            self.assertEqual(tracked.stdout, '{"models": {}}')
+
+
 class NodeFixtures(unittest.TestCase):
     """The TypeScript fixtures: a hidden Vitest suite per task, wired so both arms start on a Node project."""
 
@@ -406,7 +419,7 @@ class NodeFixtures(unittest.TestCase):
         run = load("run")
         arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
 
-        def fake_workspace(root, name, task, overlay=None):
+        def fake_workspace(root, name, task, overlay=None, project_config=None):
             workspace = os.path.join(root, name)
             shutil.copytree(os.path.join(BENCH, run.fixture_for(task)["path"]), workspace,
                             ignore=shutil.ignore_patterns("node_modules"))
@@ -579,7 +592,7 @@ class SwiftFixtures(unittest.TestCase):
         run = load("run")
         arms = json.load(open(os.path.join(BENCH, "tasks", "arms.json")))
 
-        def fake_workspace(root, name, task, overlay=None):
+        def fake_workspace(root, name, task, overlay=None, project_config=None):
             workspace = os.path.join(root, name)
             shutil.copytree(os.path.join(BENCH, run.fixture_for(task)["path"]), workspace)
             subprocess.run(["git", "init", "-q", workspace], check=True)
