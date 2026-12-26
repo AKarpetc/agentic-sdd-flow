@@ -37,7 +37,7 @@ NOTES = """
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY,
     project TEXT NOT NULL,
-    home TEXT NOT NULL,
+    homes TEXT NOT NULL DEFAULT '[]',
     ref TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     text TEXT NOT NULL DEFAULT '',

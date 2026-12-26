@@ -101,7 +101,8 @@ TOOLS: list[dict] = [
                "text": {"type": "string", "description": "The context in short: state, next step, open questions."},
                "links": {"type": "array", "items": {"type": "string"},
                          "description": "Files that will outlive the session (not a temp folder) and web addresses."},
-               "project": {"type": "string", "description": "The project it is about; default: this session's."},
+               "project": {"type": "string", "description": "The project it is about, by its folder name; default: that of the "
+                           "folder this server runs in. Antigravity has to name it."},
                "ref": {"type": "string", "description": "Ticket 'ABC-1' or branch."},
                "id": {"type": "integer", "description": "Update this note; a field left out keeps its value."},
                "archive": {"type": "boolean", "description": "With id: take the note out of the lists."}},
@@ -251,7 +252,7 @@ class Server:
             return notes.line(notes.archive(self.hub, by, note_id))
         fields = {"project": _str(args, "project"), "links": links}
         if note_id is None:
-            return notes.line(notes.add(self.hub, by, _str(args, "title", True), _str(args, "text"),
+            return notes.line(notes.add(self.hub, by, _str(args, "title", True) or "", _str(args, "text"),
                                         ref=_str(args, "ref"), **fields))
         given = {key: _str(args, key) or "" for key in ("title", "text", "ref") if args.get(key) is not None}
         return notes.line(notes.update(self.hub, by, note_id, **given, **fields))
@@ -260,10 +261,10 @@ class Server:
         note_id = _id(args)
         if note_id is not None:
             return notes.whole(notes.get(self.hub, note_id))
-        project = _str(args, "project") or notes.home_of()
-        found = notes.find(self.hub, None if project == notes.EVERY else [project], _str(args, "query"),
-                           bool(args.get("archived")))
-        return "\n".join(notes.line(n) for n in found) or "no notes"
+        project = _str(args, "project")
+        among = None if project == notes.EVERY else [project] if project else notes.names()
+        found = notes.find(self.hub, among, _str(args, "query"), bool(args.get("archived")))
+        return "\n".join(notes.listing(found)) or "no notes"
 
     def call_tool(self, name: str, args: dict) -> str:
         if name in MEMORY_TOOLS:

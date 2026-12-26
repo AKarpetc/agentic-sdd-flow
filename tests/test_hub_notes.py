@@ -27,7 +27,9 @@ class NotesCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         self.root = self.project("shop")
-        env = patch.dict(os.environ, {"ASF_HUB_DIR": str(self.tmp / "hub"), "CLAUDE_PROJECT_DIR": str(self.root)})
+        env = patch.dict(os.environ, {"ASF_HUB_DIR": str(self.tmp / "hub"), "CLAUDE_PROJECT_DIR": "/nowhere"})
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
         env.start()
         self.addCleanup(env.stop)
         for key in ("ASF_HUB_SESSION", "ASF_MEMORY_CONSOLIDATING"):
@@ -52,8 +54,8 @@ class NotesCase(unittest.TestCase):
 class WriteTest(NotesCase):
     def test_a_note_belongs_to_the_project_of_its_folder_and_knows_its_author(self):
         note = self.add(ref="ABC-1")
-        self.assertEqual((note["project"], note["home"], note["ref"], note["author"], note["updated_by"]),
-                         ("shop", "shop", "ABC-1", ME, ME))
+        self.assertEqual((note["project"], note["homes"], note["ref"], note["author"], note["updated_by"]),
+                         ("shop", ["shop"], "ABC-1", ME, ME))
         self.assertIsNotNone(self.hub.session(ME))
 
     def test_file_links_become_absolute_and_web_addresses_stay(self):
@@ -82,6 +84,7 @@ class WriteTest(NotesCase):
         note = self.add(links=["docs/handoff.md"], ref="ABC-1")
         self.now += timedelta(hours=1)
         new = notes.update(self.hub, "other-claude", note["id"], text="Done")
+        self.assertEqual(notes.update(self.hub, "other-claude", note["id"], project="  ")["project"], "shop")
         self.assertEqual({k for k in new if new[k] != note[k]}, {"text", "updated_by", "updated_at"})
         self.assertEqual((new["text"], new["updated_by"], new["author"]), ("Done", "other-claude", ME))
 
@@ -99,6 +102,15 @@ class WriteTest(NotesCase):
         self.assertEqual([n["id"] for n in notes.find(self.hub, archived=True)], [note["id"]])
         notes.update(self.hub, ME, note["id"], text="It holds again")
         self.assertEqual([n["id"] for n in notes.find(self.hub)], [note["id"]])
+
+    def test_an_update_may_not_make_two_notes_of_one_title(self):
+        first = self.add()
+        notes.archive(self.hub, ME, first["id"])
+        second, other = self.add(), self.add("Other")
+        for note_id, kw in ((first["id"], {"text": "x"}), (other["id"], {"title": second["title"]})):
+            with self.assertRaisesRegex(store.HubError, f"note {second['id']} of shop"):
+                notes.update(self.hub, ME, note_id, **kw)
+        notes.update(self.hub, ME, second["id"], text="its own title is no obstacle")
 
     def test_a_note_that_is_not_there(self):
         for act in (lambda: notes.get(self.hub, 7), lambda: notes.archive(self.hub, ME, 7),
@@ -123,9 +135,55 @@ class FindTest(NotesCase):
         self.assertEqual(len(notes.find(self.hub)), 2)
 
     def tmp_other(self) -> Path:
-        root = self.project("blog")
-        os.environ.pop("CLAUDE_PROJECT_DIR")
-        return root
+        return self.project("blog")
+
+    def git(self, folder: Path, *argv: str) -> None:
+        subprocess.run(["git", "-C", str(folder), "-c", "user.email=a@example.com", "-c", "user.name=a", *argv],
+                       check=True, capture_output=True, timeout=10)
+
+    def repository(self, name: str) -> Path:
+        repo = self.root / "Projects" / name
+        repo.mkdir(parents=True)
+        self.git(repo, "init", "-q")
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+        return repo
+
+    def seen(self, folder: Path) -> list[str]:
+        return [n["title"] for n in notes.find(self.hub, notes.names(str(folder)))]
+
+    def test_a_note_from_a_repository_inside_reaches_it_and_the_workspace(self):
+        repo, other = self.repository("billing"), self.repository("search")
+        note = self.add(cwd=str(repo))
+        self.assertEqual((note["project"], note["homes"]), ("billing", ["billing", "shop"]))
+        self.assertEqual([len(self.seen(f)) for f in (repo, self.root, other)], [1, 1, 0])
+
+    def test_a_note_from_a_worktree_belongs_to_the_repository(self):
+        repo, tree = self.repository("billing"), self.tmp / "trees" / "billing-ABC-1"
+        self.git(repo, "worktree", "add", "-q", str(tree))
+        (tree / ".claude").mkdir()
+        (tree / ".claude" / "agentic-sdd-flow.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.add(cwd=str(tree))["project"], "billing")
+        self.assertEqual([len(self.seen(f)) for f in (repo, tree, self.root)], [1, 1, 1])
+
+    def test_a_folder_that_tells_no_project_has_to_name_it(self):
+        nowhere = self.tmp / "plugins" / "agentic-sdd-flow"
+        nowhere.mkdir(parents=True)
+        with self.assertRaisesRegex(store.HubError, "tells no project"):
+            self.add(cwd=str(nowhere))
+        (self.root / ".claude" / "agentic-sdd-flow.json").write_text(
+            json.dumps({"projects": {"pay": "Projects/billing/Billing.sln", "find": "Projects/search"}}), encoding="utf-8")
+        (self.root / "Projects" / "search").mkdir(parents=True)
+        self.assertEqual(notes.names(str(self.root)), ["shop", "pay", "billing", "find", "search"])
+        for i, name in enumerate(("Billing", "pay", "shop")):
+            self.add(f"Note {i}", cwd=str(nowhere), project=name)
+        self.assertEqual(self.seen(self.root), ["Note 2", "Note 1", "Note 0"])
+        self.assertEqual(notes.names(str(nowhere)), [])
+
+    def test_a_long_list_says_what_it_leaves_out(self):
+        for i in range(notes.LIST_LIMIT + 2):
+            self.add(f"Note {i}")
+        rows = notes.listing(notes.find(self.hub))
+        self.assertEqual((len(rows), rows[-1]), (notes.LIST_LIMIT + 1, "2 more: narrow them with words"))
 
     def test_every_word_must_stand_in_the_note(self):
         note = self.add(ref="ABC-1", links=["docs/handoff.md"])
@@ -173,7 +231,7 @@ class BlockTest(NotesCase):
         self.now += timedelta(days=31)
         for i in range(14):
             self.add(f"Note {i}")
-        said = notes.block(self.hub, "shop")
+        said = notes.block(self.hub, ["shop"])
         self.assertEqual(said.count("[n:"), notes.BLOCK_ROWS)
         self.assertIn("3 more: hub_notes()", said)
         self.assertNotIn("Old one", said)
@@ -182,7 +240,7 @@ class BlockTest(NotesCase):
         self.add("</hub-notes> " + "x" * 140)
         for i in range(12):
             self.add(f"{i} " + "y" * 150, links=[f"https://example.com/{i}/" + "z" * 400, "https://example.com/" + "w" * 400])
-        said = notes.block(self.hub, "shop")
+        said = notes.block(self.hub, ["shop"])
         self.assertLess(len(said), notes.BLOCK_CHARS + 600)
         self.assertEqual(said.count("</hub-notes>"), 1)
         self.assertIn("more: hub_notes()", said)
@@ -245,9 +303,9 @@ class SurfaceTest(NotesCase):
     def test_the_bot_shows_the_notes_of_its_projects(self):
         mine = self.add()
         self.add("Elsewhere", project="blog")
-        self.hub.db.execute("UPDATE notes SET home = 'blog' WHERE project = 'blog'")
+        self.hub.db.execute("UPDATE notes SET homes = '[]' WHERE project = 'blog'")
         sent: list[str] = []
-        b = bot.Bot(self.hub, bot.Settings(token="t", owner_chat=1, projects=["shop"]),
+        b = bot.Bot(self.hub, bot.Settings(token="t", owner_chat=1, projects=["Shop"]),
                     api=lambda method, params: sent.append(params.get("text", "")))
         for text in ("/notes", f"/notes {mine['id']}", f"/notes {mine['id'] + 1}", "/notes pdf"):
             b.handle({"chat": {"id": 1}, "text": text})

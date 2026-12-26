@@ -97,6 +97,8 @@ class Fleet:
         """The notes of every connected machine, the latest first, and why a machine's are missing. The machines are
         asked at once: one that is slow holds up the answer only once."""
         def ask(name: str) -> tuple[list[dict], str]:
+            if not getattr(self.pollers[name].host, "connected", True):
+                return [], f"{name}: not connected"  # connecting takes longer than the page waits
             try:
                 return self.pollers[name].host.notes()["notes"], ""
             except Exception as exc:  # whatever breaks one machine must not hide the notes of the others

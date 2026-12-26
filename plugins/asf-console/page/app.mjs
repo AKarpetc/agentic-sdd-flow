@@ -47,6 +47,7 @@ class NoAccess extends Error {}
 async function api(path, body, wait = body ? ACTION_TIMEOUT : READ_TIMEOUT) {
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
+    cache: "no-store", // else Chrome holds a request back while the same one is still open
     headers: {
       Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) ?? ""}`,
       ...(body ? { "Content-Type": "application/json" } : {}),
@@ -526,6 +527,7 @@ async function launch(event) {
 // ---------- notes ----------
 
 let notes = [];
+let notesAsked = 0;
 
 async function openNotes() {
   const dialog = $("notes-dialog");
@@ -533,12 +535,16 @@ async function openNotes() {
   error.textContent = "";
   if (!notes.length) $("notes-list").replaceChildren(el("p", {}, t("loading")));
   dialog.showModal();
+  notesAsked += 1;
+  const mine = notesAsked;
   try {
     const answer = await api("/api/notes");
+    if (mine !== notesAsked) return;
     ({ notes } = answer);
     error.textContent = answer.missing.join("; ");
     renderNotes();
   } catch (failure) {
+    if (mine !== notesAsked) return;
     if (!notes.length) $("notes-list").replaceChildren();
     error.textContent = timedOut(failure) || failure instanceof TypeError ? t("noService") : failure.message;
   }

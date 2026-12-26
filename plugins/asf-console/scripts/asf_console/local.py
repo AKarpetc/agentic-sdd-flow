@@ -192,7 +192,7 @@ class LocalHost:
             return {"notes": [{**{key: n[key] for key in ("id", "project", "ref", "updated_by", "updated_at")},
                                "host": self.config.name, "title": redact.scrub(n["title"]),
                                "text": redact.scrub(n["text"]), "links": [redact.scrub(x) for x in n["links"]]}
-                              for n in notes.find(h, limit=MAX_NOTES)]}
+                              for n in notes.find(h)[:MAX_NOTES]]}
 
     # ---------- actions of the owner or an orchestrator ----------
 

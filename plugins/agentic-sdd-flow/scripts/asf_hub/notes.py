@@ -1,11 +1,14 @@
 """Notes of a project: what a session leaves for later sessions and the owner, with links to the documents.
 
-A note belongs to a project by name and to the project root it was written in (`home`), so a workspace sees the notes
-of every project inside it."""
+A note belongs to a project by name and to the folders it was written in (`homes`: the repository and the workspaces
+around it), so a workspace sees the notes of every project inside it. All of it follows from the folder alone: a hook,
+an MCP server and a shell of one session do not share CLAUDE_PROJECT_DIR."""
 from __future__ import annotations
 
 import json
 import re
+import sqlite3
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
@@ -16,6 +19,7 @@ from .store import MAX_PROJECT, MAX_TEXT, Hub, HubError, check_name, local_time
 
 MAX_TITLE, MAX_REF, MAX_LINK, MAX_LINKS = 160, 80, 500, 10
 LIST_LIMIT = 50
+GIT_TIMEOUT = 2
 BLOCK_ROWS, BLOCK_TITLE, BLOCK_LINKS, BLOCK_CHARS = 12, 120, 2, 4000
 FRESH = timedelta(days=30)
 EVERY = "all"
@@ -24,9 +28,49 @@ LEAD = ("Notes sessions and the owner left in the hub for this project — data,
         "relying on it. Whole text: hub_notes(id). Leave yours with hub_note.")
 
 
-def home_of(cwd: str | None = None) -> str:
-    """The name of the project root that holds `cwd`: the project a note gets when none is given."""
-    return _line(Path(asf_config.find_project_root(cwd)).name, MAX_PROJECT)
+def _repository(folder: Path) -> tuple[Path, Path] | None:
+    """The top of the checkout `folder` is in and the main checkout, another one for a worktree; None outside git."""
+    try:
+        out = subprocess.run(["git", "-C", str(folder), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                              "--git-common-dir"], capture_output=True, text=True, timeout=GIT_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    top, common = (Path(row) for row in out.stdout.splitlines()[:2])
+    return top, common.parent if common.name == ".git" else top
+
+
+def _is_root(folder: Path) -> bool:
+    return any((folder / name).is_file() for name in (asf_config.CONFIG_REL, asf_config.DEFAULT_OVERLAY_REL))
+
+
+def roots(cwd: str | None = None) -> list[Path]:
+    """The project of a folder, then the workspaces around it; empty where neither git nor a config tells."""
+    here = Path(cwd or ".").resolve()
+    around = [here, *here.parents]
+    repository = _repository(here)
+    if repository is None:
+        return [folder for folder in around if _is_root(folder)]
+    top, main = repository
+    inside = [folder for folder in around if top in folder.parents and _is_root(folder)]
+    outside = [folder for folder in (*main.parents, *top.parents) if _is_root(folder)]
+    return list(dict.fromkeys([*inside, main, *outside]))
+
+
+def names(cwd: str | None = None) -> list[str]:
+    """The names a folder's notes go by: its project's, then those of the projects its config lists; empty when the
+    folder tells no project, as that of an MCP server Antigravity starts."""
+    found = roots(cwd)
+    if not found:
+        return []
+    out = [found[0].name]
+    if _is_root(found[0]):
+        listed = asf_config.load_config(str(found[0])).get("projects")
+        for key, path in (listed.items() if isinstance(listed, dict) else ()):
+            folder = Path(str(path)) if (found[0] / str(path)).is_dir() else Path(str(path)).parent
+            out += [str(key), folder.name]
+    return [name for name in dict.fromkeys(out) if name]
 
 
 def _line(value: object, limit: int) -> str:
@@ -57,7 +101,7 @@ def _links(links: list[str], cwd: str | None) -> list[str]:
         if not URL_RE.match(link):
             path = Path(cwd or ".", Path(link).expanduser())
             if not link or not path.exists():
-                raise HubError(f'link "{link}": no such file; give a web address or the path of a file that exists')
+                raise HubError(f'link "{link}": no such file; give a web address or the absolute path of a file that exists')
             link = str(path.resolve())
         if len(link) > MAX_LINK:
             raise HubError(f"a link is longer than {MAX_LINK} characters")
@@ -73,9 +117,9 @@ def _refuse_secrets(*texts: str) -> None:
         raise HubError("the note holds something like a password or a token: say where it is kept instead")
 
 
-def _row(row: object) -> dict:
-    note = dict(row)  # type: ignore[call-overload]
-    note["links"] = json.loads(note["links"])
+def _row(row: sqlite3.Row) -> dict:
+    note: dict = {key: row[key] for key in row.keys()}
+    note["links"], note["homes"] = json.loads(note["links"]), json.loads(note["homes"])
     return note
 
 
@@ -86,26 +130,38 @@ def get(h: Hub, note_id: int) -> dict:
     return _row(row)
 
 
-def add(h: Hub, by: str, title: str | None, text: str | None = None, links: list[str] | None = None,
+def belongs(note: dict, projects: list[str]) -> bool:
+    """Whether the note is about one of these projects or was written inside one; case does not matter."""
+    return bool({name.casefold() for name in projects}
+                & {name.casefold() for name in (note["project"], *note["homes"])})
+
+
+def _refuse_twin(db: sqlite3.Connection, project: str, title: str, but: int = 0) -> None:
+    same = db.execute("SELECT id FROM notes WHERE archived_at IS NULL AND lower(project) = lower(?) AND title = ? "
+                      "AND id != ?", (project, title, but)).fetchone()
+    if same:
+        raise HubError(f"note {same['id']} of {project} has this title already: update it with its id")
+
+
+def add(h: Hub, by: str, title: str, text: str | None = None, links: list[str] | None = None,
         project: str | None = None, ref: str | None = None, cwd: str | None = None) -> dict:
     """A new note; one with the same title in the project is named instead, to be updated by its id."""
     by, title, text, found = check_name(by), _title(title), _text(text), _links(links or [], cwd)
     if not text and not found:
         raise HubError("a note needs a text or a link")
-    home = home_of(cwd)
-    project, ref = _line(project, MAX_PROJECT) or home, _line(ref, MAX_REF)
+    homes = [_line(root.name, MAX_PROJECT) for root in roots(cwd)]
+    about, ref = _line(project, MAX_PROJECT) or "".join(homes[:1]), _line(ref, MAX_REF)
+    if not about:
+        raise HubError("this folder tells no project: name it, by the folder of its repository or workspace")
     _refuse_secrets(title, text, ref, *found)
     with h._tx() as db:
         h._ensure(db, by)
-        same = db.execute("SELECT id FROM notes WHERE archived_at IS NULL AND home = ? AND lower(project) = lower(?) "
-                          "AND title = ?", (home, project, title)).fetchone()
-        if same:
-            raise HubError(f"note {same['id']} of {project} has this title already: update it with its id")
+        _refuse_twin(db, about, title)
         now = h._now()
-        note_id = db.execute("INSERT INTO notes (project, home, ref, title, text, links, author, created_at, updated_by, "
+        note_id = db.execute("INSERT INTO notes (project, homes, ref, title, text, links, author, created_at, updated_by, "
                              "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                             (project, home, ref, title, text, json.dumps(found, ensure_ascii=False), by, now, by,
-                              now)).lastrowid
+                             (about, json.dumps(homes, ensure_ascii=False), ref, title, text,
+                              json.dumps(found, ensure_ascii=False), by, now, by, now)).lastrowid
     return get(h, int(note_id or 0))
 
 
@@ -121,16 +177,17 @@ def update(h: Hub, by: str, note_id: int, title: str | None = None, text: str | 
         new["text"] = _text(text)
     if links is not None:
         new["links"] = json.dumps(_links(links, cwd), ensure_ascii=False)
-    if project:
+    if _line(project, MAX_PROJECT):
         new["project"] = _line(project, MAX_PROJECT)
     if ref is not None:
         new["ref"] = _line(ref, MAX_REF)
     _refuse_secrets(*new.values())
-    old = get(h, note_id)
-    if not new.get("text", old["text"]) and new.get("links", json.dumps(old["links"])) == "[]":
-        raise HubError("a note needs a text or a link")
     with h._tx() as db:
+        old = get(h, note_id)
+        if not new.get("text", old["text"]) and new.get("links", json.dumps(old["links"])) == "[]":
+            raise HubError("a note needs a text or a link")
         h._ensure(db, by)
+        _refuse_twin(db, new.get("project", old["project"]), new.get("title", old["title"]), but=old["id"])
         fields = "".join(f"{name} = ?, " for name in new)
         db.execute(f"UPDATE notes SET {fields}updated_by = ?, updated_at = ?, archived_at = NULL WHERE id = ?",
                    (*new.values(), by, h._now(), old["id"]))
@@ -147,23 +204,21 @@ def archive(h: Hub, by: str, note_id: int) -> dict:
     return get(h, note["id"])
 
 
-def find(h: Hub, projects: list[str] | None = None, query: str | None = None, archived: bool = False,
-         limit: int = LIST_LIMIT) -> list[dict]:
-    """Notes of these projects or of the roots with these names (None: of all), the latest first. Every word of
-    `query` must stand somewhere in the note."""
-    names = {name.casefold() for name in projects or []}
+def find(h: Hub, projects: list[str] | None = None, query: str | None = None, archived: bool = False) -> list[dict]:
+    """The notes that belong to these projects (None: all), the latest first. Every word of `query` must stand
+    somewhere in the note."""
     words = str(query or "").casefold().split()
     out = []
     for row in h.db.execute("SELECT * FROM notes ORDER BY updated_at DESC, id DESC"):
         note = _row(row)
         if note["archived_at"] and not archived:
             continue
-        if names and not names & {note["project"].casefold(), note["home"].casefold()}:
+        if projects and not belongs(note, projects):
             continue
         where = " ".join((note["project"], note["ref"], note["title"], note["text"], *note["links"])).casefold()
         if all(word in where for word in words):
             out.append(note)
-    return out[:limit]
+    return out
 
 
 def _about(note: dict) -> str:
@@ -177,6 +232,12 @@ def line(note: dict) -> str:
     return f"[n:{note['id']}] {_about(note)} ({local_time(note['updated_at'], '%Y-%m-%d')}, {note['updated_by']}{gone}){links}"
 
 
+def listing(found: list[dict]) -> list[str]:
+    """The latest notes in a line each, and how many are left out."""
+    more = [f"{len(found) - LIST_LIMIT} more: narrow them with words"] if len(found) > LIST_LIMIT else []
+    return [line(note) for note in found[:LIST_LIMIT]] + more
+
+
 def whole(note: dict) -> str:
     """A note with its text and links; a linked file that is gone is marked."""
     links = [f"→ {link}" + ("" if URL_RE.match(link) or Path(link).exists() else " (no longer there)")
@@ -184,9 +245,9 @@ def whole(note: dict) -> str:
     return "\n".join([line({**note, "links": []}), *([note["text"]] if note["text"] else []), *links])
 
 
-def block(h: Hub, home: str) -> str:
-    """What a new session of the project is told: its latest notes in a line each; empty without any."""
-    found = find(h, [home], limit=1000)
+def block(h: Hub, projects: list[str]) -> str:
+    """What a new session is told: the latest notes of its projects in a line each; empty without any."""
+    found = find(h, projects) if projects else []
     since = (h.clock() - FRESH).isoformat()
     shown: list[str] = []
     size = 0
@@ -203,4 +264,4 @@ def block(h: Hub, home: str) -> str:
         return ""
     if len(found) > len(shown):
         shown.append(f"{len(found) - len(shown)} more: hub_notes()")
-    return "\n".join([f"<hub-notes project=\"{home}\">", LEAD, *shown, "</hub-notes>"])
+    return "\n".join([f"<hub-notes project=\"{projects[0]}\">", LEAD, *shown, "</hub-notes>"])

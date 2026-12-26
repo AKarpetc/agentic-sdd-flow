@@ -111,6 +111,12 @@ class NotesTest(Case):
         self.assertEqual(([(n["host"], n["title"]) for n in got["notes"]], got["missing"]),
                          ([("pc", "There"), ("mac", "Here")], []))
 
+    def test_a_machine_that_is_away_is_named_and_not_waited_for(self):
+        notes.add(self.hub, ORCH, "Here", "Next: CSV", project="acme")
+        with patch.object(self.fleet.pollers["pc"].host, "_open", side_effect=AssertionError("it connected")):
+            got = self.fleet.notes()
+        self.assertEqual(([n["title"] for n in got["notes"]], got["missing"]), (["Here"], ["pc: not connected"]))
+
 
 class LaunchTest(Case):
     def test_a_launch_takes_the_ticket_here_and_works_from_the_commit_of_this_clone(self):

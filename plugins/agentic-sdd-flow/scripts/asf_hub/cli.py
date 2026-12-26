@@ -210,9 +210,9 @@ def _notes(hub: Hub, args: argparse.Namespace) -> int:
         note = notes.get(hub, int(words))
         emit(args, note, [notes.whole(note)])
         return 0
-    project = args.project or notes.home_of()
-    rows = notes.find(hub, None if args.all or project == notes.EVERY else [project], words, args.archived)
-    emit(args, rows, [notes.line(n) for n in rows], "no notes")
+    among = None if args.all or args.project == notes.EVERY else [args.project] if args.project else notes.names()
+    rows = notes.find(hub, among, words, args.archived)
+    emit(args, rows, notes.listing(rows), "no notes")
     return 0
 
 

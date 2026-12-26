@@ -456,4 +456,22 @@ describe("notes", () => {
     await page.waitForSelector(".note");
     assert.equal(await page.textContent("#notes-dialog .error"), "pc: no connection");
   });
+
+  it("drops an answer that comes after a newer one", async (t) => {
+    const slow = gate();
+    let asked = 0;
+    const { page } = await open(t, { workers: AB(), answer: (path) => {
+      if (path !== "/api/notes") return undefined;
+      asked += 1;
+      return asked === 1 ? slow.promise : { notes: [note(2)], missing: [] };
+    } });
+    await page.click("#notes");
+    await page.click("#notes-dialog .cancel");
+    await page.click("#notes");
+    await page.waitForSelector(".note");
+    slow.open({ notes: [note(1)], missing: ["old"] });
+    await page.waitForTimeout(150);
+    assert.equal(await page.textContent(".note h3"), "note 2");
+    assert.equal(await page.textContent("#notes-dialog .error"), "");
+  });
 });

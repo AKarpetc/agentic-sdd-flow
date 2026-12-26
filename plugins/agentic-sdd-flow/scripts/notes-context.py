@@ -26,7 +26,7 @@ def main() -> int:
             return 0
         hub = store.Hub(busy_timeout=BUSY_TIMEOUT)
         try:
-            block = notes.block(hub, notes.home_of(cwd))
+            block = notes.block(hub, notes.names(cwd))
         finally:
             hub.close()
     except Exception as exc:  # noqa: BLE001 — the hook must never break the session

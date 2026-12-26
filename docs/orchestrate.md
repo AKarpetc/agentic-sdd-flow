@@ -387,8 +387,8 @@ What a later session or you will need — a handoff, an open question, a decisio
 the hub, not only in its chat: a title, a few lines (up to 4 000 characters) and up to 10 links to files or web pages. The
 core contract asks every session for it.
 
-- **Where.** A note belongs to a project: the one the session works in, or the one it names. A workspace sees the notes
-  of all the projects inside it. `ref` ties a note to a ticket or a branch.
+- **Where.** A note belongs to a project: the repository the session works in (a worktree counts as its repository), or the
+  one it names. A workspace sees the notes of all the projects inside it. An Antigravity session has to name the project. `ref` ties a note to a ticket or a branch.
 - **Who reads.** A new session of the project starts with a list of up to 12 notes changed in the last 30 days: title,
   date, author and links. It opens a whole one with `hub_notes(id)` and finds others by words. You read them with
   `asf-hub notes`, on the hub page, on the console page and with `/notes` in Telegram.

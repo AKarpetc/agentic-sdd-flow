@@ -236,11 +236,12 @@ class Bot:
         projects = self.settings.projects
         if words.isdigit():
             note = notes.get(self.hub, int(words))
-            if projects and not {note["project"], note["home"]} & set(projects):
+            if projects and not notes.belongs(note, projects):
                 return f"note {words} belongs to another project"
             return notes.whole(note)
-        rows = notes.find(self.hub, projects or None, words, limit=NOTES_SHOWN)
-        return "\n".join(f"[{n['id']}] {n['project']} · {n['title']}" for n in rows) or "no notes"
+        rows = notes.find(self.hub, projects or None, words)
+        more = [f"{len(rows) - NOTES_SHOWN} more: /notes <words>"] if len(rows) > NOTES_SHOWN else []
+        return "\n".join([f"[{n['id']}] {n['project']} · {n['title']}" for n in rows[:NOTES_SHOWN]] + more) or "no notes"
 
     def button(self, query: dict) -> None:
         """A press on a permission request's button: Deny at once, Allow inside the password window."""
