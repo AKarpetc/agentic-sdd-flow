@@ -1562,6 +1562,33 @@ class Stages(unittest.TestCase):
                 _, calls = self.branch({"finalReview": entry}, by_label={"final-review-size": [answer]})
                 self.assertEqual([c["label"] for c in calls if c["label"].startswith("final-review")], expected)
 
+    def test_who_is_out_counts_only_once_the_size_is_known(self):
+        out = [{"model": NEON, "why": "quota", "until": None}, {"model": SONNET, "why": "limit", "until": None}]
+        both = stage("finalReview", [], "and", skipped=out, bySize=True, size=None)
+        small = {"found": True, "source": "config", "operator": "or", "run": [OPUS], "size": "small"}
+        result, _ = self.branch({"finalReview": both}, by_label={"final-review-size": [small]})
+        self.assertEqual((result["status"], result.get("skippedModels")), ("done", None))
+        result, calls = self.branch({"finalReview": both}, by_label={"final-review-size": [{**small, "run": [], "skipped": out}]})
+        self.assertEqual((result["status"], [s["model"] for s in result["skippedModels"]]), ("blocked", [NEON, SONNET]))
+        items = next(c for c in calls if c["label"] == "final-review-size")
+        self.assertNotIn("undefined", json.dumps(result["openQuestions"]), items)
+
+    def test_a_plan_size_that_grew_into_a_stage_nobody_can_do_stops(self):
+        entry = {**stage("finalReview", [], bySize=True, size="tiny", sizeFrom="plan"), "source": "none"}
+        grown = {"found": True, "source": "config", "operator": "or", "run": [OPUS], "size": None}
+        result, _ = self.branch({"finalReview": entry}, {"pack:rev": [None]}, {"final-review-size": [grown]})
+        self.assertEqual(result["status"], "blocked")
+
+    def test_a_fix_is_checked_by_the_size_the_review_went_by(self):
+        found = {**self.OK, "approved": False, "findings": [finding("F1")]}
+        both = stage("finalReview", [OPUS], "and", bySize=True, size=None)
+        _, calls = self.branch({"finalReview": both}, {"pack:rev": [found, self.OK], "agentic-sdd-flow:findings-verifier": [
+            {"real": True, "confidence": "high", "evidence": "seen"}], "pack:impl": [{"status": "done", "headSha": "h2"}]},
+                               {"final-review-size": [{"found": True, "source": "none", "run": [], "size": "small"}]})
+        again = [c["model"] for c in calls if c["label"] == "final-rereview"]
+        self.assertEqual(again, ["sonnet"])
+        self.assertEqual(len([c for c in calls if c["label"].endswith("-size")]), 1)
+
     def test_a_silent_pack_reviewer_ends_a_default_size_as_without_the_block(self):
         both = stage("finalReview", [NEON, OPUS], "and", bySize=True, size=None)
         result, _ = self.branch({"finalReview": both}, {"pack:rev": [None]},

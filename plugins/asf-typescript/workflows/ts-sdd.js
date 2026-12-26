@@ -336,16 +336,21 @@ if (missingRoles.length) {
   return { status: 'blocked', mode: light ? 'light' : 'standard', done, rulings, deferred, openQuestions: [`Roles missing: ${missingRoles.join(', ')} — pass args.roles from bin/resolve.py or run the language pack's alias workflow`], finalVerdict: null, range: stopRange(resumeArgs.head), ...runState('') }
 }
 
+// A review that differs by size is settled once there is a change to measure: who is out before that says nothing yet.
+const laterBySize = (stage) => ['review', 'finalReview'].includes(stage) && Boolean(stageArgs[stage] && stageArgs[stage].bySize)
+  && stageArgs[stage].sizeFrom !== 'request' && Boolean(coreRoot)
 const neededStages = [...(reviewOnly ? [] : ['code', ...(skipPlanReview ? [] : ['planReview']), ...(light ? [] : ['review'])]), 'finalReview']
 for (const stage of [...neededStages, ...(reviewOnly ? [] : ['context'])]) {
-  if (stageOf(stage)) for (const s of stageOf(stage).skipped || []) noteSkip(stage, s.model, s.why, s.until)
+  if (stageOf(stage) && !laterBySize(stage)) for (const s of stageOf(stage).skipped || []) noteSkip(stage, s.model, s.why, s.until)
 }
 for (const spec of neededStages.includes('code') ? codeSpecs : []) if (!claudeModel(spec)) noteSkip('code', spec, 'writes code only as a worker of the orchestrator')
+// The entry a review went by: the measured one, else the stage's own.
+const entryOf = (stage, task) => (settled.has(`${stage}#${task || ''}`) ? settled.get(`${stage}#${task || ''}`) : stageOf(stage))
 const nobodyFor = (name) => {
   const why = skippedModels.filter(s => s.stage === name).map(s => `${s.model}: ${s.why}${s.until ? ` until ${s.until}` : ''}`).join('; ')
   return { task: 0, question: `Nobody can work on the stage ${name} now (${why}). Which model takes it?` }
 }
-const emptyStages = neededStages.filter(name => stageOf(name) && (!stageOf(name).run.length || (name === 'code' && !writers.length)))
+const emptyStages = neededStages.filter(name => stageOf(name) && !laterBySize(name) && (!stageOf(name).run.length || (name === 'code' && !writers.length)))
 if (emptyStages.length) {
   log(`nobody can work on: ${emptyStages.join(', ')}`)
   return { status: 'blocked', mode: light ? 'light' : 'standard', done: [], rulings: [], deferred: [], openQuestions: emptyStages.map(nobodyFor), finalVerdict: null, range: stopRange(resumeArgs.head), ...runState(resumeArgs.head),
@@ -427,11 +432,19 @@ const askAgy = async (stage, model, what, label, schema) => {
 // entry of the stage itself holds: the one for a change that fits no size. A size the user has named stays.
 const SIZED = { type: 'object', required: ['found', 'source', 'operator', 'run', 'fallback', 'reviewers', 'size'], properties: { found: { type: 'boolean' }, source: { type: 'string' }, operator: { type: 'string' },
   run: { type: 'array', items: { type: 'string' } }, fallback: { type: 'array', items: { type: 'string' } }, reviewers: { type: 'array', items: { type: 'string' } },
-  skipped: { type: 'array', items: SKIPPED }, blocked: { type: 'boolean' }, size: { type: ['string', 'null'] } } }
-const asBefore = new Set()
+  skipped: { type: 'array', items: { ...SKIPPED, required: ['model', 'why'], properties: { model: { type: 'string' }, ...SKIPPED.properties } } }, blocked: { type: 'boolean' }, size: { type: ['string', 'null'] } } }
+// `settled` keeps the entry for the re-review of a fix.
+const settled = new Map()
 const sizedStage = async (stage, what, label) => {
-  const entry = stageOf(stage), given = stageArgs[stage]
-  if (!given || !given.bySize || given.sizeFrom === 'request' || !coreRoot || !what.base || what.scoped) return entry
+  const entry = stageOf(stage), key = `${stage}#${what.task || ''}`
+  if (what.scoped && settled.has(key)) return settled.get(key)
+  if (!laterBySize(stage) || !what.base || what.scoped) return entry
+  const found = await measuredStage(stage, entry, what, label)
+  for (const s of (found && found.skipped) || []) noteSkip(stage, s.model, s.why, s.until)
+  settled.set(key, found)
+  return found
+}
+const measuredStage = async (stage, entry, what, label) => {
   const got = await agent(
     `Run in Bash \`python3 ${sq(coreRoot + '/bin/models.py')} --project-dir ${sq(what.dir || projectDir)} resolve ${stage} --base ${sq(what.base)} --head ${sq(what.head)}${workflowArgs.packRoot ? ` --pack ${sq(workflowArgs.packRoot)}` : ''}\`. Exit code 5 is an answer too. Return the JSON it prints unchanged with found true; when it prints none, return found false and leave the rest empty. Judge nothing yourself.`,
     { schema: SIZED, label: `${label}-size`, model: 'haiku', effort: 'low' })
@@ -441,8 +454,6 @@ const sizedStage = async (stage, what, label) => {
     return entry
   }
   log(`${stage}: ${got.size || 'no'} size, ${got.source === 'none' ? 'as without the models block' : got.run.join(' and ')}`)
-  for (const s of got.skipped || []) noteSkip(stage, s.model, s.why, s.until)
-  if (got.source === 'none') asBefore.add(label)
   return got.source === 'none' ? null : got
 }
 // Everybody of a stage side by side: its models, then its agents. `ask(type, model, label)` gets one answer; with `or` the
@@ -865,7 +876,7 @@ async function runTask(t, ctx) {
       { task: t.id, dir, base: taskBase, head, brief: t.briefPath, scoped: Boolean(round) })
     if (!verdict) {
       rulings.push({ task: t.id, stage: 'review', status: 'no_verdict', round })
-      if (!round && stageOf('review') && !modelArgs.reviewer && !asBefore.has(`review#${t.id}.${round}`)) {
+      if (!round && entryOf('review', t.id) && !modelArgs.reviewer) {
         openQuestions.push({ ...nobodyFor('review'), task: t.id })
         return settle(true, report.reportPath)
       }
@@ -1207,7 +1218,7 @@ ${dismissed.map(d => `${describe(d)} · verifier: ${d.evidence}`).join('\n')}` :
   }
   if (!finalVerdict) {
     rulings.push({ stage: 'final', status: 'no_verdict' })
-    if (stageOf('finalReview') && !asBefore.has('final-review')) {
+    if (entryOf('finalReview')) {
       // Nobody has reviewed the branch: what the gates measured stays open, and the user says who takes the stage.
       if (gateFindings.length) rulings.push({ stage: 'final', status: 'unstable', parked: gateFindings })
       openQuestions.push(nobodyFor('finalReview'))

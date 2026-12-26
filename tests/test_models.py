@@ -542,7 +542,7 @@ class MeasureTest(Case):
         self.commit()
         got = self.cli("resolve", "finalReview", "--base", self.base)
         self.assertEqual((got["size"], got["run"]), (None, [NEON, OPUS]))
-        self.assertIsNone(got["measured"]["risk"])
+        self.assertEqual((got["measured"]["risk"], got["measured"]["projects"]), (None, None))
 
     def measured(self, *argv: str) -> dict:
         self.commit()

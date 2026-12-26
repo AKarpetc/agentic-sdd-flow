@@ -65,8 +65,8 @@ and everything else gets both and the team's reviewer.
 - An entry of a size stands alone: nothing is taken over from the stage, `reviewers` included. `"default"` means as without
   the `models` block.
 - Without `sizes` there is one, `small`, as above.
-- `review` and `finalReview` measure the committed diff of the whole repository since the branch left its base, so a change that
-  grew is no longer small. `planReview` and `code` measure the plan, by its files: a size with `maxLines` never fits a plan, so
+- `finalReview` measures the committed diff of the whole repository since the branch left its base, so a change that grew is no
+  longer small; `review` measures the commits of its task. `planReview` and `code` measure the plan, by its files: a size with `maxLines` never fits a plan, so
   give these stages one without it.
 - Tests, Markdown and lock files do not count, nor does an edit of an existing entry point count as a risk. What cannot be
   measured, as the lines of a binary file or a submodule, never makes a change smaller.

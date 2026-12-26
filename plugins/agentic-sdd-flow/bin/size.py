@@ -258,7 +258,7 @@ NOT_CODE = [glob_regex(g) for g in ("**/*.md", "**/*.lock", "**/package-lock.jso
 
 def measure(project_dir, pack=None, plan_text=None, base=None, head="HEAD"):
     """What a finished change (`base`...`head`, the whole repository) or a plan amounts to: production files, their changed
-    lines, projects and risk classes. None is what cannot be told: the risks without a pack, the lines of a plan, of a
+    lines, projects and risk classes. None is what cannot be told: projects and risks without a pack, the lines of a plan, of a
     binary file or of a submodule."""
     known = pack or {}
     markers = known.get("projectMarkers") or known.get("detect") or []
@@ -280,7 +280,7 @@ def measure(project_dir, pack=None, plan_text=None, base=None, head="HEAD"):
             risk.append(name)
     lines = [e[2] for e in production]
     return {"files": len(production), "lines": None if None in lines or plan_text is not None else sum(lines),
-            "projects": len({project_of(e[0]) for e in production}), "risk": risk if pack else None}
+            "projects": len({project_of(e[0]) for e in production}) if pack else None, "risk": risk if pack else None}
 
 
 def parents(path):

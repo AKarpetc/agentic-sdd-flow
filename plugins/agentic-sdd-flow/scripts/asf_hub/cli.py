@@ -421,14 +421,17 @@ def _bot(args: argparse.Namespace) -> int:
             chat = (update.get("message") or {}).get("chat") or {}
             print(f"{chat.get('id')}  {chat.get('username') or chat.get('title') or ''}")
         return 0
+    def log(line: str) -> None:
+        print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {line}", file=sys.stderr, flush=True)
+
     hub = Hub()
     try:
-        b = bot.Bot(hub, settings, launcher=lambda: orchestrator.launch(hub, CORE_ROOT, name=settings.orchestrator,
+        b = bot.Bot(hub, settings, log=log, launcher=lambda: orchestrator.launch(hub, CORE_ROOT, name=settings.orchestrator,
                                                                        root=settings.root))
         if args.action == "once":
             print(f"handled {b.poll_once(timeout=0)} updates")
             return 0
-        bot.run_forever(b, lambda line: print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {line}", file=sys.stderr, flush=True))
+        bot.run_forever(b, log)
         return 0
     finally:
         hub.close()
