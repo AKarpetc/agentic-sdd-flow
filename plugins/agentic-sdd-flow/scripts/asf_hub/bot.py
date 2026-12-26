@@ -128,8 +128,8 @@ class TelegramApi:
         return data.get("result")
 
     def _open(self, req: urllib.request.Request, timeout: float) -> Any:
-        """Tries again at once when the connection breaks while it is made. URLError means the request did not go out, so
-        nothing is sent twice; a failure after that is raised."""
+        """Tries again at once when the connection breaks while it is made. URLError means the request did not go out
+        whole, so nothing is done twice; a failure after that is raised."""
         for pause in RETRY_PAUSES:
             try:
                 return self.opener(req, timeout=timeout)

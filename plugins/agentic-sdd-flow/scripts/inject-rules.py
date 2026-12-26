@@ -122,6 +122,18 @@ def routing_block():
     return "\n".join(lines)
 
 
+def who_works(entry):
+    """One entry of a stage, or of a size of it, as words."""
+    line = (" %s " % entry.get("operator", "or")).join(entry["models"])
+    if entry.get("reviewers"):
+        line += ", with %s" % ", ".join(entry["reviewers"])
+    if entry.get("risky"):
+        line += "; risk paths %s" % entry["risky"]
+    if entry.get("escalateAfter"):
+        line += "; the next model after %d failures" % entry["escalateAfter"]
+    return line
+
+
 def models_block():
     """Who works on each stage by the `models` block of the config; a wrong block is said instead of being dropped."""
     config = asf_config.load_config(asf_config.find_project_root())
@@ -135,19 +147,12 @@ def models_block():
     for stage, entry in config["models"].items():
         if stage == "sizes":
             continue
-        line = "- %s: %s" % (stage, (" %s " % entry.get("operator", "or")).join(entry["models"]))
-        if entry.get("reviewers"):
-            line += ", with %s" % ", ".join(entry["reviewers"])
-        if entry.get("risky"):
-            line += "; risk paths %s" % entry["risky"]
-        if entry.get("escalateAfter"):
-            line += "; the next model after %d failures" % entry["escalateAfter"]
+        line = "- %s: %s" % (stage, who_works(entry))
         for size, own in entry.get("bySize", {}).items():
-            line += "; %s: %s" % (size, "as without this block" if own == asf_models.DEFAULT
-                                  else (" %s " % own.get("operator", "or")).join(own["models"]))
+            line += "\n  - %s: %s" % (size, "as without this block" if own == asf_models.DEFAULT else who_works(own))
         lines.append(line)
     if any(entry.get("bySize") for stage, entry in config["models"].items() if stage != "sizes"):
-        lines.append("A stage that names a size after its models differs by the size of the change: measure it with "
+        lines.append("A stage with sizes under it differs by the size of the change: measure it with "
                      "`models.py resolve <stage> --base <sha> --pack <packRoot>`, never by eye.")
     return head + ("Who works on a ticket here, on every route. `and`: everybody who is available; `or`: the first who is.\n"
                    "%s\nWhat the user asks for in this conversation wins for this ticket; \"always\" changes the config. Before you "

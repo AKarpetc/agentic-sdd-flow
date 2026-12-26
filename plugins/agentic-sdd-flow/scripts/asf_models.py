@@ -244,7 +244,7 @@ def resolve(stage: str, config: dict, use: list[str] | None = None, operator: st
     block = block_of(config)
     entry = dict(block.get(stage) or (block.get("review") if stage == "finalReview" else None) or {})
     by_size = entry.pop("bySize", None) or {}
-    sized = {"bySize": True, "size": size if size in by_size else None} if by_size else {}
+    sized = {"bySize": True, "size": size if size in by_size else None, "reviewers": []} if by_size else {}
     if size in by_size:
         entry = {} if by_size[size] == DEFAULT else dict(by_size[size])
     source = "config" if entry else "none"

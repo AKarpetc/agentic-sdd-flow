@@ -359,7 +359,7 @@ class SessionTest(Case):
         self.assertIn("models.reveiw: no such stage", self.block({"reveiw": {"models": [OPUS]}}))
         self.assertNotIn("<models-policy", self.block(None))
         sized = self.block({"sizes": SMALL, "finalReview": {**BOTH, "bySize": {"small": "default"}}})
-        self.assertIn(f"finalReview: {NEON} and {OPUS}, with team-reviewer; small: as without this block", sized)
+        self.assertIn(f"finalReview: {NEON} and {OPUS}, with team-reviewer\n  - small: as without this block", sized)
         self.assertIn("never by eye", sized)
         self.assertNotIn("- sizes", sized)
 
@@ -453,7 +453,7 @@ class ResolveBySizeTest(Case):
     def test_a_size_has_an_entry_of_its_own(self):
         got = self.run_of("small")
         self.assertEqual((got["run"], got["fallback"], got["size"]), ([NEON], [OPUS], "small"))
-        self.assertNotIn("reviewers", got)
+        self.assertEqual(got["reviewers"], [])
 
     def test_any_other_change_takes_the_entry_of_the_stage(self):
         for size in (None, "large"):
@@ -504,11 +504,14 @@ class MeasureTest(Case):
         self.git("commit", "-qm", "x")
         return self.git("rev-parse", "HEAD")
 
-    def cli(self, *argv: str) -> dict:
+    def printed(self, *argv: str) -> str:
         out = io.StringIO()
         with redirect_stdout(out):
-            cli.main(["--project-dir", str(self.repo), *argv])
-        return json.loads(out.getvalue())
+            cli.main([*argv])
+        return out.getvalue()
+
+    def cli(self, *argv: str) -> dict:
+        return json.loads(self.printed("--project-dir", str(self.repo), *argv))
 
     def resolve(self) -> dict:
         self.commit()
@@ -540,6 +543,81 @@ class MeasureTest(Case):
         got = self.cli("resolve", "finalReview", "--base", self.base)
         self.assertEqual((got["size"], got["run"]), (None, [NEON, OPUS]))
         self.assertIsNone(got["measured"]["risk"])
+
+    def measured(self, *argv: str) -> dict:
+        self.commit()
+        return self.cli(*argv, "size", "--base", self.base, "--pack", str(self.pack))["measured"]
+
+    def test_a_subfolder_measures_the_whole_repository(self):
+        self.write({"a/A.cs": "1\n", "b/db/Migrations/M.cs": "x\n" * 300})
+        self.commit()
+        for folder in (self.repo, self.repo / "a", self.repo / ".claude"):
+            with self.subTest(folder.name):
+                got = json.loads(self.printed("--project-dir", str(folder), "size", "--base", self.base, "--pack", str(self.pack)))
+                self.assertEqual(got["measured"], {"files": 2, "lines": 301, "projects": 2, "risk": ["migration"]})
+
+    def test_a_glob_that_starts_at_the_project_finds_the_risk_from_the_repository(self):
+        (self.pack / "pack.json").write_text(json.dumps({**self.PACK, "risk": {"publicEntry": ["src/routes/**"]}}), encoding="utf-8")
+        self.write({"packages/api/src/routes/new.ts": "1\n"})
+        self.assertEqual(self.measured()["risk"], ["publicEntry"])
+
+    def test_a_base_that_moved_on_changes_nothing(self):
+        self.git("branch", "-M", "main")
+        self.git("checkout", "-qb", "feature")
+        self.write({"a/A.cs": "1\n", "a/Same.cs": "x\n" * 300})
+        self.commit()
+        self.git("checkout", "-q", "main")
+        self.write({"a/Same.cs": "x\n" * 300, "a/Other.cs": "x\n" * 400})
+        self.commit()
+        got = self.cli("size", "--base", "main", "--head", "feature", "--pack", str(self.pack))["measured"]
+        self.assertEqual((got["files"], got["lines"]), (2, 301))
+
+    def test_lines_that_cannot_be_counted_are_not_zero(self):
+        self.write({"a/.gitattributes": "*.gen.cs -diff\n", "a/Big.gen.cs": "x\n" * 900})
+        got = self.resolve()
+        self.assertEqual((got["measured"]["lines"], got["size"]), (None, None))
+        self.git("reset", "-q", "--hard", self.base)
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},vendor/lib")
+        self.git("commit", "-qm", "module")
+        self.assertIsNone(self.cli("size", "--base", self.base, "--pack", str(self.pack))["measured"]["lines"])
+
+    def test_renames_and_deletes_count_in_full(self):
+        self.write({"a/Old.cs": "".join(f"{i}\n" for i in range(30))})
+        self.base = self.commit()
+        self.git("mv", "a/Old.cs", "a/New.cs")
+        got = self.measured()
+        self.assertEqual((got["files"], got["lines"]), (2, 60))
+
+    def test_projects_are_those_of_the_commits_not_of_the_folder_on_disk(self):
+        self.git("checkout", "-qb", "feature")
+        self.write({"c/c.csproj": "x\n", "c/C.cs": "1\n", "d/d.csproj": "x\n"})
+        head = self.commit()
+        self.git("checkout", "-q", "--detach", self.base)
+        self.assertEqual(self.cli("size", "--base", self.base, "--head", head, "--pack", str(self.pack))["measured"]["projects"], 2)
+
+    def test_nothing_to_measure_is_an_error_and_not_the_smallest_size(self):
+        self.write({"a/A.cs": "1\n"})
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(cli.main(["--project-dir", str(self.repo), "size", "--base", "HEAD"]), 2)
+        self.assertIn("commit the work first", err.getvalue())
+
+    def test_an_answer_says_where_its_size_comes_from(self):
+        self.write({"a/A.cs": "1\n"})
+        self.assertEqual(self.resolve()["sizeFrom"], "change")
+        self.assertEqual(self.cli("resolve", "finalReview", "--size", "small")["sizeFrom"], "request")
+        self.assertNotIn("sizeFrom", self.cli("resolve", "finalReview"))
+
+    def test_show_names_every_size(self):
+        self.assertIn(f"finalReview, small: {NEON} or {OPUS}", self.printed("--project-dir", str(self.repo), "show"))
+
+    def test_a_size_is_not_set_into_a_wrong_block(self):
+        (self.repo / ".claude" / "agentic-sdd-flow.json").write_text(
+            json.dumps({"models": {"finalReview": {"models": [OPUS], "bySize": [1]}}}), encoding="utf-8")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(cli.main(["--project-dir", str(self.repo), "set", "finalReview", "--size", "small", "--models", OPUS]), 2)
+        self.assertIn("bySize must be an object", err.getvalue())
 
     def test_a_plan_is_measured_by_its_files(self):
         plan = self.tmp / "plan.md"

@@ -411,22 +411,25 @@ const askAgy = async (stage, model, what, label, schema) => {
   return null
 }
 // A stage that differs by the size of the change is resolved again once there is a change to measure. Without an answer the
-// entry of the stage itself holds: the one for a change that fits no size. A size the session has named stays.
-const SIZED = { type: 'object', required: ['found'], properties: { found: { type: 'boolean' }, source: { type: 'string' }, operator: { type: 'string' },
+// entry of the stage itself holds: the one for a change that fits no size. A size the user has named stays.
+const SIZED = { type: 'object', required: ['found', 'source', 'operator', 'run', 'fallback', 'reviewers', 'size'], properties: { found: { type: 'boolean' }, source: { type: 'string' }, operator: { type: 'string' },
   run: { type: 'array', items: { type: 'string' } }, fallback: { type: 'array', items: { type: 'string' } }, reviewers: { type: 'array', items: { type: 'string' } },
   skipped: { type: 'array', items: SKIPPED }, blocked: { type: 'boolean' }, size: { type: ['string', 'null'] } } }
+const asBefore = new Set()
 const sizedStage = async (stage, what, label) => {
-  const entry = stageOf(stage)
-  if (!entry || !entry.bySize || entry.size || entry.source !== 'config' || !coreRoot || !what.base || what.scoped) return entry
+  const entry = stageOf(stage), given = stageArgs[stage]
+  if (!given || !given.bySize || given.sizeFrom === 'request' || !coreRoot || !what.base || what.scoped) return entry
   const got = await agent(
-    `Run in Bash \`python3 ${sq(coreRoot + '/bin/models.py')} --project-dir ${sq(what.dir || projectDir)} resolve ${stage} --base ${sq(what.base)} --head ${sq(what.head)}${workflowArgs.packRoot ? ` --pack ${sq(workflowArgs.packRoot)}` : ''}\`. Exit code 5 is an answer too. Return the JSON it prints unchanged with found true; when it prints none, return found false. Judge nothing yourself.`,
+    `Run in Bash \`python3 ${sq(coreRoot + '/bin/models.py')} --project-dir ${sq(what.dir || projectDir)} resolve ${stage} --base ${sq(what.base)} --head ${sq(what.head)}${workflowArgs.packRoot ? ` --pack ${sq(workflowArgs.packRoot)}` : ''}\`. Exit code 5 is an answer too. Return the JSON it prints unchanged with found true; when it prints none, return found false and leave the rest empty. Judge nothing yourself.`,
     { schema: SIZED, label: `${label}-size`, model: 'haiku', effort: 'low' })
-  if (!got || !got.found || !Array.isArray(got.run)) {
+  // `none` without a size comes from a config without this stage, as in a worktree that lacks it: no answer either.
+  if (!got || !got.found || !Array.isArray(got.run) || (got.source === 'none' && !got.size)) {
     log(`${stage}: the size of the change is not known, the stage's own entry holds`)
     return entry
   }
   log(`${stage}: ${got.size || 'no'} size, ${got.source === 'none' ? 'as without the models block' : got.run.join(' and ')}`)
   for (const s of got.skipped || []) noteSkip(stage, s.model, s.why, s.until)
+  if (got.source === 'none') asBefore.add(label)
   return got.source === 'none' ? null : got
 }
 // Everybody of a stage side by side: its models, then its agents. `ask(type, model, label)` gets one answer; with `or` the
@@ -849,7 +852,7 @@ async function runTask(t, ctx) {
       { task: t.id, dir, base: taskBase, head, brief: t.briefPath, scoped: Boolean(round) })
     if (!verdict) {
       rulings.push({ task: t.id, stage: 'review', status: 'no_verdict', round })
-      if (!round && stageOf('review') && !modelArgs.reviewer) {
+      if (!round && stageOf('review') && !modelArgs.reviewer && !asBefore.has(`review#${t.id}.${round}`)) {
         openQuestions.push({ ...nobodyFor('review'), task: t.id })
         return settle(true, report.reportPath)
       }
@@ -1191,7 +1194,7 @@ ${dismissed.map(d => `${describe(d)} · verifier: ${d.evidence}`).join('\n')}` :
   }
   if (!finalVerdict) {
     rulings.push({ stage: 'final', status: 'no_verdict' })
-    if (stageOf('finalReview')) {
+    if (stageOf('finalReview') && !asBefore.has('final-review')) {
       // Nobody has reviewed the branch: what the gates measured stays open, and the user says who takes the stage.
       if (gateFindings.length) rulings.push({ stage: 'final', status: 'unstable', parked: gateFindings })
       openQuestions.push(nobodyFor('finalReview'))

@@ -42,9 +42,10 @@ def _measure(args: argparse.Namespace, config: dict) -> tuple[str | None, dict]:
 
 
 def _resolve(args: argparse.Namespace) -> int:
-    config, size, seen = _config(args), args.size, {}
+    config, size, seen = _config(args), args.size, {"sizeFrom": "request"} if args.size else {}
     if not size and (args.base or args.plan):
         size, seen = _measure(args, config)
+        seen["sizeFrom"] = "plan" if args.plan else "change"
     got = models.resolve(args.stage, config, _specs(args.use), args.operator, size=size)
     print(json.dumps({**got, **seen}, ensure_ascii=False))
     return 5 if got["blocked"] else 0
@@ -136,6 +137,8 @@ def _review_now(args: argparse.Namespace) -> int:
 
 
 def _set(args: argparse.Namespace) -> int:
+    if args.size:
+        models.block_of(_config(args))
     old = (_config(args).get("models") or {}).get(args.stage) or {}
     path = _root(args) / asf_config.CONFIG_REL
     if args.models == models.DEFAULT:

@@ -65,9 +65,11 @@ and everything else gets both and the team's reviewer.
 - An entry of a size stands alone: nothing is taken over from the stage, `reviewers` included. `"default"` means as without
   the `models` block.
 - Without `sizes` there is one, `small`, as above.
-- Finished work is measured by its diff, so a change that grew is no longer small; a plan by its files, without lines. Tests,
-  Markdown and lock files do not count, nor does an edit of an existing entry point count as a risk. What cannot be measured
-  never makes a change smaller.
+- `review` and `finalReview` measure the committed diff of the whole repository since the branch left its base, so a change that
+  grew is no longer small. `planReview` and `code` measure the plan, by its files: a size with `maxLines` never fits a plan, so
+  give these stages one without it.
+- Tests, Markdown and lock files do not count, nor does an edit of an existing entry point count as a risk. What cannot be
+  measured, as the lines of a binary file or a submodule, never makes a change smaller.
 
 ```
 python3 <core>/bin/models.py size --base main --pack <pack>      # which size, and what was counted

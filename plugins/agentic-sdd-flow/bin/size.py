@@ -6,6 +6,7 @@ without those, from the pack's brief keywords (then the result is ambiguous belo
 """
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -256,39 +257,70 @@ NOT_CODE = [glob_regex(g) for g in ("**/*.md", "**/*.lock", "**/package-lock.jso
 
 
 def measure(project_dir, pack=None, plan_text=None, base=None, head="HEAD"):
-    """What a finished change (`base`..`head`) or a plan amounts to: production files, their changed lines, projects and
-    risk classes. Without a pack nothing tells the risks: `risk` is None, as `lines` is for a plan."""
+    """What a finished change (`base`...`head`, the whole repository) or a plan amounts to: production files, their changed
+    lines, projects and risk classes. None is what cannot be told: the risks without a pack, the lines of a plan, of a
+    binary file or of a submodule."""
+    known = pack or {}
+    markers = known.get("projectMarkers") or known.get("detect") or []
     if plan_text is not None:
         entries = [(path, label, None, is_new(path, label, project_dir)) for path, label in plan_files(plan_text)]
         if not entries:
             raise ValueError("no Files blocks in the plan")
+        project_of = ProjectIndex(project_dir, markers).project_of
     else:
-        entries = diff_files(project_dir, base, head)
-    known = pack or {}
+        entries, tracked = diff_files(project_dir, base, head)
+        folders = {os.path.dirname(path) for path in tracked if any(fnmatch.fnmatch(os.path.basename(path), m) for m in markers)}
+        project_of = lambda path: next((d for d in parents(path) if d in folders), "")  # noqa: E731
     tests = [glob_regex(g) for g in known.get("testGlobs") or []]
     production = [e for e in entries if e[1] != "test" and not matches_any(e[0], tests) and not matches_any(e[0], NOT_CODE)]
-    index = ProjectIndex(project_dir, known.get("projectMarkers") or known.get("detect") or [])
     risk = []
     for name in RISK_CLASSES:
         globs = [glob_regex(g) for g in (known.get("risk") or {}).get(name, [])]
-        if any(matches_any(path, globs) and (new or name not in ENTRY_CLASSES) for path, _, _, new in production):
+        if any(matches_tail(path, globs) and (new or name not in ENTRY_CLASSES) for path, _, _, new in production):
             risk.append(name)
-    return {"files": len(production), "lines": None if plan_text is not None else sum(e[2] for e in production),
-            "projects": len({index.project_of(e[0]) for e in production}), "risk": risk if pack else None}
+    lines = [e[2] for e in production]
+    return {"files": len(production), "lines": None if None in lines or plan_text is not None else sum(lines),
+            "projects": len({project_of(e[0]) for e in production}), "risk": risk if pack else None}
+
+
+def parents(path):
+    """The folders a path lies in, the nearest first, the root as an empty name."""
+    out = []
+    while path:
+        path = os.path.dirname(path)
+        out.append(path)
+    return out
+
+
+def matches_tail(path, regexes):
+    """A glob fits the path or any tail of it: a pack's globs start at the project, a path at the repository."""
+    parts = path.split("/")
+    return any(matches_any("/".join(parts[i:]), regexes) for i in range(len(parts)))
 
 
 def diff_files(project_dir, base, head):
-    """(path, "", changed lines, whether it is new) of every file under the folder that differs between two commits."""
+    """(path, "", changed lines, whether it is new) of every file the branch changed since it left `base`, and all files
+    of both ends."""
     def git(*argv):
-        out = subprocess.run(["git", "-C", project_dir, "diff", "--relative", "--no-renames", "-z", *argv, base, head, "--"],
-                             capture_output=True, text=True, errors="replace", timeout=60)
+        out = subprocess.run(["git", "-C", project_dir, *argv], capture_output=True, text=True, errors="replace", timeout=60)
         if out.returncode != 0:
-            raise ValueError("git diff %s %s: %s" % (base, head, (out.stderr.strip().splitlines() or ["failed"])[0]))
+            raise ValueError("git %s %s..%s: %s" % (argv[0], base, head, (out.stderr.strip().splitlines() or ["failed"])[0]))
         return [row for row in out.stdout.split("\0") if row]
 
-    added = set(git("--name-only", "--diff-filter=A"))
-    rows = [row.split("\t", 2) for row in git("--numstat")]
-    return [(path, "", sum(int(n) for n in (plus, minus) if n.isdigit()), path in added) for plus, minus, path in rows]
+    span = "%s...%s" % (base, head)
+    shape = ("diff", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z")
+    raw = git(*shape, "--raw", span, "--")
+    if not raw:
+        raise ValueError("nothing differs in %s: commit the work first" % span)
+    status = {path: meta.split() for meta, path in zip(raw[::2], raw[1::2])}
+    entries = []
+    for row in git(*shape, "--numstat", span, "--"):
+        plus, minus, path = row.split("\t", 2)
+        old_mode, new_mode, _, _, letter = status[path]
+        counted = plus.isdigit() and minus.isdigit() and "160000" not in (old_mode.lstrip(":"), new_mode)
+        entries.append((path, "", int(plus) + int(minus) if counted else None, letter == "A"))
+    tracked = {path for end in (base, head) for path in git("ls-tree", "-r", "--full-tree", "--name-only", "-z", end)}
+    return entries, tracked
 
 
 def read_arg_text(value):

@@ -24,7 +24,9 @@ several ("Neon"), take the `-high` one and say which.
 
 A stage with `bySize` differs by the size of the change. Give `resolve` what to measure: `--base <sha>` (and `--head`) for
 finished work, `--plan <plan>` before it, always with `--pack <packRoot>`, which knows tests and risk paths. `size` in the
-answer names what fitted, `measured` says what was counted; name both in the report. Never judge the size by eye. `source`
+answer names what fitted, `measured` says what was counted; name both in the report. For `review` and `finalReview` measure only
+finished, committed work: a plan says nothing of how far it grew, and the pack's workflow measures these two itself, so
+leave them in `workflowArgs.stages` as `bin/resolve.py` gave them. The other stages it takes as you resolved them. Never judge the size by eye. `source`
 `none` with a `size` means: go as without the block. The user's word for this ticket wins here too.
 
 `M resolve <stage>` answers with `run`, `fallback`, `skipped`, `reviewers`, `escalateAfter`, `risky`:

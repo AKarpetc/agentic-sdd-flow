@@ -1544,7 +1544,7 @@ class Stages(unittest.TestCase):
         self.assertEqual(result["status"], "done")
 
     def test_a_size_that_is_not_known_keeps_every_reviewer(self):
-        for answer in ({"found": False}, None):
+        for answer in ({"found": False}, None, {"found": True, "source": "none", "run": [], "size": None}):
             with self.subTest(answer=answer):
                 _, calls = self.sized(answer)
                 self.assertEqual(len(calls), 3)
@@ -1553,10 +1553,21 @@ class Stages(unittest.TestCase):
         _, calls = self.sized({"found": True, "source": "none", "run": [], "size": "small"})
         self.assertEqual([(c["agentType"], c["model"]) for c in calls[1:]], [("pack:rev", None)])
 
-    def test_a_size_the_session_named_is_not_measured_again(self):
-        entry = stage("finalReview", [NEON], bySize=True, size="small")
-        _, calls = self.branch({"finalReview": entry})
-        self.assertEqual([c["label"] for c in calls if c["label"].startswith("final-review")], ["final-review"])
+    def test_only_a_size_the_user_named_is_not_measured_again(self):
+        answer = {"found": True, "source": "config", "operator": "and", "run": [OPUS], "size": None}
+        for came, source, expected in (("request", "config", ["final-review"]), ("plan", "config", ["final-review-size", "final-review"]),
+                                       ("plan", "none", ["final-review-size", "final-review"])):
+            with self.subTest(came=came, source=source):
+                entry = {**stage("finalReview", [NEON] if source == "config" else [], bySize=True, size="small", sizeFrom=came), "source": source}
+                _, calls = self.branch({"finalReview": entry}, by_label={"final-review-size": [answer]})
+                self.assertEqual([c["label"] for c in calls if c["label"].startswith("final-review")], expected)
+
+    def test_a_silent_pack_reviewer_ends_a_default_size_as_without_the_block(self):
+        both = stage("finalReview", [NEON, OPUS], "and", bySize=True, size=None)
+        result, _ = self.branch({"finalReview": both}, {"pack:rev": [None]},
+                                {"final-review-size": [{"found": True, "source": "none", "run": [], "size": "small"}]})
+        plain, _ = self.branch({}, {"pack:rev": [None]})
+        self.assertEqual((result["status"], result["openQuestions"]), (plain["status"], plain["openQuestions"]))
 
     def test_who_did_not_take_part_is_named_and_the_others_count(self):
         quota = {"model": NEON, "why": "quota", "until": "2026-12-25T15:14:00+05:00"}
