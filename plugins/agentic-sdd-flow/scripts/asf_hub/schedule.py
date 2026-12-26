@@ -15,10 +15,11 @@ from pathlib import Path
 
 import asf_config
 
-from . import dispatch, notes, redact
+from . import dispatch, notes, redact, resources
 from .store import OWNER, SYSTEM, Hub, HubError, check_name, local_time, parse_ttl
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+FULL = {f"{name}day": short for name, short in zip(("mon", "tues", "wednes", "thurs", "fri", "satur", "sun"), DAYS)}
 EVERY = {"day": DAYS, "weekdays": DAYS[:5]}
 TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)\Z")
 KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,30}\Z")
@@ -63,17 +64,23 @@ def _time(value: str) -> day_time:
 def _days(value: str | None) -> tuple[str, ...]:
     if not value:
         return ()
-    names = EVERY.get(value.strip().lower()) or tuple(d.strip().lower()[:3] for d in value.split(","))
+    names = EVERY.get(value.strip().lower()) or tuple(
+        FULL.get(d.strip().lower(), d.strip().lower()) for d in value.split(","))
     if not set(names) <= set(DAYS):
         raise HubError(f'--every "{value}": day, weekdays or days like mon,thu')
     return tuple(d for d in DAYS if d in names)
+
+
+def _local(day: date, at: day_time) -> datetime:
+    """This local time as a moment. Through the timestamp: astimezone() alone is an hour off in the hour spring skips."""
+    return datetime.fromtimestamp(datetime.combine(day, at).timestamp(), timezone.utc).astimezone()
 
 
 def _next(after: datetime, at: day_time, days: tuple[str, ...] = DAYS) -> datetime:
     """The first moment after `after` with this local time on one of the days."""
     today: date = after.astimezone().date()
     for ahead in range(9):
-        moment = datetime.combine(today + timedelta(days=ahead), at).astimezone()
+        moment = _local(today + timedelta(days=ahead), at)
         if moment > after and DAYS[moment.weekday()] in days:
             return moment
     raise HubError("no such day")
@@ -88,7 +95,7 @@ def _first(now: datetime, at: str, days: tuple[str, ...]) -> tuple[datetime, str
     if days:
         raise HubError("with --every give the time alone: HH:MM")
     try:
-        moment = datetime.combine(date.fromisoformat(day.strip()), moment_of_day).astimezone()
+        moment = _local(date.fromisoformat(day.strip()), moment_of_day)
     except ValueError:
         raise HubError(f'date "{day}": YYYY-MM-DD HH:MM') from None
     if moment <= now:
@@ -131,9 +138,14 @@ def add(h: Hub, by: str, at: str, key: str, task: str, root: Path | str, repo: P
            "days": ",".join(days), "at": clock, "late": late, "next_at": _iso(moment), "author": by}
     with tempfile.NamedTemporaryFile(suffix=".md") as brief:
         row["project"] = _plan(row, _run_key(key, moment), Path(brief.name)).project
+    if worktree:
+        code, _, err = dispatch.subprocess_runner(["git", "-C", row["repo"], "rev-parse", "--verify", "--quiet",
+                                                   "--end-of-options", f"{base}^{{commit}}"], None, None, dispatch.GIT_TIMEOUT)
+        if code != 0:
+            raise HubError(f'base "{base}": no such commit in {row["repo"]} {err.strip()}'.rstrip())
     with h._tx() as db:
         h._ensure(db, by)
-        same = db.execute("SELECT id FROM schedules WHERE key = ? AND project = ? AND next_at = ?",
+        same = db.execute("SELECT id FROM schedules WHERE lower(key) = lower(?) AND project = ? AND next_at = ?",
                           (key, row["project"], row["next_at"])).fetchone()
         if same:
             raise HubError(f"schedule {same['id']} starts {key} at that time already: cancel it first")
@@ -192,37 +204,50 @@ def _start(h: Hub, row: dict, moment: datetime, launch: Launch) -> dict:
                                   now=f"{h.clock().astimezone():%Y-%m-%d %H:%M}", task=row["task"], owner=OWNER,
                                   report=folder / "report.md"), encoding="utf-8")
     plan = _plan(row, key, brief)
-    before = h.db.execute("SELECT * FROM runs WHERE name = ? AND state != 'failed' ORDER BY id DESC LIMIT 1",
-                          (plan.name,)).fetchone()
-    return dict(before) if before else launch(h, plan)
+    found = h.db.execute("SELECT * FROM runs WHERE name = ? AND state != 'failed' AND started_at >= ? "
+                         "ORDER BY id DESC LIMIT 1", (plan.name, _iso(moment))).fetchone()
+    before = dict(found) if found else None
+    if before and before["state"] == "starting" and not before["pid"]:
+        if dispatch.live_run(h, plan.name):
+            raise HubError("its launch is still in progress")
+        before = None
+    return before or launch(h, plan)
 
 
 def _settle(h: Hub, row: dict, outcome: str, run_id: int | None = None) -> None:
     """Closes this time and sets the next one, unless the schedule was changed meanwhile."""
     days = tuple(d for d in row["days"].split(",") if d)
     following = _iso(_next(h.clock(), _time(row["at"]), days)) if days else None
-    h.db.execute("UPDATE schedules SET next_at = ?, last_due = ?, last_run = COALESCE(?, last_run), outcome = ? "
-                 "WHERE id = ? AND next_at = ?", (following, row["next_at"], run_id, outcome, row["id"], row["next_at"]))
+    if run_id is not None:
+        h.db.execute("UPDATE schedules SET last_run = ? WHERE id = ?", (run_id, row["id"]))
+    h.db.execute("UPDATE schedules SET next_at = ?, last_due = ?, outcome = ? WHERE id = ? AND next_at = ?",
+                 (following, row["next_at"], outcome, row["id"], row["next_at"]))
 
 
 def _miss(h: Hub, row: dict, moment: datetime) -> str:
     why = row["outcome"].partition("waiting: ")[2] or SLEPT
     key = _run_key(row["key"], moment)
+    said = f"missed {key}: {why}"
+    try:
+        notes.add(h, SYSTEM, f"{moment.astimezone():%Y} {key} did not run", project=row["project"], ref=row["key"],
+                  cwd=row["root"], text=f"Scheduled for {moment.astimezone():%Y-%m-%d %H:%M}, could start until "
+                                        f"{row['late']} later. Reason: {redact.scrub(why)}")
+    except HubError as exc:
+        said += f" (no note: {exc})"
     _settle(h, row, f"missed: {why}")
-    notes.add(h, SYSTEM, f"{key} did not run", project=row["project"], ref=row["key"], cwd=row["root"],
-              text=f"Scheduled for {moment.astimezone():%Y-%m-%d %H:%M}, could start until {row['late']} later. "
-                   f"Reason: {redact.scrub(why)}")
-    return f"missed {key}: {why}"
+    return said
 
 
 def _fire(h: Hub, row: dict, launch: Launch) -> str | None:
     """One due schedule: launched, missed, or left waiting with the reason."""
-    moment = datetime.fromisoformat(row["next_at"])
+    due, row = row["next_at"], get(h, row["id"])
+    if row["next_at"] != due:
+        return None  # cancelled while another run was being launched
+    moment = datetime.fromisoformat(due)
     if h.clock() - moment > parse_ttl(row["late"]):
         return _miss(h, row, moment)
     try:
-        if _working(h, row):
-            raise HubError(f"its last run {row['run']['name']} still works")
+        _refuse_second(h, row)
         run = _start(h, row, moment, launch)
     except Exception as exc:  # noqa: BLE001 — whatever holds it back is recorded, and the next minute tries again
         h.db.execute("UPDATE schedules SET outcome = ? WHERE id = ? AND next_at = ?",
@@ -233,19 +258,34 @@ def _fire(h: Hub, row: dict, launch: Launch) -> str | None:
 
 
 def _working(h: Hub, row: dict) -> bool:
-    return bool(row["run"]) and dispatch.live_run(h, row["run"]["name"]) is not None
+    """Whether the schedule's last run still works; a pid from before the last restart belongs to somebody else."""
+    run = dispatch.live_run(h, row["run"]["name"]) if row["run"] else None
+    return run is not None and dispatch._since_boot(run, resources.probe().boot)
+
+
+def _refuse_second(h: Hub, row: dict) -> None:
+    if _working(h, row):
+        raise HubError(f"its last run {row['run']['name']} still works")
 
 
 def tick(h: Hub, launch: Launch = dispatch.dispatch) -> list[str]:
     """Starts what is due; returns a line for each run started or missed."""
     now = _iso(h.clock())
-    said = [_fire(h, row, launch) for row in listing(h) if row["next_at"] <= now]
-    return [line for line in said if line]
+    said = []
+    for row in listing(h):
+        if row["next_at"] > now:
+            continue
+        try:
+            said.append(_fire(h, row, launch))
+        except Exception as exc:  # noqa: BLE001 — the other schedules go on, and the next minute tries this one again
+            said.append(f"{row['key']}: {exc}")
+    return [text for text in said if text]
 
 
 def run_now(h: Hub, schedule_id: int, launch: Launch = dispatch.dispatch) -> dict:
     """Starts the schedule's task at once; its own time stays."""
     row = get(h, schedule_id)
+    _refuse_second(h, row)
     run = _start(h, row, h.clock(), launch)
     h.db.execute("UPDATE schedules SET last_run = ? WHERE id = ?", (run["id"], row["id"]))
     return run

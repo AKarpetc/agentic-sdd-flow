@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import shlex
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -10,7 +9,7 @@ from pathlib import Path
 import asf_config
 
 from . import dispatch, power, schedule
-from .store import Hub, HubError
+from .store import MIGRATIONS, Hub, HubError, stored_version
 
 CORE_ROOT = Path(__file__).resolve().parents[2]
 TICK_KEY = "schedule:tick"
@@ -100,10 +99,9 @@ def _uninstall(h: Hub, args: argparse.Namespace) -> tuple[object, list[str]]:
 def _alarm(h: Hub, args: argparse.Namespace) -> tuple[object, list[str]]:
     if not power.is_mac():
         raise HubError("the wake alarm is for macOS")
-    path = power.write_rule()
-    command = f"sudo install -m 440 -o root -g wheel {shlex.quote(str(path))} {power.RULE_FILE}"
-    return {"rule": str(path), "command": command}, [path.read_text(encoding="utf-8").rstrip(), "",
-                                                     "Install it once, with your password:", f"  {command}"]
+    command = power.rule_command()
+    return {"command": command}, ["Run it once, with your password. It lets this user set and cancel wakes tagged "
+                                  f"{power.TAG}, nothing else:", "", command]
 
 
 def _check(h: Hub, args: argparse.Namespace) -> tuple[object, list[str]]:
@@ -133,6 +131,10 @@ VERBS: dict[str, tuple[Verb, str]] = {
 
 def _handler(verb: str, emit: Callable[..., None]) -> Callable[[argparse.Namespace], int]:
     def handle(args: argparse.Namespace) -> int:
+        if verb == "tick" and (stored_version() or len(MIGRATIONS)) < len(MIGRATIONS):
+            # The timer runs the newest checkout: migrating here would shut out sessions that still run an older plugin.
+            print("skipped: the hub belongs to an older plugin; a session of the new one updates it")
+            return 0
         h = Hub()
         try:
             data, lines = VERBS[verb][0](h, args)

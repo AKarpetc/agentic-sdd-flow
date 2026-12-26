@@ -23,9 +23,12 @@ asf-hub schedule check       # what would keep a run from starting
 `install` writes a launchd agent that runs `asf-hub schedule tick` every minute and catches up right after a wake. It keeps
 the `PATH` of the shell you run it from. On Linux and in WSL it prints the line for `crontab -e` instead.
 
-`alarm` is for a Mac that sleeps: only root may set `pmset schedule wake`. It writes a `sudoers` rule and prints the `sudo`
-command that installs it; run it once. The rule allows setting and cancelling wakes tagged `asf-schedule`, nothing else.
+`alarm` is for a Mac that sleeps: only root may set `pmset schedule wake`. It prints the `sudo` command that installs a
+`sudoers` rule; run it once. The rule allows setting and cancelling wakes tagged `asf-schedule`, nothing else.
 Remove it with `sudo rm /etc/sudoers.d/asf-schedule`. Without it a run starts only while the Mac is awake.
+
+In the night the clocks go back, a run shortly after the repeated hour may find the Mac asleep again: the alarm rings an
+hour early.
 
 For the night leave the Mac on its charger, with the lid open and you logged in. After a restart nothing runs until
 you log in.
@@ -62,7 +65,7 @@ The session gets a brief with the task and the rules of working alone:
 | `… --tool`, `--model`, `--repo`, `--project-dir` | as for `asf-hub dispatch` |
 | `asf-hub schedule [list] [--all]` | what waits; `--all` adds what is over |
 | `asf-hub schedule cancel ID --as NAME` | take one out; a run it started goes on |
-| `asf-hub schedule run ID` | start its task now; its own time stays |
+| `asf-hub schedule run ID` | start its task now, unless its last run still works; its own time stays |
 | `asf-hub schedule check` | the timer, the alarm, the charger, the lid; exit code 1 when something is missing |
 | `asf-hub schedule uninstall` | stop the timer |
 

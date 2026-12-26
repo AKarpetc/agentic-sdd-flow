@@ -8,9 +8,11 @@ import getpass
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
@@ -53,6 +55,11 @@ def alarms(run: Run = _run) -> set[datetime]:
     return {datetime.strptime(found, "%m/%d/%Y %H:%M:%S").astimezone(timezone.utc) for found in ALARM_RE.findall(out)}
 
 
+def _wake(due: datetime) -> datetime:
+    """The wake before a due time as its local stamp reads back: in the hour repeated in autumn it is the first one."""
+    return (due - LEAD).astimezone().replace(tzinfo=None, microsecond=0).astimezone(timezone.utc)
+
+
 def _pmset(verb: list[str], moment: datetime, run: Run) -> str:
     code, out = run([SUDO, "-n", PMSET, "schedule", *verb, moment.astimezone().strftime(STAMP), TAG])
     return "" if code == 0 else out or f"pmset exited with code {code}"
@@ -61,7 +68,7 @@ def _pmset(verb: list[str], moment: datetime, run: Run) -> str:
 def sync(due: Iterable[datetime], now: datetime, run: Run = _run) -> str:
     """Sets a wake shortly before every due time and drops the others; returns what pmset or sudo refused."""
     have = alarms(run)
-    want = {moment.astimezone(timezone.utc) - LEAD for moment in due}
+    want = {_wake(moment) for moment in due}
     refused = [_pmset(["cancel", "wake"], moment, run) for moment in sorted(have - want) if moment > now]
     refused += [_pmset(["wake"], moment, run) for moment in sorted(want - have) if moment > now]
     return next((text for text in refused if text), "")
@@ -72,18 +79,21 @@ def rule(user: str) -> str:
     two = "[0-9][0-9]"
     stamp = f"{two}/{two}/{two} {two}\\:{two}\\:{two} {TAG}"
     head = f"{user} ALL=(root) NOPASSWD: {PMSET} schedule"
-    return f"# Lets asf-hub set and cancel its own wake alarms.\n{head} wake {stamp}\n{head} cancel wake {stamp}\n"
+    return f"{head} wake {stamp}\n{head} cancel wake {stamp}\n"
 
 
-def write_rule() -> Path:
-    """The rule in a file of the hub, checked by visudo, for the owner to install."""
-    path = hub_dir() / f"{TAG}.sudoers"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(rule(getpass.getuser()), encoding="utf-8")
-    code, out = _run(["/usr/sbin/visudo", "-cf", str(path)])
+def rule_command(user: str | None = None) -> str:
+    """The shell command that installs the rule. It carries the text itself: a file this user can write could be swapped
+    before sudo reads it."""
+    text = rule(user or getpass.getuser())
+    with tempfile.NamedTemporaryFile("w", suffix=".sudoers", encoding="utf-8") as draft:
+        draft.write(text)
+        draft.flush()
+        code, out = _run(["/usr/sbin/visudo", "-cf", draft.name]) if is_mac() else (0, "")
     if code != 0:
-        raise HubError(f"visudo refuses {path}: {out}")
-    return path
+        raise HubError(f"visudo refuses the rule: {out}")
+    write = f"umask 337; cat > {shlex.quote(str(RULE_FILE))}"
+    return f"printf %s {shlex.quote(text)} | sudo sh -c {shlex.quote(write)}"
 
 
 def allowed(run: Run = _run) -> bool:
@@ -113,7 +123,7 @@ def _script(core_root: Path) -> Path:
     """The marketplace checkout's CLI when there is one: its path outlives plugin updates."""
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     market = claude / "plugins" / "marketplaces" / "agentic-sdd-flow" / "plugins" / "agentic-sdd-flow"
-    return (market if market.is_dir() else Path(core_root)) / "scripts" / "asf-hub.py"
+    return (market if (market / "scripts" / "asf_hub" / "schedule.py").is_file() else Path(core_root)) / "scripts" / "asf-hub.py"
 
 
 def agent(core_root: Path) -> bytes:
@@ -126,10 +136,18 @@ def agent(core_root: Path) -> bytes:
         "EnvironmentVariables": {name: os.environ[name] for name in KEPT_ENV if os.environ.get(name)}})
 
 
+def _cron_line(core_root: Path) -> str:
+    """The same tick for cron, which takes a bare % for a line break."""
+    kept = {name: os.environ[name] for name in KEPT_ENV if os.environ.get(name)}
+    words = [*(f"{name}={shlex.quote(value)}" for name, value in kept.items()), "python3", shlex.quote(str(_script(core_root))),
+             "schedule", "tick", ">>", shlex.quote(str(hub_dir() / "schedule.log")), "2>&1"]
+    return "* * * * * " + " ".join(words).replace("%", "\\%")
+
+
 def install(core_root: Path) -> str:
     """Writes and starts the agent with the caller's PATH; elsewhere returns the cron line to add."""
     if not is_mac():
-        return f"add to crontab -e: * * * * * PATH={os.environ.get('PATH', '')} python3 {_script(core_root)} schedule tick"
+        return "add to crontab -e: " + _cron_line(core_root)
     path, domain = _agent_path(), f"gui/{os.getuid()}"
     path.parent.mkdir(parents=True, exist_ok=True)
     hub_dir().mkdir(parents=True, exist_ok=True)
@@ -145,9 +163,13 @@ def install(core_root: Path) -> str:
 
 
 def uninstall() -> str:
+    if not is_mac():
+        return "take the asf-hub schedule tick line out: crontab -e"
     path = _agent_path()
     _run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"])
     path.unlink(missing_ok=True)
+    if RULE_FILE.exists():
+        sync([], datetime.now(timezone.utc))
     return f"removed {path}; the alarm rule stays: sudo rm {RULE_FILE}"
 
 

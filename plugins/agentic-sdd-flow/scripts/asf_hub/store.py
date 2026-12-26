@@ -191,6 +191,20 @@ def db_path() -> Path:
     return hub_dir() / "hub.db"
 
 
+def stored_version() -> int | None:
+    """The schema version of the hub database, read without migrating it; None when there is no hub yet."""
+    if not db_path().exists():
+        return None
+    db = sqlite3.connect(db_path().resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+    try:
+        row = db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        db.close()
+    return int(row[0]) if row else None
+
+
 def parse_ttl(value: str | None) -> timedelta:
     """`2h`, `30m`, `90s`, `1d`; None is the 2-hour default, more than 7 days is an error."""
     if value is None:

@@ -7,6 +7,8 @@ import json
 import os
 import plistlib
 import re
+import shlex
+import subprocess
 import tempfile
 import time
 import unittest
@@ -56,6 +58,10 @@ class ScheduleCase(unittest.TestCase):
         time.tzset()
         for key in ("ASF_HUB_SESSION", "ASF_HUB_WORKER"):
             os.environ.pop(key, None)
+        self.boot = datetime(2026, 12, 20, tzinfo=timezone.utc)
+        probe = patch.object(resources, "probe", lambda: resources.Snapshot(None, None, None, None, self.boot))
+        probe.start()
+        self.addCleanup(probe.stop)
         self.root = self.tmp / "shop"
         (self.root / ".claude").mkdir(parents=True)
         (self.root / ".git").mkdir()
@@ -67,6 +73,15 @@ class ScheduleCase(unittest.TestCase):
 
     def config(self, data: dict) -> None:
         (self.root / ".claude" / "agentic-sdd-flow.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def git_repository(self) -> None:
+        for args in (["init", "-q"], ["-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "x", "--allow-empty"]):
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, timeout=20)
+
+    def run_row(self, name: str, state: str, at: datetime, pid: int | None = None, supervisor: int | None = None) -> None:
+        """A row an earlier or a concurrent launch left."""
+        self.hub.db.execute("INSERT INTO runs (name, tool, orchestrator, cwd, argv, state, pid, supervisor_pid, started_at) "
+                            "VALUES (?, 'claude', 'owner', '/', '[]', ?, ?, ?, ?)", (name, state, pid, supervisor, at.isoformat()))
 
     def add(self, **kw) -> dict:
         return schedule.add(self.hub, ME, **{"at": "00:00", "key": "ABC-7", "task": "Run the load tests", "root": self.root,
@@ -95,7 +110,7 @@ class TimeTest(ScheduleCase):
 
     def test_a_time_that_makes_no_sense_is_refused(self):
         for problem, kw in {"has passed": {"at": "2026-12-25 09:00"}, "HH:MM": {"at": "midnight"}, "24:10": {"at": "24:10"},
-                            "mon,thu": {"every": "someday"}, "with --every": {"at": "2026-12-28 09:00", "every": "day"}}.items():
+                            "mon,thu": {"every": "someday"}, "days like": {"every": "monthly"}, "with --every": {"at": "2026-12-28 09:00", "every": "day"}}.items():
             with self.subTest(problem), self.assertRaisesRegex(HubError, problem):
                 self.add(**kw)
 
@@ -107,6 +122,9 @@ class AddTest(ScheduleCase):
                             "one of claude": {"tool": "vim"}}.items():
             with self.subTest(problem), self.assertRaisesRegex(HubError, problem):
                 self.add(**kw)
+        self.git_repository()
+        with self.assertRaisesRegex(HubError, "no-such-ref"):
+            self.add(worktree=True, base="no-such-ref")
         self.config({})
         with self.assertRaisesRegex(HubError, "no 'orchestration' block"):
             self.add()
@@ -120,6 +138,8 @@ class AddTest(ScheduleCase):
         first = self.add()
         with self.assertRaisesRegex(HubError, f"schedule {first['id']}"):
             self.add()
+        with self.assertRaisesRegex(HubError, f"schedule {first['id']}"):
+            self.add(key="abc-7")
         self.add(at="03:00")
 
 
@@ -151,6 +171,7 @@ class TickTest(ScheduleCase):
         self.assertIn("hub_note", text)
 
     def test_code_work_gets_its_own_worktree(self):
+        self.git_repository()
         self.add(worktree=True)
         self.tick(MIDNIGHT)
         self.assertEqual((self.launch.plans[0].worktree, self.launch.plans[0].cwd), (True, self.tmp / "shop-ABC-7-1227-0000"))
@@ -207,6 +228,78 @@ class TickTest(ScheduleCase):
         self.assertEqual(len(self.launch.plans), 1)
         self.assertEqual(schedule.listing(self.hub, over=True)[0]["last_run"], 1)
 
+    def test_a_launch_that_died_before_its_worker_is_made_again(self):
+        self.add()
+        self.run_row("shop-abc-7-1227-0000-claude", "starting", MIDNIGHT, supervisor=2 ** 22 + 1)
+        self.tick(MIDNIGHT + timedelta(minutes=2))
+        self.assertEqual(len(self.launch.plans), 1)
+
+    def test_a_launch_still_in_progress_is_neither_repeated_nor_taken_for_a_start(self):
+        self.add()
+        self.run_row("shop-abc-7-1227-0000-claude", "starting", MIDNIGHT, supervisor=os.getpid())
+        self.tick(MIDNIGHT + timedelta(minutes=1))
+        self.assertEqual(self.launch.plans, [])
+        self.assertIn("still in progress", schedule.listing(self.hub)[0]["outcome"])
+
+    def test_the_run_of_the_same_day_a_year_ago_does_not_count(self):
+        self.add()
+        self.run_row("shop-abc-7-1227-0000-claude", "exited", MIDNIGHT - timedelta(days=365), pid=1)
+        self.tick(MIDNIGHT)
+        self.assertEqual(len(self.launch.plans), 1)
+
+    def test_a_run_cancelled_while_another_one_was_launched_does_not_start(self):
+        self.add()
+        second = self.add(key="ABC-8")
+
+        def launch(h, plan):
+            schedule.cancel(h, ME, second["id"])
+            return self.launch(h, plan)
+
+        self.now = MIDNIGHT
+        schedule.tick(self.hub, launch)
+        self.assertEqual(len(self.launch.plans), 1)
+
+    def test_a_run_cancelled_during_its_own_launch_stays_in_sight(self):
+        row = self.add()
+
+        def launch(h, plan):
+            schedule.cancel(h, ME, row["id"])
+            return self.launch(h, plan)
+
+        self.now = MIDNIGHT
+        schedule.tick(self.hub, launch)
+        self.assertEqual(schedule.get(self.hub, row["id"])["last_run"], 1)
+        self.assertTrue(schedule.needs_awake(self.hub))
+
+    def test_a_pid_from_before_the_restart_does_not_block_the_next_run(self):
+        self.add(every="day")
+        self.tick(MIDNIGHT)
+        self.boot = MIDNIGHT + timedelta(hours=1)
+        self.tick(MIDNIGHT + timedelta(days=1))
+        self.assertEqual(len(self.launch.plans), 2)
+
+    def test_a_missed_run_whose_note_cannot_be_left_is_still_settled(self):
+        self.add()
+        self.add(key="ABC-8")
+        with patch.object(notes, "add", side_effect=HubError("database is busy")):
+            lines = self.tick(MIDNIGHT + timedelta(hours=9))
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(schedule.missed(self.hub)), 2)
+
+    def test_a_new_time_zone_keeps_the_moment_and_repeats_in_the_new_zone(self):
+        self.add(every="day")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        self.tick(MIDNIGHT)
+        self.assertEqual(len(self.launch.plans), 1)
+        self.assertEqual(schedule.listing(self.hub)[0]["next_at"], "2026-12-27T05:00:00+00:00")
+
+    def test_the_hour_clocks_skip_does_not_lose_the_run(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        self.now = datetime(2027, 3, 14, 5, 0, tzinfo=timezone.utc)
+        self.assertEqual(self.add(at="02:30")["next_at"], "2027-03-14T07:30:00+00:00")
+
     def test_one_broken_schedule_does_not_hold_the_others(self):
         self.add()
         self.add(key="ABC-8")
@@ -227,6 +320,9 @@ class TickTest(ScheduleCase):
         schedule.run_now(self.hub, row["id"], self.launch)
         self.assertEqual(self.launch.plans[0].key, "ABC-7-1226-2000")
         self.assertEqual(schedule.listing(self.hub)[0]["next_at"], MIDNIGHT.isoformat())
+        self.now += timedelta(minutes=5)
+        with self.assertRaisesRegex(HubError, "still works"):
+            schedule.run_now(self.hub, row["id"], self.launch)
 
 
 class AwakeTest(ScheduleCase):
@@ -277,12 +373,48 @@ class PowerTest(ScheduleCase):
                                                lambda argv: (0, "") if "-g" in argv else (1, "sudo: a password is required")))
 
     def test_the_rule_allows_nothing_but_our_alarms(self):
-        rows = [row for row in power.rule("ann").splitlines() if row and not row.startswith("#")]
+        rows = power.rule("ann").splitlines()
         self.assertEqual(len(rows), 2)
         for row in rows:
             self.assertTrue(row.startswith("ann ALL=(root) NOPASSWD: /usr/bin/pmset schedule "))
             self.assertTrue(row.endswith(" asf-schedule"))
             self.assertNotIn("*", row)
+
+    def test_the_rule_is_installed_from_the_command_itself_not_from_a_file(self):
+        with patch.object(power, "RULE_FILE", self.tmp / "rule"):
+            words = shlex.split(power.rule_command("ann"))
+            subprocess.run(["sh", "-c", power.rule_command("ann").replace("sudo ", "")], check=True, timeout=20)
+        self.assertEqual(words[:2], ["printf", "%s"])
+        self.assertEqual((self.tmp / "rule").read_text(encoding="utf-8"), power.rule("ann"))
+        self.assertEqual((self.tmp / "rule").stat().st_mode & 0o777, 0o440)
+
+    def test_a_wake_in_the_repeated_hour_is_set_once(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        due = datetime(2027, 11, 7, 7, 0, tzinfo=timezone.utc)
+        shown = " [0]  wake at 11/07/2027 01:58:00 by 'asf-schedule'"
+        power.sync([due], due - timedelta(hours=9), lambda argv: (self.calls.append(argv), (0, shown))[1])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_the_cron_line_survives_spaces_and_brackets(self):
+        path = "/usr/bin:/mnt/c/Program Files (x86)/x:/50%"
+        with patch.dict(os.environ, {"PATH": path}), patch.object(power, "is_mac", lambda: False):
+            line = power.install(self.tmp / "core dir")
+        command = line.partition("* * * * * ")[2].replace("\\%", "%")
+        self.assertNotRegex(line, r"(?<!\\)%")
+        words = shlex.split(command)
+        self.assertIn(f"PATH={path}", words)
+        self.assertIn(f"ASF_HUB_DIR={self.tmp / 'hub'}", words)
+        self.assertEqual(words[-3:], [">>", str(self.tmp / "hub" / "schedule.log"), "2>&1"])
+
+    def test_the_timer_uses_the_marketplace_checkout_only_when_it_has_schedules(self):
+        market = self.tmp / "claude" / "plugins" / "marketplaces" / "agentic-sdd-flow" / "plugins" / "agentic-sdd-flow"
+        package = market / "scripts" / "asf_hub"
+        package.mkdir(parents=True)
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "claude")}):
+            self.assertIn("/core/scripts/asf-hub.py", plistlib.loads(power.agent(Path("/core")))["ProgramArguments"])
+            (package / "schedule.py").write_text("", encoding="utf-8")
+            self.assertIn(str(market / "scripts" / "asf-hub.py"), plistlib.loads(power.agent(Path("/core")))["ProgramArguments"])
 
     def test_the_agent_ticks_every_minute_and_catches_up_after_sleep(self):
         with patch.dict(os.environ, {"PATH": "/opt/bin:/usr/bin"}):
@@ -296,7 +428,12 @@ class PowerTest(ScheduleCase):
 class CliTest(ScheduleCase):
     def setUp(self):
         super().setUp()
-        for name, value in {"sync": lambda *a, **k: "", "allowed": lambda *a: False, "alarms": lambda *a: set()}.items():
+        self.synced: list[list[datetime]] = []
+        self.held: list[bool] = []
+        rule = self.tmp / "rule"
+        rule.touch()
+        for name, value in {"sync": lambda due, now: self.synced.append(list(due)) or "", "is_mac": lambda: True,
+                            "RULE_FILE": rule, "hold": lambda: self.held.append(True), "allowed": lambda *a: False, "alarms": lambda *a: set()}.items():
             fake = patch.object(power, name, value)
             fake.start()
             self.addCleanup(fake.stop)
@@ -316,6 +453,22 @@ class CliTest(ScheduleCase):
         self.assertIn("ABC-7", text)
         self.assertEqual(self.cli("schedule", "cancel", "1", "--as", ME)[0], 0)
         self.assertIn("nothing is scheduled", self.cli("schedule", "list")[1])
+
+    def test_a_tick_holds_the_mac_sets_the_alarms_and_leaves_its_mark(self):
+        soon = datetime.now(timezone.utc).astimezone() + timedelta(minutes=2)
+        schedule.add(Hub(), ME, f"{soon:%Y-%m-%d %H:%M}", "ABC-7", "Run it", self.root, self.root)
+        self.assertIn("minute timer does not run", self.cli("schedule", "check")[1])
+        code, text = self.cli("schedule", "tick")
+        self.assertEqual((code, text), (0, ""))
+        self.assertEqual((self.held, len(self.synced[-1])), ([True], 1))
+        self.assertNotIn("minute timer does not run", self.cli("schedule", "check")[1])
+
+    def test_a_tick_leaves_a_hub_of_an_older_plugin_alone(self):
+        self.hub.db.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+        code, text = self.cli("schedule", "tick")
+        self.assertEqual(code, 0)
+        self.assertIn("older plugin", text)
+        self.assertEqual(self.hub.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "3")
 
     def test_the_task_may_come_from_a_file(self):
         doc = self.tmp / "task.md"
