@@ -1,6 +1,6 @@
 {
   "name": "asf-swift",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "language": "swift",
   "detect": ["project.yml", "Package.swift", "*.xcodeproj", "*.xcworkspace"],
   "projectMarkers": ["project.yml", "Package.swift", "*.xcodeproj"],

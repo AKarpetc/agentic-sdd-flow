@@ -123,6 +123,12 @@ Known gaps:
 
 - Session hub and orchestrator: `bin/asf-hub` (CLI), the `asf-hub` MCP server and a local page on 127.0.0.1 share one SQLite hub of sessions, messages, locks and worker runs under `~/.agentic-sdd-flow/hub/`. `asf-hub dispatch` starts Claude Code (`claude -p --permission-mode auto`) and Antigravity (`agy acp`, behind a gate that makes it ask the owner before a push, merge, deploy or publish — in Telegram with buttons and in the launching session) workers in git worktrees under a detached supervisor; `wait`, `team`, `tell` and `stop` steer them; `import` copies another hub database. The `orchestrate` skill runs several tickets through such workers from one session; the `orchestration` block of the project config sets tools, models, worktree root, branch pattern and the brief/report folder.
 
+## Done (2026-12-26) — core 0.18.0, asf-dotnet 0.5.6, asf-typescript/asf-swift/asf-python 0.2.6
+
+Who works by the size of the change: `sizes` in the `models` block names sizes of the project's own, `bySize` of a stage says who works on each. A finished change is measured over the whole repository since its branch point ([models.md](../models.md#by-the-size-of-the-change)).
+
+The Telegram bot tries a connection that breaks while it is made again at once, and its log carries the time.
+
 ## Done (2026-12-26) — core 0.17.0
 
 Night runs: `asf-hub schedule` starts a task at its time as a worker of the owner; a launchd timer ticks every minute, a wake alarm set through a narrow `sudoers` rule wakes a sleeping Mac, a run that could not start leaves a note with the reason. The `night-run` skill writes the task ([night-runs.md](../night-runs.md)).
