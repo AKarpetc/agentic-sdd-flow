@@ -292,7 +292,7 @@ const modelOf = (...keys) => {
   return chosen && chosen !== 'inherit' ? { model: chosen } : {}
 }
 // Who works on each stage, resolved by bin/models.py: args.stages.<stage> = { source, operator, run, fallback, skipped,
-// blocked, reviewers, escalateAfter, risky }. A stage without an entry goes as before; args.models still wins.
+// blocked, reviewers, escalateAfter, risky, bySize }. A stage without an entry goes as before; args.models still wins.
 const stageArgs = workflowArgs.stages && typeof workflowArgs.stages === 'object' ? workflowArgs.stages : {}
 const stageOf = (name) => (stageArgs[name] && stageArgs[name].source !== 'none' && Array.isArray(stageArgs[name].run) ? stageArgs[name] : null)
 const claudeModel = (spec) => (/^claude:/.test(String(spec)) ? String(spec).slice('claude:'.length) : '')
@@ -410,6 +410,25 @@ const askAgy = async (stage, model, what, label, schema) => {
   if (answer) noteSkip(stage, model, answer.skipped.why, answer.skipped.until)
   return null
 }
+// A stage that differs by the size of the change is resolved again once there is a change to measure. Without an answer the
+// entry of the stage itself holds: the one for a change that fits no size. A size the session has named stays.
+const SIZED = { type: 'object', required: ['found'], properties: { found: { type: 'boolean' }, source: { type: 'string' }, operator: { type: 'string' },
+  run: { type: 'array', items: { type: 'string' } }, fallback: { type: 'array', items: { type: 'string' } }, reviewers: { type: 'array', items: { type: 'string' } },
+  skipped: { type: 'array', items: SKIPPED }, blocked: { type: 'boolean' }, size: { type: ['string', 'null'] } } }
+const sizedStage = async (stage, what, label) => {
+  const entry = stageOf(stage)
+  if (!entry || !entry.bySize || entry.size || entry.source !== 'config' || !coreRoot || !what.base || what.scoped) return entry
+  const got = await agent(
+    `Run in Bash \`python3 ${sq(coreRoot + '/bin/models.py')} --project-dir ${sq(what.dir || projectDir)} resolve ${stage} --base ${sq(what.base)} --head ${sq(what.head)}${workflowArgs.packRoot ? ` --pack ${sq(workflowArgs.packRoot)}` : ''}\`. Exit code 5 is an answer too. Return the JSON it prints unchanged with found true; when it prints none, return found false. Judge nothing yourself.`,
+    { schema: SIZED, label: `${label}-size`, model: 'haiku', effort: 'low' })
+  if (!got || !got.found || !Array.isArray(got.run)) {
+    log(`${stage}: the size of the change is not known, the stage's own entry holds`)
+    return entry
+  }
+  log(`${stage}: ${got.size || 'no'} size, ${got.source === 'none' ? 'as without the models block' : got.run.join(' and ')}`)
+  for (const s of got.skipped || []) noteSkip(stage, s.model, s.why, s.until)
+  return got.source === 'none' ? null : got
+}
 // Everybody of a stage side by side: its models, then its agents. `ask(type, model, label)` gets one answer; with `or` the
 // next model is asked when one gives none. Whoever stays silent is named. Without the answer of a single model there is no
 // verdict, whatever the agents said: `parked` keeps their findings. `claude` tells whether a Claude model answered.
@@ -435,7 +454,7 @@ const gather = async (stage, entry, type, agents, label, ask) => {
 // A review by the reviewers of a stage. Without an entry: the pack's reviewer and `extraReviewers`, and no verdict when
 // the pack's reviewer gives none. With one, a scoped re-review of a fix takes one Claude reviewer.
 const review = async (stage, prompt, opts, what) => {
-  const entry = stage === 'review' && modelArgs.reviewer ? null : stageOf(stage)
+  const entry = stage === 'review' && modelArgs.reviewer ? null : await sizedStage(stage, what, opts.label)
   if (!entry) {
     const roles = [AGENT.reviewer, ...EXTRA_REVIEWERS]
     const verdicts = await parallel(roles.map((type, i) => () => agent(prompt, { ...opts, agentType: type, label: i ? `${opts.label}+x${i}` : opts.label })))

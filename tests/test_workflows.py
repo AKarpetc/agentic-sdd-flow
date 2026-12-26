@@ -1530,6 +1530,34 @@ class Stages(unittest.TestCase):
             self.assertIn(part, prompt)
         self.assertEqual((result["status"], result.get("skippedModels")), ("done", None))
 
+    def sized(self, answer, **entry):
+        both = stage("finalReview", [NEON, OPUS], "and", bySize=True, size=None, **entry)
+        result, calls = self.branch({"finalReview": both}, by_label={"final-review-size": [answer]})
+        return result, [c for c in calls if c["label"].startswith("final-review")]
+
+    def test_a_stage_that_differs_by_size_is_resolved_for_the_finished_change(self):
+        result, calls = self.sized({"found": True, "source": "config", "operator": "or", "run": [NEON], "fallback": [OPUS], "size": "small"})
+        self.assertEqual([c["label"] for c in calls], ["final-review-size", "final-review"])
+        for part in ("resolve finalReview", "--base b0 --head h1", "--pack /pack"):
+            self.assertIn(part, calls[0]["prompt"])
+        self.assertIn(f"--model {NEON}", calls[1]["prompt"])
+        self.assertEqual(result["status"], "done")
+
+    def test_a_size_that_is_not_known_keeps_every_reviewer(self):
+        for answer in ({"found": False}, None):
+            with self.subTest(answer=answer):
+                _, calls = self.sized(answer)
+                self.assertEqual(len(calls), 3)
+
+    def test_a_size_that_goes_as_without_the_block_takes_the_packs_reviewer(self):
+        _, calls = self.sized({"found": True, "source": "none", "run": [], "size": "small"})
+        self.assertEqual([(c["agentType"], c["model"]) for c in calls[1:]], [("pack:rev", None)])
+
+    def test_a_size_the_session_named_is_not_measured_again(self):
+        entry = stage("finalReview", [NEON], bySize=True, size="small")
+        _, calls = self.branch({"finalReview": entry})
+        self.assertEqual([c["label"] for c in calls if c["label"].startswith("final-review")], ["final-review"])
+
     def test_who_did_not_take_part_is_named_and_the_others_count(self):
         quota = {"model": NEON, "why": "quota", "until": "2026-12-25T15:14:00+05:00"}
         result, calls = self.branch({"finalReview": stage("finalReview", [OPUS], "and", skipped=[quota])})

@@ -133,6 +133,8 @@ def models_block():
         return head + "The `models` block is wrong, so no stage follows it: %s. Tell the user.\n</models-policy>" % "; ".join(wrong)
     lines = []
     for stage, entry in config["models"].items():
+        if stage == "sizes":
+            continue
         line = "- %s: %s" % (stage, (" %s " % entry.get("operator", "or")).join(entry["models"]))
         if entry.get("reviewers"):
             line += ", with %s" % ", ".join(entry["reviewers"])
@@ -140,7 +142,13 @@ def models_block():
             line += "; risk paths %s" % entry["risky"]
         if entry.get("escalateAfter"):
             line += "; the next model after %d failures" % entry["escalateAfter"]
+        for size, own in entry.get("bySize", {}).items():
+            line += "; %s: %s" % (size, "as without this block" if own == asf_models.DEFAULT
+                                  else (" %s " % own.get("operator", "or")).join(own["models"]))
         lines.append(line)
+    if any(entry.get("bySize") for stage, entry in config["models"].items() if stage != "sizes"):
+        lines.append("A stage that names a size after its models differs by the size of the change: measure it with "
+                     "`models.py resolve <stage> --base <sha> --pack <packRoot>`, never by eye.")
     return head + ("Who works on a ticket here, on every route. `and`: everybody who is available; `or`: the first who is.\n"
                    "%s\nWhat the user asks for in this conversation wins for this ticket; \"always\" changes the config. Before you "
                    "review a plan, write code beyond one file or review a branch, read "

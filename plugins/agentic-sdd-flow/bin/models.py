@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Who works on each stage of a ticket: show, resolve, review, set, unset and mark."""
+"""Who works on each stage of a ticket: show, resolve, size, review, set, unset and mark."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import asf_config  # noqa: E402
 import asf_models as models  # noqa: E402
+import size as sizing  # noqa: E402
 
 
 def _specs(text: str | None) -> list[str] | None:
@@ -28,27 +29,54 @@ def _config(args: argparse.Namespace) -> dict:
     return asf_config.load_config(str(_root(args)))
 
 
+def _measure(args: argparse.Namespace, config: dict) -> tuple[str | None, dict]:
+    """The size of the change or the plan the arguments name, with what was counted."""
+    pack = plan = None
+    if args.pack:
+        pack = json.loads((Path(args.pack) / "pack.json").read_text(encoding="utf-8"))
+    if args.plan:
+        plan = Path(args.plan).read_text(encoding="utf-8")
+    folder = os.path.abspath(args.project_dir or ".")
+    measured = sizing.measure(folder, pack, plan, args.base, args.head)
+    return models.size_name(measured, models.block_of(config)), {"measured": measured}
+
+
 def _resolve(args: argparse.Namespace) -> int:
-    got = models.resolve(args.stage, _config(args), _specs(args.use), args.operator)
-    print(json.dumps(got, ensure_ascii=False))
+    config, size, seen = _config(args), args.size, {}
+    if not size and (args.base or args.plan):
+        size, seen = _measure(args, config)
+    got = models.resolve(args.stage, config, _specs(args.use), args.operator, size=size)
+    print(json.dumps({**got, **seen}, ensure_ascii=False))
     return 5 if got["blocked"] else 0
+
+
+def _size(args: argparse.Namespace) -> int:
+    if bool(args.base) == bool(args.plan):
+        raise models.ModelsError("size needs --base SHA for a change or --plan FILE for a plan")
+    size, seen = _measure(args, _config(args))
+    print(json.dumps({"size": size, **seen}, ensure_ascii=False))
+    return 0
 
 
 def _show(args: argparse.Namespace) -> int:
     config = _config(args)
-    models.block_of(config)
+    block = models.block_of(config)
     for stage in models.STAGES:
-        got = models.resolve(stage, config)
-        if got["source"] == "none":
-            print(f"{stage}: as before")
-            continue
-        parts = [f" {got['operator']} ".join(got["run"] + got["fallback"]) or "nobody"]
-        parts += [f"with {', '.join(got['reviewers'])}"] if got.get("reviewers") else []
-        parts += [f"next after {got['escalateAfter']} failures"] if got.get("escalateAfter") else []
-        parts += [f"risky paths {got['risky']}"] if got.get("risky") else []
-        parts += [f"{s['model']} is out: {s['why']}" + (f" until {s['until']}" if s["until"] else "") for s in got["skipped"]]
-        print(f"{stage}: {'; '.join(parts)}")
+        own = block.get(stage) or (block.get("review") if stage == "finalReview" else None) or {}
+        for size in (None, *own.get("bySize", {})):
+            print(f"{stage}{f', {size}' if size else ''}: {_who(models.resolve(stage, config, size=size))}")
     return 0
+
+
+def _who(got: dict) -> str:
+    if got["source"] == "none":
+        return "as before"
+    parts = [f" {got['operator']} ".join(got["run"] + got["fallback"]) or "nobody"]
+    parts += [f"with {', '.join(got['reviewers'])}"] if got.get("reviewers") else []
+    parts += [f"next after {got['escalateAfter']} failures"] if got.get("escalateAfter") else []
+    parts += [f"risky paths {got['risky']}"] if got.get("risky") else []
+    parts += [f"{s['model']} is out: {s['why']}" + (f" until {s['until']}" if s["until"] else "") for s in got["skipped"]]
+    return "; ".join(parts)
 
 
 def _detach(args: argparse.Namespace) -> int:
@@ -109,17 +137,29 @@ def _review_now(args: argparse.Namespace) -> int:
 
 def _set(args: argparse.Namespace) -> int:
     old = (_config(args).get("models") or {}).get(args.stage) or {}
+    path = _root(args) / asf_config.CONFIG_REL
+    if args.models == models.DEFAULT:
+        if not args.size:
+            raise models.ModelsError("default is for one size, with --size; unset takes the whole stage out")
+        print(json.dumps(models.change(path, args.stage, models.DEFAULT, args.size), ensure_ascii=False, indent=1))
+        return 0
+    sizes = old.get("bySize")
+    if args.size:
+        old = (sizes or {}).get(args.size)
+        old, sizes = old if isinstance(old, dict) else {}, None
     entry: dict = {"operator": args.operator or old.get("operator") or "or", "models": _specs(args.models) or []}
     for key, value in (("escalateAfter", args.escalate_after), ("risky", args.risky), ("reviewers", _specs(args.reviewers))):
         value = old.get(key) if value is None else value
         if value is not None:
             entry[key] = value
-    print(json.dumps(models.change(_root(args) / asf_config.CONFIG_REL, args.stage, entry), ensure_ascii=False, indent=1))
+    if sizes:
+        entry["bySize"] = sizes
+    print(json.dumps(models.change(path, args.stage, entry, args.size), ensure_ascii=False, indent=1))
     return 0
 
 
 def _unset(args: argparse.Namespace) -> int:
-    print(json.dumps(models.change(_root(args) / asf_config.CONFIG_REL, args.stage, None), ensure_ascii=False, indent=1))
+    print(json.dumps(models.change(_root(args) / asf_config.CONFIG_REL, args.stage, None, args.size), ensure_ascii=False, indent=1))
     return 0
 
 
@@ -129,6 +169,14 @@ def _mark(args: argparse.Namespace) -> int:
         until = until.astimezone(timezone.utc)
     print(json.dumps(models.mark(args.model, args.why, until), ensure_ascii=False))
     return 0
+
+
+def _change(c: argparse.ArgumentParser) -> None:
+    """What to measure for a stage that differs by size."""
+    c.add_argument("--base", help="the commit the change started from")
+    c.add_argument("--head", default="HEAD")
+    c.add_argument("--plan", help="measure this plan by its Files blocks")
+    c.add_argument("--pack", metavar="DIR", help="the language pack's root: it tells tests and risk paths")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -146,6 +194,9 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("stage", choices=models.STAGES)
     c.add_argument("--use", metavar="MODELS", help="what the user asked for this time, comma separated")
     c.add_argument("--operator", choices=models.OPERATORS)
+    c.add_argument("--size", help="the size of the change by its name, instead of measuring it")
+    _change(c)
+    _change(add("size", _size, "the size of a change or a plan by the `sizes` of the config, with what was counted"))
     c = add("review", _review, "a read-only review by an Antigravity model; exit 5 when it is out")
     c.add_argument("--model", required=True, metavar="agy:MODEL")
     c.add_argument("--base", help="the commit the branch started from")
@@ -159,12 +210,15 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--seconds", type=int, default=570)
     c = add("set", _set, "change a stage in the project config for good")
     c.add_argument("stage", choices=models.STAGES)
-    c.add_argument("--models", required=True, help="comma separated, the first one first")
+    c.add_argument("--models", required=True, help="comma separated, the first one first; with --size also `default`")
+    c.add_argument("--size", help="only for changes of this size")
     c.add_argument("--operator", choices=models.OPERATORS)
     c.add_argument("--escalate-after", type=int)
     c.add_argument("--risky", metavar="MODEL")
     c.add_argument("--reviewers", help="agents of the project, comma separated")
-    add("unset", _unset, "take a stage out of the project config").add_argument("stage", choices=models.STAGES)
+    c = add("unset", _unset, "take a stage out of the project config")
+    c.add_argument("stage", choices=models.STAGES)
+    c.add_argument("--size", help="only what it does for this size")
     c = add("mark", _mark, "remember that a model is out")
     c.add_argument("model")
     c.add_argument("--why", required=True)

@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 
 LADDER = ("quick", "light", "mix", "standard", "deep")
@@ -248,6 +249,46 @@ def size(project_dir, pack, plan_text=None, brief=None, cap=None):
         result["candidates"] = candidates
     result["reasons"] = reasons
     return result
+
+
+# Written by hand for people or by a tool: neither makes the code of a change larger.
+NOT_CODE = [glob_regex(g) for g in ("**/*.md", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/packages.lock.json")]
+
+
+def measure(project_dir, pack=None, plan_text=None, base=None, head="HEAD"):
+    """What a finished change (`base`..`head`) or a plan amounts to: production files, their changed lines, projects and
+    risk classes. Without a pack nothing tells the risks: `risk` is None, as `lines` is for a plan."""
+    if plan_text is not None:
+        entries = [(path, label, None, is_new(path, label, project_dir)) for path, label in plan_files(plan_text)]
+        if not entries:
+            raise ValueError("no Files blocks in the plan")
+    else:
+        entries = diff_files(project_dir, base, head)
+    known = pack or {}
+    tests = [glob_regex(g) for g in known.get("testGlobs") or []]
+    production = [e for e in entries if e[1] != "test" and not matches_any(e[0], tests) and not matches_any(e[0], NOT_CODE)]
+    index = ProjectIndex(project_dir, known.get("projectMarkers") or known.get("detect") or [])
+    risk = []
+    for name in RISK_CLASSES:
+        globs = [glob_regex(g) for g in (known.get("risk") or {}).get(name, [])]
+        if any(matches_any(path, globs) and (new or name not in ENTRY_CLASSES) for path, _, _, new in production):
+            risk.append(name)
+    return {"files": len(production), "lines": None if plan_text is not None else sum(e[2] for e in production),
+            "projects": len({index.project_of(e[0]) for e in production}), "risk": risk if pack else None}
+
+
+def diff_files(project_dir, base, head):
+    """(path, "", changed lines, whether it is new) of every file under the folder that differs between two commits."""
+    def git(*argv):
+        out = subprocess.run(["git", "-C", project_dir, "diff", "--relative", "--no-renames", "-z", *argv, base, head, "--"],
+                             capture_output=True, text=True, errors="replace", timeout=60)
+        if out.returncode != 0:
+            raise ValueError("git diff %s %s: %s" % (base, head, (out.stderr.strip().splitlines() or ["failed"])[0]))
+        return [row for row in out.stdout.split("\0") if row]
+
+    added = set(git("--name-only", "--diff-filter=A"))
+    rows = [row.split("\t", 2) for row in git("--numstat")]
+    return [(path, "", sum(int(n) for n in (plus, minus) if n.isdigit()), path in added) for plus, minus, path in rows]
 
 
 def read_arg_text(value):

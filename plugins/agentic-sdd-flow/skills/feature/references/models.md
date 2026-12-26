@@ -14,13 +14,18 @@ who works, on every route, `quick` included; the routes themselves stay as they 
 | The user says | Do |
 |---|---|
 | "this time Antigravity writes the code", "review the plan with Opus only" | `M resolve <stage> --use <models>` and work with its answer. The config stays as it is |
-| "always …", "from now on …", "change the config" | `M set <stage> --operator and\|or --models <a,b>` (`--escalate-after`, `--risky`, `--reviewers`; `M unset <stage>`), then show `M show` |
+| "always …", "from now on …", "change the config" | `M set <stage> --operator and\|or --models <a,b>` (`--escalate-after`, `--risky`, `--reviewers`, `--size <name>` for one size; `M unset <stage>`), then show `M show` |
 | "everything on Opus" | `--use claude:opus` for every stage of this ticket |
 
 A model is `claude:<opus|sonnet|haiku|fable>` or `agy:<name>`; `agy models` lists the names. When the user's word fits
 several ("Neon"), take the `-high` one and say which.
 
 ## Before a stage
+
+A stage with `bySize` differs by the size of the change. Give `resolve` what to measure: `--base <sha>` (and `--head`) for
+finished work, `--plan <plan>` before it, always with `--pack <packRoot>`, which knows tests and risk paths. `size` in the
+answer names what fitted, `measured` says what was counted; name both in the report. Never judge the size by eye. `source`
+`none` with a `size` means: go as without the block. The user's word for this ticket wins here too.
 
 `M resolve <stage>` answers with `run`, `fallback`, `skipped`, `reviewers`, `escalateAfter`, `risky`:
 
@@ -53,7 +58,8 @@ config already, so only a request for this time needs it.
     every later step of the route takes that worktree as `projectDir` and the commit it started from as `base`.
 - **review** — after a task, where the route reviews tasks. The workflow does it.
 - **finalReview** — once, the very last: the branch is finished, tests are green, other findings are fixed. `mix` and the
-  agentic routes run it in the workflow. On `quick` it comes between the commit and the report, unless the change is one file:
+  agentic routes run it in the workflow. On `quick` it comes between the commit and the report, unless the change is one file
+  (a stage with `bySize` decides that by its sizes instead):
   every model of `run` as the `reviewer` role with that `model` or as below, and every agent in `reviewers`, by the steps
   the repository describes for it. Merge equal findings, send the serious ones through `findings-verifier`, fix what is
   real in one wave and let one Claude reviewer check the fix.

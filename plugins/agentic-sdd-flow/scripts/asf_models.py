@@ -14,6 +14,10 @@ from pathlib import Path
 
 STAGES = ("context", "plan", "planReview", "code", "review", "finalReview")
 OPERATORS = ("and", "or")
+DEFAULT = "default"  # of a size: the stage goes as it does without this block
+RISKS = ("contract", "migration", "store", "publicEntry", "internalEntry", "infra")
+LIMITS = {"maxFiles": "files", "maxLines": "lines", "maxProjects": "projects"}
+SIZES = {"small": {"maxFiles": 8, "maxLines": 200, "maxProjects": 1}}  # without `sizes` in the block
 CLAUDE_MODELS = ("opus", "sonnet", "haiku", "fable", "inherit")
 SPEC_RE = re.compile(r"(claude|agy):([A-Za-z0-9][A-Za-z0-9._-]*)\Z")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*\Z")
@@ -42,21 +46,79 @@ def check(block: object) -> list[str]:
     """What is wrong with a `models` block, one line each."""
     if not isinstance(block, dict):
         return ["models must be an object"]
-    found = []
+    found = _check_sizes(block["sizes"]) if "sizes" in block else []
+    sizes = _sizes(block)
     for stage, entry in block.items():
         where = f"models.{stage}"
+        if stage == "sizes":
+            continue
         if stage not in STAGES:
             found.append(f"{where}: no such stage, one of {', '.join(STAGES)}")
         elif not isinstance(entry, dict):
             found.append(f"{where} must be an object")
         else:
-            found += [f"{where}.{text}" for text in _check_entry(stage, entry)]
+            found += [f"{where}.{text}" for text in _check_entry(stage, entry) + _check_by_size(stage, entry, sizes)]
     return found
+
+
+def _sizes(block: dict) -> dict:
+    sizes = block.get("sizes", SIZES)
+    return sizes if isinstance(sizes, dict) else {}
+
+
+def _check_sizes(sizes: object) -> list[str]:
+    if not isinstance(sizes, dict):
+        return ["models.sizes must be an object: the name of a size and what fits it, the first that fits is taken"]
+    found = []
+    for name, rule in sizes.items():
+        where = f"models.sizes.{name}"
+        if not NAME_RE.match(name):
+            found.append(f"{where}: a name of letters, digits and .-_")
+        if not isinstance(rule, dict):
+            found.append(f"{where} must be an object")
+            continue
+        if not rule:
+            found.append(f"{where}: say what fits it: {', '.join(LIMITS)}, risk")
+        for key, value in rule.items():
+            if key in LIMITS:
+                if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                    found.append(f"{where}.{key} must be a number from 1")
+            elif key != "risk":
+                found.append(f"{where}.{key}: not a field of a size, one of {', '.join(LIMITS)}, risk")
+            elif not isinstance(value, bool) and not (isinstance(value, list) and all(r in RISKS for r in value)):
+                found.append(f"{where}.risk must be true, false or a list of {', '.join(RISKS)}")
+    return found
+
+
+def _check_by_size(stage: str, entry: dict, sizes: dict) -> list[str]:
+    by_size = entry.get("bySize", {})
+    if not isinstance(by_size, dict):
+        return ["bySize must be an object: a size and who works on it"]
+    found = []
+    for name, own in by_size.items():
+        if name not in sizes:
+            found.append(f"bySize.{name}: no such size, one of {', '.join(sizes) or 'none'}")
+        elif isinstance(own, dict):
+            found += ["bySize.%s.bySize: a size has no sizes of its own" % name] if "bySize" in own else []
+            found += [f"bySize.{name}.{text}" for text in _check_entry(stage, own)]
+        elif own != DEFAULT:
+            found.append(f'bySize.{name} must be an object or "{DEFAULT}"')
+    return found
+
+
+def size_name(measured: dict, block: dict) -> str | None:
+    """The first size of the block a change fits; None when it fits none. What is not known fits no limit."""
+    for name, rule in _sizes(block).items():
+        within = all(measured[field] is not None and measured[field] <= rule[key] for key, field in LIMITS.items() if key in rule)
+        allowed, risk = rule.get("risk", False), measured["risk"]
+        if within and (allowed is True or (risk is not None and set(risk) <= set(allowed or ()))):
+            return name
+    return None
 
 
 def _check_entry(stage: str, entry: dict) -> list[str]:
     found = []
-    allowed = {"operator", "models"} | ({"escalateAfter", "risky"} if stage == "code" else set()) | (
+    allowed = {"operator", "models", "bySize"} | ({"escalateAfter", "risky"} if stage == "code" else set()) | (
         {"reviewers"} if stage in ("review", "finalReview") else set())
     found += [f"{key}: not a field of this stage" for key in entry if key not in allowed]
     if entry.get("operator", "or") not in OPERATORS:
@@ -170,8 +232,9 @@ def _outage(spec: str, out: dict[str, dict]) -> dict | None:
 # ---------- the choice ----------
 
 def resolve(stage: str, config: dict, use: list[str] | None = None, operator: str | None = None,
-            now: datetime | None = None) -> dict:
-    """Who works on the stage now. `use` is what the user asked for this time and wins over the config.
+            now: datetime | None = None, size: str | None = None) -> dict:
+    """Who works on the stage now. `use` is what the user asked for this time and wins over the config, `size` names the
+    size of the change: a stage with an entry for it in `bySize` takes that one whole.
 
     `run` works, `fallback` stands by in order, `skipped` is out with the reason; `blocked` means that everybody is.
     Without config or request `source` is `none`: the stage goes as it always has. A final review without an entry is
@@ -180,6 +243,10 @@ def resolve(stage: str, config: dict, use: list[str] | None = None, operator: st
         raise ModelsError(f'no stage "{stage}": one of {", ".join(STAGES)}')
     block = block_of(config)
     entry = dict(block.get(stage) or (block.get("review") if stage == "finalReview" else None) or {})
+    by_size = entry.pop("bySize", None) or {}
+    sized = {"bySize": True, "size": size if size in by_size else None} if by_size else {}
+    if size in by_size:
+        entry = {} if by_size[size] == DEFAULT else dict(by_size[size])
     source = "config" if entry else "none"
     if use:
         entry.update(models=use, operator=operator or ("and" if len(use) > 1 and "eview" in stage else "or"))
@@ -190,13 +257,14 @@ def resolve(stage: str, config: dict, use: list[str] | None = None, operator: st
             raise ModelsError("; ".join(wrong))
     if source == "none":
         return {"stage": stage, "source": source, "operator": "or", "run": [], "fallback": [], "skipped": [],
-                "blocked": False}
+                "blocked": False, **sized}
     out = outages(now)
     skipped = [{"model": spec, **gone} for spec in entry["models"] if (gone := _outage(spec, out))]
     ready = [spec for spec in entry["models"] if not _outage(spec, out)]
     both = entry.get("operator", "or") == "and"
     got = {"stage": stage, "source": source, "operator": "and" if both else "or", "run": ready if both else ready[:1],
-           "fallback": [] if both else ready[1:], "skipped": skipped, "blocked": not ready}
+           "fallback": [] if both else ready[1:], "skipped": skipped, "blocked": not ready,
+           **(sized if source == "config" else {})}
     if entry.get("reviewers"):
         got["reviewers"] = entry["reviewers"]
     if stage == "code":
@@ -209,11 +277,19 @@ def resolve(stage: str, config: dict, use: list[str] | None = None, operator: st
     return got
 
 
-def change(path: Path, stage: str, entry: dict | None) -> dict:
-    """Writes the stage into the project config for good, or removes it; everything else in the file stays."""
+def change(path: Path, stage: str, entry: dict | str | None, size: str | None = None) -> dict:
+    """Writes the stage, or what it does for one size, into the project config for good, or removes it; everything else in
+    the file stays."""
     raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     block = dict(raw.get("models") or {})
-    if entry is None:
+    if size:
+        if not isinstance(block.get(stage), dict):
+            raise ModelsError(f"models.{stage} has no entry yet: set the stage first, then its sizes")
+        by_size = {**(block[stage].get("bySize") or {}), size: entry}
+        block[stage] = {**block[stage], "bySize": {name: own for name, own in by_size.items() if own is not None}}
+        if not block[stage]["bySize"]:
+            del block[stage]["bySize"]
+    elif entry is None:
         block.pop(stage, None)
     else:
         block[stage] = entry

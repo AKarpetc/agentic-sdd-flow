@@ -358,6 +358,10 @@ class SessionTest(Case):
     def test_a_wrong_block_is_said_and_no_block_is_silent(self):
         self.assertIn("models.reveiw: no such stage", self.block({"reveiw": {"models": [OPUS]}}))
         self.assertNotIn("<models-policy", self.block(None))
+        sized = self.block({"sizes": SMALL, "finalReview": {**BOTH, "bySize": {"small": "default"}}})
+        self.assertIn(f"finalReview: {NEON} and {OPUS}, with team-reviewer; small: as without this block", sized)
+        self.assertIn("never by eye", sized)
+        self.assertNotIn("- sizes", sized)
 
 
 class DetachTest(RepoCase):
@@ -384,6 +388,180 @@ class DetachTest(RepoCase):
         self.answers("")
         self.tool("review", "--detach", "--model", NEON, "--base", "nope", "--out", str(out))
         self.assertEqual(json.loads(self.tool("wait", str(out), "--seconds", "20").stdout)["status"], "failed")
+
+
+SMALL = {"small": {"maxFiles": 2, "maxLines": 20, "maxProjects": 1}}
+ALONE = {"operator": "or", "models": [NEON, OPUS]}
+BOTH = {"operator": "and", "models": [NEON, OPUS], "reviewers": ["team-reviewer"], "bySize": {"small": ALONE}}
+
+
+class SizeConfigTest(Case):
+    def test_a_block_with_sizes_is_fine(self):
+        self.assertEqual(am.check({"sizes": {"tiny": {"maxFiles": 1}, "risky-small": {"maxLines": 50, "risk": ["store"]}, "any": {"risk": True}},
+                                   "finalReview": {**BOTH, "bySize": {"tiny": "default", "any": ALONE}}}), [])
+        self.assertEqual(am.check({"finalReview": BOTH}), [], "the built-in sizes need no `sizes`")
+
+    def test_every_mistake_in_a_size_names_its_place(self):
+        cases = {
+            "models.sizes must be": {"sizes": []}, "models.sizes.small must be": {"sizes": {"small": 3}},
+            "models.sizes.small.maxFile:": {"sizes": {"small": {"maxFile": 3}}},
+            "models.sizes.small.maxFiles": {"sizes": {"small": {"maxFiles": 0}}},
+            "models.sizes.small.risk": {"sizes": {"small": {"risk": ["stores"]}}},
+            "models.sizes.small: say": {"sizes": {"small": {}}},
+            "models.sizes.a b": {"sizes": {"a b": {"maxFiles": 1}}},
+            'models.finalReview.bySize.tiny: no such size': {"finalReview": {**ALONE, "bySize": {"tiny": ALONE}}},
+            "models.finalReview.bySize.small.models": {"finalReview": {**ALONE, "bySize": {"small": {"models": []}}}},
+            'models.finalReview.bySize.small must be': {"finalReview": {**ALONE, "bySize": {"small": "off"}}},
+            "models.finalReview.bySize.small.bySize": {"finalReview": {**ALONE, "bySize": {"small": BOTH}}},
+            "models.finalReview.bySize must be": {"finalReview": {**ALONE, "bySize": []}},
+            "one model writes": {"code": {"models": [OPUS], "bySize": {"small": {"operator": "and", "models": [OPUS, SONNET]}}}}}
+        for expected, block in cases.items():
+            with self.subTest(expected):
+                self.assertIn(expected, "\n".join(am.check(block)))
+
+
+class SizeOfTest(Case):
+    SIZES = {"tiny": {"maxFiles": 1}, "small": {"maxFiles": 3, "maxLines": 40, "maxProjects": 1}, "store-only": {"maxFiles": 9, "risk": ["store"]}}
+
+    def name(self, **signals) -> "str | None":
+        return am.size_name({"files": 1, "lines": 10, "projects": 1, "risk": [], **signals}, {"sizes": self.SIZES})
+
+    def test_the_first_size_that_fits_is_taken(self):
+        self.assertEqual(self.name(), "tiny")
+        self.assertEqual(self.name(files=3, lines=40), "small")
+        self.assertEqual(self.name(files=3, lines=41), "store-only")
+        self.assertEqual(self.name(files=2, projects=2), "store-only")
+        self.assertIsNone(self.name(files=10))
+
+    def test_a_risk_path_fits_only_a_size_that_allows_it(self):
+        self.assertEqual(self.name(risk=["store"]), "store-only")
+        self.assertIsNone(self.name(risk=["store", "migration"]))
+
+    def test_what_is_not_known_never_makes_a_change_smaller(self):
+        self.assertIsNone(self.name(risk=None))
+        self.assertIsNone(am.size_name({"files": 3, "lines": None, "projects": 1, "risk": []}, {"sizes": {"small": {"maxLines": 40}}}))
+
+
+class ResolveBySizeTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.agy.touch()
+
+    def run_of(self, size: "str | None", **block) -> dict:
+        return am.resolve("finalReview", self.config(sizes=SMALL, finalReview=BOTH, **block), size=size)
+
+    def test_a_size_has_an_entry_of_its_own(self):
+        got = self.run_of("small")
+        self.assertEqual((got["run"], got["fallback"], got["size"]), ([NEON], [OPUS], "small"))
+        self.assertNotIn("reviewers", got)
+
+    def test_any_other_change_takes_the_entry_of_the_stage(self):
+        for size in (None, "large"):
+            got = self.run_of(size)
+            self.assertEqual((got["run"], got["reviewers"], got["bySize"]), ([NEON, OPUS], ["team-reviewer"], True))
+
+    def test_default_means_as_without_the_block(self):
+        config = self.config(sizes=SMALL, finalReview={**BOTH, "bySize": {"small": "default"}})
+        self.assertEqual(am.resolve("finalReview", config, size="small")["source"], "none")
+
+    def test_a_request_wins_over_the_size(self):
+        got = am.resolve("finalReview", self.config(sizes=SMALL, finalReview=BOTH), use=[OPUS], size="small")
+        self.assertEqual((got["source"], got["run"]), ("request", [OPUS]))
+
+    def test_a_final_review_without_an_entry_follows_the_sizes_of_review(self):
+        got = am.resolve("finalReview", self.config(sizes=SMALL, review=BOTH), size="small")
+        self.assertEqual(got["run"], [NEON])
+
+
+class MeasureTest(Case):
+    PACK = {"testGlobs": ["**/tests/**"], "projectMarkers": ["*.csproj"], "detect": ["*.csproj"],
+            "risk": {"migration": ["**/Migrations/**"], "publicEntry": ["**/Program.cs"]}}
+
+    def setUp(self):
+        super().setUp()
+        self.agy.touch()
+        self.repo = self.tmp / "repo"
+        self.write({"a/a.csproj": "x\n", "a/Program.cs": "1\n", "b/b.csproj": "x\n",
+                    ".claude/agentic-sdd-flow.json": json.dumps({"models": {"sizes": SMALL, "finalReview": BOTH}})})
+        self.git("init", "-q")
+        self.base = self.commit()
+        self.pack = self.tmp / "pack"
+        self.pack.mkdir()
+        (self.pack / "pack.json").write_text(json.dumps(self.PACK), encoding="utf-8")
+
+    def git(self, *argv: str) -> str:
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=a", "-c", "user.email=a@example.com", *argv],
+                              check=True, capture_output=True, text=True, timeout=20).stdout.strip()
+
+    def write(self, files: dict[str, str]) -> None:
+        for name, text in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    def commit(self) -> str:
+        self.git("add", ".")
+        self.git("commit", "-qm", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def cli(self, *argv: str) -> dict:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli.main(["--project-dir", str(self.repo), *argv])
+        return json.loads(out.getvalue())
+
+    def resolve(self) -> dict:
+        self.commit()
+        return self.cli("resolve", "finalReview", "--base", self.base, "--pack", str(self.pack))
+
+    def test_production_code_counts_and_tests_docs_and_locks_do_not(self):
+        self.write({"a/A.cs": "1\n2\n", "a/Program.cs": "1\n2\n", "tests/T.cs": "x\n" * 500, "docs/x.md": "x\n" * 500,
+                    "package-lock.json": "x\n" * 500})
+        got = self.resolve()
+        self.assertEqual(got["measured"], {"files": 2, "lines": 3, "projects": 1, "risk": []})
+        self.assertEqual((got["size"], got["run"]), ("small", [NEON]))
+
+    def test_a_migration_two_projects_or_many_lines_are_not_small(self):
+        for files, seen in (({"a/Migrations/M.cs": "1\n"}, ("risk", ["migration"])), ({"a/A.cs": "1\n", "b/B.cs": "1\n"}, ("projects", 2)),
+                            ({"a/A.cs": "x\n" * 21}, ("lines", 21))):
+            with self.subTest(seen):
+                self.write(files)
+                got = self.resolve()
+                self.assertEqual((got["size"], got["run"], got["measured"][seen[0]]), (None, [NEON, OPUS], seen[1]))
+                self.git("reset", "-q", "--hard", self.base)
+
+    def test_a_new_entry_point_is_a_risk_and_an_edited_one_is_not(self):
+        self.write({"a/web/Program.cs": "1\n"})
+        self.assertEqual(self.resolve()["measured"]["risk"], ["publicEntry"])
+
+    def test_without_the_pack_no_change_passes_for_small(self):
+        self.write({"a/A.cs": "1\n"})
+        self.commit()
+        got = self.cli("resolve", "finalReview", "--base", self.base)
+        self.assertEqual((got["size"], got["run"]), (None, [NEON, OPUS]))
+        self.assertIsNone(got["measured"]["risk"])
+
+    def test_a_plan_is_measured_by_its_files(self):
+        plan = self.tmp / "plan.md"
+        plan.write_text("### Task 1\n**Files:**\n- Create: `a/A.cs`\n- Test: `tests/T.cs`\n", encoding="utf-8")
+        got = self.cli("size", "--plan", str(plan), "--pack", str(self.pack))
+        self.assertEqual(got["measured"], {"files": 1, "lines": None, "projects": 1, "risk": []})
+
+    def test_a_base_that_is_not_there_is_an_error(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(cli.main(["--project-dir", str(self.repo), "size", "--base", "nope"]), 2)
+        self.assertIn("nope", err.getvalue())
+
+    def test_set_and_unset_change_one_size(self):
+        self.cli("set", "finalReview", "--size", "small", "--models", OPUS)
+        config = json.loads((self.repo / ".claude" / "agentic-sdd-flow.json").read_text(encoding="utf-8"))["models"]["finalReview"]
+        self.assertEqual(config["bySize"], {"small": {"operator": "or", "models": [OPUS]}})
+        self.assertEqual(config["models"], [NEON, OPUS])
+        self.cli("set", "finalReview", "--models", OPUS)
+        self.cli("unset", "finalReview", "--size", "small")
+        config = json.loads((self.repo / ".claude" / "agentic-sdd-flow.json").read_text(encoding="utf-8"))["models"]["finalReview"]
+        self.assertEqual((config["models"], "bySize" in config), ([OPUS], False))
 
 
 if __name__ == "__main__":

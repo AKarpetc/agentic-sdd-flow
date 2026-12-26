@@ -22,6 +22,7 @@ Russian: [models.ru.md](models.ru.md).
 | `escalateAfter` | `code`: after so many failures of a task the next model takes it. Red tests and a real finding of a review count, a model that is out does not |
 | `risky` | `code`: the model for tasks on the pack's risk paths, such as migrations |
 | `reviewers` | `review`, `finalReview`: agents of the project that review next to the models, each on its own model |
+| `bySize` | who works instead on a change of a size, see [By the size of the change](#by-the-size-of-the-change) |
 
 | Stage | When | `claude:` | `agy:` |
 |---|---|---|---|
@@ -31,6 +32,49 @@ Russian: [models.ru.md](models.ru.md).
 | `code` | a change of more than one file | an agent, one plan task at a time | a worker in its own worktree, see [orchestrate.md](orchestrate.md) |
 | `review` | after a task on the routes that review tasks | an agent | read-only |
 | `finalReview` | once, when the branch is finished; without an entry it goes like `review` | an agent | read-only |
+
+## By the size of the change
+
+`sizes` names sizes of your own; `bySize` of any stage says who works on a change of that size:
+
+```json
+"models": {
+  "sizes": {
+    "tiny":  { "maxFiles": 1, "maxLines": 40 },
+    "small": { "maxFiles": 8, "maxLines": 200, "maxProjects": 1 }
+  },
+  "finalReview": {
+    "operator": "and", "models": ["agy:gemini-4-neon-high", "claude:opus"], "reviewers": ["team-reviewer"],
+    "bySize": {
+      "tiny":  "default",
+      "small": { "operator": "or", "models": ["agy:gemini-4-neon-high", "claude:opus"] }
+    }
+  }
+}
+```
+
+Here a change of a file goes as it does without the block, a small one gets one reviewer — Neon, or Opus when Neon is out —
+and everything else gets both and the team's reviewer.
+
+| Field of a size | Meaning |
+|---|---|
+| `maxFiles`, `maxLines`, `maxProjects` | the most production files, added and removed lines, and projects that still fit |
+| `risk` | risk paths of the language pack: `false`, the default, allows none; `true` allows any; a list allows those of `contract`, `migration`, `store`, `publicEntry`, `internalEntry`, `infra` |
+
+- The first size that fits is taken, so write the smallest first. A change that fits none takes the entry of the stage itself.
+- An entry of a size stands alone: nothing is taken over from the stage, `reviewers` included. `"default"` means as without
+  the `models` block.
+- Without `sizes` there is one, `small`, as above.
+- Finished work is measured by its diff, so a change that grew is no longer small; a plan by its files, without lines. Tests,
+  Markdown and lock files do not count, nor does an edit of an existing entry point count as a risk. What cannot be measured
+  never makes a change smaller.
+
+```
+python3 <core>/bin/models.py size --base main --pack <pack>      # which size, and what was counted
+python3 <core>/bin/models.py set finalReview --size small --models agy:gemini-4-neon-high,claude:opus
+python3 <core>/bin/models.py set finalReview --size tiny --models default
+python3 <core>/bin/models.py unset finalReview --size small
+```
 
 ## For one ticket, or for good
 
